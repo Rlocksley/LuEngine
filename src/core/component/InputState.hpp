@@ -54,7 +54,10 @@ namespace Lu
         keyShift = GLFW_KEY_LEFT_SHIFT,
         keyEnter = GLFW_KEY_ENTER,
         keyBackspace = GLFW_KEY_BACKSPACE,
-        keyTab = GLFW_KEY_TAB
+        keyTab = GLFW_KEY_TAB,
+        keyDelete = GLFW_KEY_DELETE,
+        keyHome = GLFW_KEY_HOME,
+        keyEnd = GLFW_KEY_END
     };
 
     enum class MouseButton : int
@@ -71,6 +74,7 @@ namespace Lu
             bool down{false};
             bool pressedThisFrame{false};
             bool releasedThisFrame{false};
+            bool repeatedThisFrame{false};   // OS key repeat while held (text editing)
             double pressStartedAt{0.0};
             double lastHoldDuration{0.0};
         };
@@ -102,6 +106,15 @@ namespace Lu
             std::array<Button, GLFW_MOUSE_BUTTON_LAST + 1> mouseButtons{};
             Cursor cursor{};
             Scroll scroll{};
+            // Text typed during the last frame as UTF-8 (layout aware, includes OS key repeat). Used by UITextInput.
+            std::string typedText{};
+
+            // True on the first press and on every OS key repeat: use it for arrows / backspace in text fields.
+            bool wasKeyPressedOrRepeatedThisFrame(KeyCode key) const
+            {
+                const auto& k = keys[static_cast<std::size_t>(key)];
+                return k.pressedThisFrame || k.repeatedThisFrame;
+            }
 
             bool isKeyDown(KeyCode key) const
             {
@@ -180,7 +193,9 @@ namespace Lu
                         {
                             key.pressedThisFrame = false;
                             key.releasedThisFrame = false;
+                            key.repeatedThisFrame = false;
                         }
+                        input.typedText.clear();
                         for (auto& button : input.mouseButtons)
                         {
                             button.pressedThisFrame = false;
@@ -207,6 +222,10 @@ namespace Lu
                                         key.pressedThisFrame = true;
                                         key.pressStartedAt = event.timestamp;
                                     }
+                                }
+                                else if (event.action == Core::InputAction::Repeat)
+                                {
+                                    input.keys[static_cast<std::size_t>(event.code)].repeatedThisFrame = true;
                                 }
                                 else if (event.action == Core::InputAction::Release)
                                 {
@@ -245,6 +264,16 @@ namespace Lu
                                     }
                                 }
                                 break;
+                            case Core::InputEventType::Char:
+                            {
+                                const uint32_t c = static_cast<uint32_t>(event.code);
+                                auto& t = input.typedText;
+                                if (c < 0x80) t += static_cast<char>(c);
+                                else if (c < 0x800) { t += static_cast<char>(0xC0 | (c >> 6)); t += static_cast<char>(0x80 | (c & 0x3F)); }
+                                else if (c < 0x10000) { t += static_cast<char>(0xE0 | (c >> 12)); t += static_cast<char>(0x80 | ((c >> 6) & 0x3F)); t += static_cast<char>(0x80 | (c & 0x3F)); }
+                                else { t += static_cast<char>(0xF0 | (c >> 18)); t += static_cast<char>(0x80 | ((c >> 12) & 0x3F)); t += static_cast<char>(0x80 | ((c >> 6) & 0x3F)); t += static_cast<char>(0x80 | (c & 0x3F)); }
+                                break;
+                            }
                             case Core::InputEventType::Cursor:
                             {
                                 const glm::vec2 position(static_cast<float>(event.x), static_cast<float>(event.y));

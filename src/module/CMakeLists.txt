@@ -7,6 +7,7 @@ Module.cpp
 ButtonModule.hpp
 ScrollListModule.hpp
 ScrollMatrixModule.hpp
+TextInputModule.hpp
 )
 
 target_include_directories(lu_module PUBLIC ../core ../component)

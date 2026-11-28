@@ -11,7 +11,8 @@ namespace Lu
             Key,
             MouseButton,
             Cursor,
-            Scroll
+            Scroll,
+            Char
         };
 
         enum class InputAction
@@ -52,6 +53,12 @@ namespace Lu
             void pushScrollEvent(double xOffset, double yOffset, double timestamp)
             {
                 pushEvent({InputEventType::Scroll, {}, 0, xOffset, yOffset, timestamp});
+            }
+
+            // Unicode codepoint typed by the user (layout / shift / dead keys already applied by the OS).
+            void pushCharEvent(unsigned int codepoint, double timestamp)
+            {
+                pushEvent({InputEventType::Char, {}, static_cast<int>(codepoint), 0.0, 0.0, timestamp});
             }
 
             std::vector<InputEvent> drainEvents()

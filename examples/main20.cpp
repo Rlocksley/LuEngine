@@ -2,10 +2,13 @@
 #include "Shape2D.hpp"
 #include "module/ButtonModule.hpp"
 #include "module/ScrollMatrixModule.hpp"
+#include "module/TextInputModule.hpp"
 #include "component/Transform2D.hpp"
 #include "component/Transform2DGpu.hpp"
 #include "component/Mesh2D.hpp"
 #include "component/Text2D.hpp"
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -84,6 +87,7 @@ struct ScrollMatrixDemo {
         const auto font = world.lookup("Font::Main");
         const auto clipFont = world.lookup("FontPipe::Clip");
         const auto textPipe = world.lookup("FontPipe::Basic");
+        const auto sdfBackground = world.lookup("Mesh2DPipe::SDFBackground");
 
         auto titleTransform = world.entity("MatrixTitleTransform")
             .set<Lu::Component::Transform2D>({.position={56.f,28.f}, .positionZ=20})
@@ -226,6 +230,82 @@ struct ScrollMatrixDemo {
                 matrixEntity.set<Lu::Component::UIScrollMatrix>(matrix);
                 setStatus("Removed item " + removed + " at (" + std::to_string(i) + ", " + std::to_string(j) + ")");
             });
+
+        // ---- Insert at index: two UITextInputs + a button ------------------------------------------------------------
+        // First field: flat (row-major) index where the new item goes (empty = append).
+        // Second field: the text of the new UIButton (empty = "N<counter>").
+        const glm::vec2 fieldSize{236.f, 40.f};
+        const float panelX = 380.f;
+        const glm::vec4 captionColor{0.62f,0.76f,0.86f,1.f};
+
+        auto addCaption = [&](const char* name, const char* text, glm::vec2 position) {
+            auto transform = world.entity((std::string(name) + "Transform").c_str())
+                .set<Lu::Component::Transform2D>({.position=position, .positionZ=3})
+                .add<Lu::Component::Transform2DGpu>();
+            world.entity(name).set(flecs::Parent{transform})
+                .set(Lu::Component::Text2D{.text=text, .font=font, .pipeline=textPipe,
+                    .color=captionColor, .size=17.f});
+        };
+
+        // The same layers as a UIButton: body Mesh2D, a "background background" Mesh2D (the glow shown while the field
+        // has the focus), a ClickBox2D (owned by the module) and a Text2D showing the text and the blinking caret.
+        auto addTextInput = [&](const char* name, glm::vec2 position, size_t maxCharacters) {
+            return world.entity(name)
+                .set<Lu::Component::Transform2D>({.position=position, .positionZ=10})
+                .add<Lu::Component::Transform2DGpu>()
+                .set(Lu::Component::UITextInput{
+                    .mesh=mesh, .meshPipeline=sdfClip,
+                    .mesh2=mesh, .meshPipeline2=sdfBackground,
+                    .font=font, .fontPipeline=clipFont,
+                    .maxCharacters=maxCharacters,
+                    .color=idle, .focusedColor={0.07f,0.20f,0.30f,1.f},
+                    .textColor={0.91f,0.94f,0.98f,1.f}, .fontSize=18.f,
+                    .meshParams={8.f,2.f,0.f,-0.06f},
+                    .mesh2Param={18.f,12.f,9.f,0.f}, .mesh2Color={0.20f,0.66f,0.95f,0.85f},
+                    .textTransform={.position={10.f, fieldSize.y * 0.5f - 10.f}, .positionZ=2},
+                    .size=fieldSize
+                });
+        };
+
+        addCaption("IndexCaption", "Insert at index (empty = end)", {panelX, 124.f});
+        auto indexField = addTextInput("IndexTextInput", {panelX, 152.f}, 6);
+        addCaption("ItemTextCaption", "Text of the new button", {panelX, 214.f});
+        auto itemField = addTextInput("ItemTextInput", {panelX, 242.f}, 6);
+
+        addAction("InsertAtIndexMatrixItem", "Insert at index", {panelX, 306.f},
+            [=](flecs::entity button) {
+                style(button, down, -0.22f, {}, 0.f, 3.f);
+
+                // Index field: digits only; empty appends.
+                const std::string indexText = indexField.get<Lu::Component::UITextInput>().text;
+                const bool digitsOnly = std::all_of(indexText.begin(), indexText.end(),
+                    [](unsigned char c) { return std::isdigit(c) != 0; });
+                if (!digitsOnly || indexText.size() > 9) {
+                    setStatus("Index must be a whole number");
+                    return;
+                }
+
+                auto matrix = matrixEntity.get<Lu::Component::UIScrollMatrix>();
+                if (const auto* state = matrixEntity.try_get<Lu::Component::UIScrollMatrixState>())
+                    matrix.scroll = state->appliedScroll;
+
+                const uint32_t count = matrix.elementCount();
+                const uint32_t requested = indexText.empty() ? count : static_cast<uint32_t>(std::stoul(indexText));
+                const uint32_t flat = std::min(requested, count);   // past the end = append
+                const auto [i, j] = matrix.cellOf(flat);
+
+                std::string label = itemField.get<Lu::Component::UITextInput>().text;
+                if (label.empty()) label = "N" + std::to_string(++*insertCount);
+
+                labels->insert(labels->begin() + flat, label);
+                matrix.addItem(i, j, [=](flecs::entity slot, uint32_t ci, uint32_t cj, glm::vec2 itemSize) {
+                    makeButton(slot, ci, cj, itemSize, label);
+                });
+                matrixEntity.set<Lu::Component::UIScrollMatrix>(matrix);
+                setStatus("Inserted \"" + label + "\" at index " + std::to_string(flat) +
+                          " (" + std::to_string(i) + ", " + std::to_string(j) + ")" +
+                          (requested > count ? " - index was past the end" : ""));
+            });
     }
 };
 }
@@ -264,6 +344,7 @@ int main() {
         })
         .importModule<Lu::Module::UIButton>()
         .importModule<Lu::Module::UIScrollMatrix>()
+        .importModule<Lu::Module::UITextInput>()
         .importModule<Demo::ScrollMatrixDemo>()
         .run();
 }

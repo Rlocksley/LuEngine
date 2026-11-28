@@ -31,6 +31,11 @@ namespace Lu
                 Core::GetInputChannel().pushMouseButtonEvent(button, toInputAction(action), glfwGetTime());
             }
 
+            void charCallback(GLFWwindow*, unsigned int codepoint)
+            {
+                Core::GetInputChannel().pushCharEvent(codepoint, glfwGetTime());
+            }
+
             void cursorPositionCallback(GLFWwindow*, double x, double y)
             {
                 Core::GetInputChannel().pushCursorEvent(x, y, glfwGetTime());
@@ -46,6 +51,7 @@ namespace Lu
         {
             glfwSetKeyCallback(Core::pGLFWwindow, keyCallback);
             glfwSetMouseButtonCallback(Core::pGLFWwindow, mouseButtonCallback);
+            glfwSetCharCallback(Core::pGLFWwindow, charCallback);
             glfwSetCursorPosCallback(Core::pGLFWwindow, cursorPositionCallback);
             glfwSetScrollCallback(Core::pGLFWwindow, scrollCallback);
         }
