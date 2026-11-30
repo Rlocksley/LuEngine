@@ -7,6 +7,7 @@ Module.cpp
 ButtonModule.hpp
 ScrollListModule.hpp
 ScrollMatrixModule.hpp
+DragDropModule.hpp
 TextInputModule.hpp
 )
 

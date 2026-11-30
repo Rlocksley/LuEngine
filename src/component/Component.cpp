@@ -4,6 +4,7 @@
 #include "UIButton.hpp"
 #include "UIScrollList.hpp"
 #include "UIScrollMatrix.hpp"
+#include "UIDragDrop.hpp"
 #include "Toggle.hpp"
 #include "Slider.hpp"
 #include "TextInput.hpp"

@@ -1,4 +1,5 @@
 #include "ButtonModule.hpp"
 #include "ScrollListModule.hpp"
 #include "ScrollMatrixModule.hpp"
+#include "DragDropModule.hpp"
 #include "TextInputModule.hpp"
