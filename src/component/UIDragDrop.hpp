@@ -14,6 +14,11 @@ namespace Lu {
         //   Ghost  keeps the source entity in place and spawns a floating unclipped ghost at dragLayer (great for slots / scrolled lists)
         enum class UIDragMode : uint8_t { Move, Ghost };
 
+        // Where a Move-mode UIDraggable with revertOnMiss snaps back on a missed drop:
+        //   DragStart  returns to the position where the current drag began
+        //   Origin     returns to the initial Transform2D::position recorded when UIDraggable was attached
+        enum class UIRevertMode : uint8_t { DragStart, Origin };
+
         // Makes any 2D entity (with Transform2D + Transform2DGpu) draggable.
         // Same strategy as UIButton / UIScrollList / UIScrollMatrix:
         //   - Set `mesh` (+ `meshPipeline`, optional `mesh2`, `text`) for a self-contained draggable widget, OR
@@ -62,7 +67,8 @@ namespace Lu {
             float dragThreshold{4.f};                    // screen pixels before drag starts (0 = immediate)
             uint32_t dragLayer{1000u};                   // Transform2D::positionZ while dragging (Move + raiseOnDrag, or Ghost)
             bool raiseOnDrag{true};                      // Move mode: raise positionZ to dragLayer while dragged
-            bool revertOnMiss{false};                    // Move mode: snap back to start position if not dropped on an accepting UIDropZone
+            bool revertOnMiss{false};                    // Move mode: snap back if not dropped on an accepting UIDropZone
+            UIRevertMode revertMode{UIRevertMode::DragStart}; // Move mode: snap back target on missed drop
             glm::vec4 bounds{0.f, 0.f, 0.f, 0.f};        // Move mode: {minX, minY, maxX, maxY} in parent local space (ignored on axis if max <= min)
 
             // Ghost customization (used when mode == UIDragMode::Ghost).
@@ -96,6 +102,8 @@ namespace Lu {
             flecs::entity textTransform;
             flecs::entity hit;
 
+            glm::vec2 originPosition{0.f, 0.f};
+            bool hasOrigin{false};
             glm::vec2 startPosition{0.f, 0.f};
             uint32_t startLayer{0u};
             glm::vec4 appliedColor{0.f, 0.f, 0.f, -1.f};

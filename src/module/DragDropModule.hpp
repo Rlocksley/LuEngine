@@ -360,9 +360,15 @@ struct UIDragDrop {
             .each([](flecs::entity e, const Component::UIDraggable& d) {
                 Component::UIDraggableState state;
                 if (auto* prev = Detail::tryGetMut<Component::UIDraggableState>(e)) {
+                    state.originPosition = prev->originPosition;
+                    state.hasOrigin = prev->hasOrigin;
                     state.startPosition = prev->startPosition;
                     state.startLayer = prev->startLayer;
                     Detail::destroyDraggableParts(*prev);
+                }
+                if (!state.hasOrigin) {
+                    state.originPosition = e.get<Component::Transform2D>().position;
+                    state.hasOrigin = true;
                 }
                 Detail::buildDraggableParts(e, d, state);
                 e.set<Component::UIDraggableState>(state);
@@ -372,9 +378,11 @@ struct UIDragDrop {
             .with<Component::UIDraggable>().filter()
             .without<Component::UIDraggableState>()
             .event(flecs::OnAdd)
-            .each([](flecs::entity e, const Component::Transform2D&) {
+            .each([](flecs::entity e, const Component::Transform2D& t) {
                 if (const auto* d = e.try_get<Component::UIDraggable>()) {
                     Component::UIDraggableState state;
+                    state.originPosition = t.position;
+                    state.hasOrigin = true;
                     Detail::buildDraggableParts(e, *d, state);
                     e.set<Component::UIDraggableState>(state);
                 }
@@ -734,9 +742,15 @@ struct UIDragDrop {
                             const auto& t = ae.get<Component::Transform2D>();
                             auto updated = t;
                             bool transformDirty = false;
-                            if (!canDrop && (d->revertOnMiss || escPressed) && updated.position != state->startPosition) {
-                                updated.position = state->startPosition;
-                                transformDirty = true;
+                            if (!canDrop && (escPressed || d->revertOnMiss)) {
+                                const glm::vec2 revertTarget =
+                                    (!escPressed && d->revertMode == Component::UIRevertMode::Origin)
+                                        ? state->originPosition
+                                        : state->startPosition;
+                                if (updated.position != revertTarget) {
+                                    updated.position = revertTarget;
+                                    transformDirty = true;
+                                }
                             }
                             if (d->raiseOnDrag && updated.positionZ != state->startLayer) {
                                 updated.positionZ = state->startLayer;

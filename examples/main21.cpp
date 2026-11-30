@@ -198,6 +198,23 @@ struct DragDropDemo {
         const glm::vec2 cardSize{132.f, 72.f};
         const glm::vec4 cardBounds{554.f, 148.f, 540.f + 372.f - cardSize.x - 14.f, 134.f + 396.f - cardSize.y - 14.f};
 
+        // A single-slot dock zone and two Move cards:
+        //   - Free Card stays wherever dropped on the board; dropping it into the dock replaces any current card.
+        //   - Snap Card reverts to its origin position whenever dropped outside the dock (including when dragged back out).
+        const glm::vec2 dockSize{220.f, 108.f};
+        const glm::vec2 dockPos{616.f, 396.f};
+        const glm::vec2 dockedCardPos = dockPos + glm::vec2((dockSize.x - cardSize.x) * 0.5f, 44.f);
+        auto dockedCard = std::make_shared<flecs::entity>();
+
+        auto syncDockAfterDrag = [dockedCard, dockedCardPos](flecs::entity card) {
+            if (*dockedCard == card && card.is_alive()) {
+                const auto& t = card.get<Lu::Component::Transform2D>();
+                if (glm::distance(t.position, dockedCardPos) > 1.f) {
+                    *dockedCard = flecs::entity{};
+                }
+            }
+        };
+
         world.entity("MoveCardA")
             .set<Lu::Component::Transform2D>({.position={564.f, 160.f}, .positionZ=12})
             .add<Lu::Component::Transform2DGpu>()
@@ -219,12 +236,10 @@ struct DragDropDemo {
                 .mode=Lu::Component::UIDragMode::Move,
                 .group=Card,
                 .bounds=cardBounds,
-                .onDragStart=[setStatus](flecs::entity) { setStatus("Moving Free Card within board bounds"); }
+                .onDragStart=[setStatus](flecs::entity) { setStatus("Moving Free Card within board bounds"); },
+                .onDragEnd=[syncDockAfterDrag](flecs::entity card) { syncDockAfterDrag(card); }
             });
 
-        // A snap-back Move card that only accepts docking into the dock zone below.
-        const glm::vec2 dockSize{220.f, 108.f};
-        const glm::vec2 dockPos{616.f, 396.f};
         world.entity("CardDockZone")
             .set<Lu::Component::Transform2D>({.position=dockPos, .positionZ=8})
             .add<Lu::Component::Transform2DGpu>()
@@ -241,11 +256,30 @@ struct DragDropDemo {
                 .textTransform={.position={dockSize.x * 0.5f, 14.f}, .positionZ=2},
                 .size=dockSize,
                 .acceptMask=Card,
-                .onDrop=[setStatus, dockPos, dockSize, cardSize](flecs::entity, flecs::entity card) {
+                .onDrop=[setStatus, dockedCard, dockedCardPos](flecs::entity, flecs::entity card) {
+                    std::string evictedName;
+                    if (dockedCard->id() != 0 && dockedCard->is_alive() && *dockedCard != card) {
+                        if (const auto* prevDrag = dockedCard->try_get<Lu::Component::UIDraggable>()) {
+                            evictedName = prevDrag->text;
+                        }
+                        if (const auto* prevState = dockedCard->try_get<Lu::Component::UIDraggableState>()) {
+                            auto pt = dockedCard->get<Lu::Component::Transform2D>();
+                            pt.position = prevState->originPosition;
+                            dockedCard->set<Lu::Component::Transform2D>(pt);
+                        }
+                    }
+
+                    *dockedCard = card;
                     auto t = card.get<Lu::Component::Transform2D>();
-                    t.position = dockPos + glm::vec2((dockSize.x - cardSize.x) * 0.5f, 44.f);
+                    t.position = dockedCardPos;
                     card.set<Lu::Component::Transform2D>(t);
-                    setStatus("Docked Snap Card!");
+
+                    const auto& d = card.get<Lu::Component::UIDraggable>();
+                    if (!evictedName.empty()) {
+                        setStatus("Docked " + d.text + " (returned " + evictedName + " to origin)");
+                    } else {
+                        setStatus("Docked " + d.text + "!");
+                    }
                 }
             });
 
@@ -270,10 +304,12 @@ struct DragDropDemo {
                 .mode=Lu::Component::UIDragMode::Move,
                 .group=Card,
                 .revertOnMiss=true,
+                .revertMode=Lu::Component::UIRevertMode::Origin,
                 .bounds=cardBounds,
                 .onDragCancel=[setStatus](flecs::entity) {
-                    setStatus("Snap Card missed dock -> reverted");
-                }
+                    setStatus("Snap Card returned");
+                },
+                .onDragEnd=[syncDockAfterDrag](flecs::entity card) { syncDockAfterDrag(card); }
             });
 
         addLabel("HintLabel", "Scroll wheel on backpack | Drag items onto matching slots | Esc cancels active drag",
