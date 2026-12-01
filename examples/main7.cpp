@@ -176,11 +176,13 @@ int main() {
             .vertexShader = "shader/mesh_basic.vert.spv",
             .fragmentShader = "shader/mesh_basic.frag.spv"
         })
-        .registerShape<Lu::Shape::Cube>(
+        .registerShape(
             "Mesh::LightCullingCube",
-            glm::vec3(0.5f),
-            glm::vec3(0.0f),
-            glm::vec4(1.0f)
+            Lu::Shape::Cube{
+                .halfSize = glm::vec3(0.5f),
+                .offset = glm::vec3(0.0f),
+                .color = glm::vec4(1.0f)
+            }
         )
         .importModule<LightCullingScene>()
         .run();

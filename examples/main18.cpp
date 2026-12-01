@@ -93,11 +93,13 @@ int main(){
             .fragmentShader = "shader/mesh_basic.frag.spv"
         }
     )
-    .registerShape<Lu::Shape::Cube>(
-        "Mesh::MyCube",                 //name
-        glm::vec3(0.5,0.5,0.5),         //halfsize 
-        glm::vec3(0.f,0.f,0.f),         //offset
-        glm::vec4(1.f, 1.f, 1.f, 1.f)   //color
+    .registerShape(
+        "Mesh::MyCube",
+        Lu::Shape::Cube{
+            .halfSize = glm::vec3(0.5,0.5,0.5),
+            .offset = glm::vec3(0.f,0.f,0.f),
+            .color = glm::vec4(1.f, 1.f, 1.f, 1.f)
+        }
     )
     .importModule<MyLevelModul>()
     .run();

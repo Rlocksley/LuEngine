@@ -3,13 +3,13 @@
 #include "component/Transform2D.hpp"
 #include "component/Transform2DGpu.hpp"
 #include "component/Mesh2D.hpp"
-#include "component/Text.hpp"
+#include "component/Text2D.hpp"
 #include <filesystem>
 
 // =============================================================================
 // main16: GUI building blocks = Mesh2D (+ Text) on Transform2D parents.
 //
-//   App::registerShape2D<Shape2D::...>   2D geometry (vertices in local pixels, origin = top-left for rectangles)
+//   App::registerShape2D(..., Shape2D::{...})   2D geometry (vertices in local pixels, origin = top-left for rectangles)
 //   App::registerMesh2DPipe              GraphicsPipeline<Vertex2D>, set 0: Camera2D, Transform2D, Mesh2D, global texture array
 //   Component::Transform2D (+ Transform2DGpu)  on the PARENT: position, positionZ (layer), rotation, scale
 //   Component::Mesh2D                    on a CHILD of it: mesh, pipeline, color, optional texture / uvRect / params
@@ -146,14 +146,14 @@ int main(int argc, char** argv) {
 
     Lu::App("LuEngine Mesh2D GUI", false, 1280, 800)
         // 2D geometry: rectangles are described by size (+ top-left offset), round shapes by their center
-        .registerShape2D<Lu::Shape2D::Rectangle>("Mesh2D::Panel", glm::vec2(420.f, 340.f))
-        .registerShape2D<Lu::Shape2D::RoundedRectangle>("Mesh2D::TitleBar", glm::vec2(420.f, 36.f), 12.f, 8u)
-        .registerShape2D<Lu::Shape2D::RoundedRectangle>("Mesh2D::Button", glm::vec2(180.f, 46.f), 12.f, 8u)
-        .registerShape2D<Lu::Shape2D::Circle>("Mesh2D::Led", 9.f, 24u, glm::vec2(9.f, 9.f))        // center = (9, 9): top-left at the position
-        .registerShape2D<Lu::Shape2D::Ring>("Mesh2D::Radio", 11.f, 8.f, 32u, glm::vec2(11.f, 11.f))
-        .registerShape2D<Lu::Shape2D::Circle>("Mesh2D::RadioDot", 5.f, 16u, glm::vec2(11.f, 11.f))
-        .registerShape2D<Lu::Shape2D::RoundedRectangle>("Mesh2D::Spinner", glm::vec2(60.f, 60.f), 14.f, 8u, glm::vec2(-30.f, -30.f))   // centered on its position
-        .registerShape2D<Lu::Shape2D::Rectangle>("Mesh2D::Layer", glm::vec2(120.f, 70.f))
+        .registerShape2D("Mesh2D::Panel", Lu::Shape2D::Rectangle{.size = glm::vec2(420.f, 340.f)})
+        .registerShape2D("Mesh2D::TitleBar", Lu::Shape2D::RoundedRectangle{.size = glm::vec2(420.f, 36.f), .radius = 12.f, .cornerSegments = 8u})
+        .registerShape2D("Mesh2D::Button", Lu::Shape2D::RoundedRectangle{.size = glm::vec2(180.f, 46.f), .radius = 12.f, .cornerSegments = 8u})
+        .registerShape2D("Mesh2D::Led", Lu::Shape2D::Circle{.radius = 9.f, .segments = 24u, .center = glm::vec2(9.f, 9.f)})        // center = (9, 9): top-left at the position
+        .registerShape2D("Mesh2D::Radio", Lu::Shape2D::Ring{.outerRadius = 11.f, .innerRadius = 8.f, .segments = 32u, .center = glm::vec2(11.f, 11.f)})
+        .registerShape2D("Mesh2D::RadioDot", Lu::Shape2D::Circle{.radius = 5.f, .segments = 16u, .center = glm::vec2(11.f, 11.f)})
+        .registerShape2D("Mesh2D::Spinner", Lu::Shape2D::RoundedRectangle{.size = glm::vec2(60.f, 60.f), .radius = 14.f, .cornerSegments = 8u, .offset = glm::vec2(-30.f, -30.f)})   // centered on its position
+        .registerShape2D("Mesh2D::Layer", Lu::Shape2D::Rectangle{.size = glm::vec2(120.f, 70.f)})
         .registerMesh2DPipe(Lu::GraphicsPipelineConfig{
             .name = "Mesh2DPipe::Basic",
             .capacity = 1024,                                   // max Mesh2D drawn per frame by this pipeline

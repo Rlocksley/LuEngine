@@ -228,8 +228,14 @@ int main() {
             .depthWriteEnable = false,
             .blendEnable = true
         })
-        .registerShape<Lu::Shape::Cube>("Mesh::SculptureCube", glm::vec3(0.5f),
-            glm::vec3(0.0f), glm::vec4(1.0f))
+        .registerShape(
+            "Mesh::SculptureCube",
+            Lu::Shape::Cube{
+                .halfSize = glm::vec3(0.5f),
+                .offset = glm::vec3(0.0f),
+                .color = glm::vec4(1.0f)
+            }
+        )
         .importModule<PhysicsCubeSculpture>()
         .run();
 }

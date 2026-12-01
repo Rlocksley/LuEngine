@@ -358,11 +358,13 @@ int main() {
             .depthWriteEnable = false,
             .blendEnable = true
         })
-        .registerShape<Lu::Shape::Cube>(
+        .registerShape(
             "Mesh::Cube",
-            glm::vec3(kCubeHalf),
-            glm::vec3(0.0f),
-            glm::vec4(1.0f)
+            Lu::Shape::Cube{
+                .halfSize = glm::vec3(kCubeHalf),
+                .offset = glm::vec3(0.0f),
+                .color = glm::vec4(1.0f)
+            }
         )
         .importModule<CubePlacerModule>()
         .run();

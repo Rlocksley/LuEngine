@@ -384,7 +384,7 @@ struct ScrollListDemo {
 
 int main() {
     Lu::App("LuEngine Modular Buttons", false, 960, 640)
-        .registerShape2D<Lu::Shape2D::Rectangle>("Mesh2D::Button", glm::vec2(1.f,1.f))
+        .registerShape2D("Mesh2D::Button", Lu::Shape2D::Rectangle{.size = glm::vec2(1.f,1.f)})
         .registerMesh2DPipe(Lu::GraphicsPipelineConfig{
             .name="Mesh2DPipe::SDFButton", .capacity=256,
             .vertexShader="shader/mesh2d_ui.vert.spv", .fragmentShader="shader/mesh2d_button.frag.spv",

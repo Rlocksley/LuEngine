@@ -35,8 +35,8 @@
 //                         .set<Slider>({.value = 0.7f});
 //
 //  The module needs these assets (registered with the App, names can be changed through Style):
-//      Mesh2D::UIRect     unit square         registerShape2D<Shape2D::Rectangle>("Mesh2D::UIRect", glm::vec2(1.f))
-//      Mesh2D::UICircle   circle, diameter 1  registerShape2D<Shape2D::Circle>("Mesh2D::UICircle", 0.5f, 48u, glm::vec2(0.5f))
+//      Mesh2D::UIRect     unit square         registerShape2D("Mesh2D::UIRect", Shape2D::Rectangle{.size = glm::vec2(1.f)})
+//      Mesh2D::UICircle   circle, diameter 1  registerShape2D("Mesh2D::UICircle", Shape2D::Circle{.radius = 0.5f, .segments = 48u, .center = glm::vec2(0.5f)})
 //                         (both shapes span (0,0)..(1,1): a widget scales them with the Transform2D of the drawing entity)
 //      Mesh2DPipe::Basic, Font::Main, FontPipe::Basic
 //  Optional (GPU clipping inside a ScrollView, see ScrollView.hpp):

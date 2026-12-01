@@ -1137,12 +1137,12 @@ int main() {
             .depthCompareOp = VK_COMPARE_OP_LESS,
             .blendEnable    = true
         })
-        .registerShape<Lu::Shape::Cube>("Mesh::UnitCube", glm::vec3(1.0f), glm::vec3(0.0f), glm::vec4(1.0f))
-        .registerShape<Lu::Shape::Sphere>("Mesh::UnitSphere", 1.0f, 18, 24, glm::vec3(0.0f), glm::vec4(1.0f))
-        .registerShape<Lu::Shape::GableRoof>("Mesh::UnitGableRoof", glm::vec3(1.0f), glm::vec3(0.0f), glm::vec4(1.0f))
-        .registerShape<Lu::Shape::Pyramid>("Mesh::UnitPyramid", glm::vec3(1.0f), glm::vec3(0.0f), glm::vec4(1.0f))
-        .registerShape<Lu::Shape::Cylinder>("Mesh::UnitCylinder", 1.0f, 1.0f, 24, glm::vec3(0.0f), glm::vec4(1.0f))
-        .registerShape<Lu::Shape::Cone>("Mesh::UnitCone", 1.0f, 1.0f, 24, glm::vec3(0.0f), glm::vec4(1.0f))
+        .registerShape("Mesh::UnitCube", Lu::Shape::Cube{.halfSize = glm::vec3(1.0f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
+        .registerShape("Mesh::UnitSphere", Lu::Shape::Sphere{.radius = 1.0f, .latitudes = 18, .longitudes = 24, .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
+        .registerShape("Mesh::UnitGableRoof", Lu::Shape::GableRoof{.halfSize = glm::vec3(1.0f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
+        .registerShape("Mesh::UnitPyramid", Lu::Shape::Pyramid{.halfSize = glm::vec3(1.0f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
+        .registerShape("Mesh::UnitCylinder", Lu::Shape::Cylinder{.radius = 1.0f, .halfHeight = 1.0f, .segments = 24, .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
+        .registerShape("Mesh::UnitCone", Lu::Shape::Cone{.radius = 1.0f, .halfHeight = 1.0f, .segments = 24, .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
         .importModule<CityBuilderModule>()
         .run();
 }

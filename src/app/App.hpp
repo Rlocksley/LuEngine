@@ -149,10 +149,9 @@ namespace Lu{
             return *this;
         }
 
-        // registerShape2D<Shape2D::Rectangle>("Mesh2D::Rect", glm::vec2(200, 80)) - see shape/Shape2D.hpp
-        template<typename Shape, typename ...Args>
-        App& registerShape2D(const std::string& name, Args&&... args){
-            Shape shape(std::forward<Args>(args)...);
+        // registerShape2D("Mesh2D::Rect", Shape2D::Rectangle{.size = glm::vec2(200, 80)}) - see shape/Shape2D.hpp
+        template<typename Shape>
+        App& registerShape2D(const std::string& name, const Shape& shape){
             return registerMesh2D(name, shape.getVertices(), shape.getIndices());
         }
 
@@ -184,9 +183,8 @@ namespace Lu{
             return *this;
         }
 
-        template<typename Shape, typename ...Args>
-        App& registerShape(const std::string& name, Args&&... args){
-            Shape shape(std::forward<Args>(args)...);
+        template<typename Shape>
+        App& registerShape(const std::string& name, const Shape& shape){
             return registerMesh(name, shape.getVertices(), shape.getIndices());
         }
 

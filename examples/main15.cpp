@@ -266,11 +266,13 @@ int main(int argc, char** argv) {
             .vertexShader = "shader/mesh_basic.vert.spv",
             .fragmentShader = "shader/mesh_basic.frag.spv"
         })
-        .registerShape<Lu::Shape::Cube>(
-            "Mesh::Cube", 
-            glm::vec3(0.5f), 
-            glm::vec3(0.0f), 
-            glm::vec4(1.0f)
+        .registerShape(
+            "Mesh::Cube",
+            Lu::Shape::Cube{
+                .halfSize = glm::vec3(0.5f),
+                .offset = glm::vec3(0.0f),
+                .color = glm::vec4(1.0f)
+            }
         )
         // glyphs are rasterized at 64 px into a signed distance field atlas, so they stay sharp at any size / rotation
         .registerFont(

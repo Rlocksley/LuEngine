@@ -192,8 +192,8 @@ int main() {
             .computeShader = "shader/multi_mesh_fire_move.comp.spv"
         })
         // geometry
-        .registerShape<Lu::Shape::Square>("Mesh::FireSquare", 0.5f, glm::vec3(0.0f), glm::vec4(1.0f))
-        .registerShape<Lu::Shape::Cube>("Mesh::Cube", glm::vec3(0.5f), glm::vec3(0.0f), glm::vec4(1.0f))
+        .registerShape("Mesh::FireSquare", Lu::Shape::Square{.halfSize = 0.5f, .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
+        .registerShape("Mesh::Cube", Lu::Shape::Cube{.halfSize = glm::vec3(0.5f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
         .importModule<FireModule>()
         .run();
 }

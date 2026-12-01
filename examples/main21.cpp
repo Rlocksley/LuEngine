@@ -320,7 +320,7 @@ struct DragDropDemo {
 
 int main() {
     Lu::App("LuEngine Drag & Drop", false, 960, 640)
-        .registerShape2D<Lu::Shape2D::Rectangle>("Mesh2D::Button", glm::vec2(1.f, 1.f))
+        .registerShape2D("Mesh2D::Button", Lu::Shape2D::Rectangle{.size = glm::vec2(1.f, 1.f)})
         .registerMesh2DPipe(Lu::GraphicsPipelineConfig{
             .name="Mesh2DPipe::SDFClip", .capacity=1024,
             .vertexShader="shader/mesh2d_ui.vert.spv", .fragmentShader="shader/mesh2d_ui.frag.spv",

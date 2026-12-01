@@ -156,7 +156,7 @@ int main() {
         .registerSkeletonPipe(Lu::GraphicsPipelineConfig{
             .name = "SkeletonPipe::Simple", .capacity = 4096,
             .vertexShader = "shader/skeleton_basic.vert.spv", .fragmentShader = "shader/skeleton_pbr.frag.spv"})
-        .registerShape<Lu::Shape::Cube>("Mesh::Floor", glm::vec3(0.5f), glm::vec3(0.0f), glm::vec4(1.0f))
+        .registerShape("Mesh::Floor", Lu::Shape::Cube{.halfSize = glm::vec3(0.5f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
         .loadSkeletonModel(kModel, kModelFile, "Skeleton::", "SkeletonPipe::Simple", 30.0f)
         .importModule<CharacterDemo>()
         .run();

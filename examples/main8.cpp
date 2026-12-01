@@ -14,21 +14,23 @@
 namespace {
 
 struct TiledBrickCube {
-    std::vector<Lu::Vertex::Mesh> vertices;
-    std::vector<uint32_t> indices;
+    glm::vec3 halfSize{0.5f};
+    glm::vec3 offset{0.0f};
+    glm::vec4 color{1.0f};
+    glm::vec2 uvTile{4.0f, 6.0f};
 
-    TiledBrickCube(const glm::vec3& halfSize, const glm::vec3& offset,
-        const glm::vec4& color) {
-        Lu::Shape::Cube cube(halfSize, offset, color);
-        vertices = cube.getVertices();
-        indices = cube.getIndices();
+    std::vector<Lu::Vertex::Mesh> getVertices() const {
+        Lu::Shape::Cube cube{.halfSize = halfSize, .offset = offset, .color = color};
+        auto vertices = cube.getVertices();
         for (auto& vertex : vertices) {
-            vertex.texCoord *= glm::vec2(4.0f, 6.0f);
+            vertex.texCoord *= uvTile;
         }
+        return vertices;
     }
 
-    const std::vector<Lu::Vertex::Mesh>& getVertices() { return vertices; }
-    const std::vector<uint32_t>& getIndices() { return indices; }
+    std::vector<uint32_t> getIndices() const {
+        return Lu::Shape::Cube{.halfSize = halfSize, .offset = offset, .color = color}.getIndices();
+    }
 };
 
 void addBox(flecs::world& world, const std::string& name,
@@ -325,23 +327,29 @@ int main() {
             .vertexShader = "shader/mesh_basic.vert.spv",
             .fragmentShader = "shader/mesh_basic.frag.spv"
         })
-        .registerShape<Lu::Shape::Cube>(
+        .registerShape(
             "Mesh::BrickCube",
-            glm::vec3(0.5f),
-            glm::vec3(0.0f),
-            glm::vec4(1.0f)
+            Lu::Shape::Cube{
+                .halfSize = glm::vec3(0.5f),
+                .offset = glm::vec3(0.0f),
+                .color = glm::vec4(1.0f)
+            }
         )
-        .registerShape<TiledBrickCube>(
+        .registerShape(
             "Mesh::TiledBrickCube",
-            glm::vec3(0.5f),
-            glm::vec3(0.0f),
-            glm::vec4(1.0f)
+            TiledBrickCube{
+                .halfSize = glm::vec3(0.5f),
+                .offset = glm::vec3(0.0f),
+                .color = glm::vec4(1.0f)
+            }
         )
-        .registerShape<Lu::Shape::Square>(
+        .registerShape(
             "Mesh::WindowPanel",
-            0.5f,
-            glm::vec3(0.0f),
-            glm::vec4(1.0f)
+            Lu::Shape::Square{
+                .halfSize = 0.5f,
+                .offset = glm::vec3(0.0f),
+                .color = glm::vec4(1.0f)
+            }
         )
         .importModule<AntiqueBlockCity>()
         .run();
