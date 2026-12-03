@@ -3,20 +3,131 @@
 #include "flecs.h"
 #include "Channel.hpp"
 #include "component/Clip2D.hpp"
+#include "component/Mesh2D.hpp"
+#include "component/Text2D.hpp"
 
 namespace Lu::Module {
+
+    namespace Clip2DDetail {
+        inline flecs::entity findNearestClipAncestor(flecs::entity e) {
+            flecs::entity p = e.parent();
+            while (p.is_valid()) {
+                if (p.has<Component::Clip2D>()) return p;
+                p = p.parent();
+            }
+            return flecs::entity{};
+        }
+
+        inline const Component::EffectiveClip2D* findNearestEffectiveClipAncestor(flecs::entity e) {
+            flecs::entity p = e.parent();
+            while (p.is_valid()) {
+                if (const auto* eff = p.try_get<Component::EffectiveClip2D>()) return eff;
+                p = p.parent();
+            }
+            return nullptr;
+        }
+
+        inline flecs::entity resolveGpuClipEntity(flecs::entity clipEntity) {
+            if (!clipEntity.is_valid()) return flecs::entity{};
+            if (const auto* c = clipEntity.try_get<Component::Clip2D>()) {
+                if (c->mode == Component::Clip2DMode::Unclipped) return flecs::entity{};
+            }
+            return clipEntity;
+        }
+
+        inline Component::EffectiveClip2D computeEffective(flecs::entity e, const Component::Clip2D& local) {
+            if (local.mode == Component::Clip2DMode::Unclipped) {
+                return Component::EffectiveClip2D{{0.f, 0.f}, {0.f, 0.f}, true};
+            }
+            Component::EffectiveClip2D eff{local.position, local.size, false};
+            if (local.mode == Component::Clip2DMode::Intersect) {
+                if (const auto* parentEff = findNearestEffectiveClipAncestor(e)) {
+                    eff = Component::intersectEffectiveClip2D(*parentEff, eff);
+                }
+            }
+            return eff;
+        }
+
+        inline Component::Clip2D toGpuClip(const Component::EffectiveClip2D& eff, const Component::Clip2DMode mode) {
+            if (eff.unclipped) {
+                return Component::Clip2D{{-1e6f, -1e6f}, {2e6f, 2e6f}, mode};
+            }
+            return Component::Clip2D{eff.position, eff.size, mode};
+        }
+
+        // Rebinds descendant AutoClip2D Mesh2D/Text2D leaves without rebuilding widgets,
+        // stopping at any deeper Clip2D boundary that owns its own subtree.
+        inline void rebindSubtreeAutoClips(flecs::entity node, flecs::entity resolvedClip, const bool checkSelf = true) {
+            if (checkSelf && node.has<Component::AutoClip2D>()) {
+                if (auto* m = node.try_get_mut<Component::Mesh2D>()) {
+                    if (m->clip != resolvedClip) {
+                        m->clip = resolvedClip;
+                        node.add<Component::Mesh2DGpuDirty>();
+                    }
+                }
+                if (auto* t = node.try_get_mut<Component::Text2D>()) {
+                    if (t->clip != resolvedClip) {
+                        t->clip = resolvedClip;
+                        node.add<Component::Text2DGpuDirty>();
+                    }
+                }
+            }
+            node.children([&](flecs::entity child) {
+                if (child.has<Component::Clip2D>()) return;
+                rebindSubtreeAutoClips(child, resolvedClip, true);
+            });
+        }
+    }
+
     struct Clip2D {
         explicit Clip2D(flecs::world& world) {
             world.component<Component::Clip2D>();
+            world.component<Component::EffectiveClip2D>();
+            world.component<Component::AutoClip2D>();
+
             world.observer<const Component::Clip2D>()
                 .event(flecs::OnAdd).event(flecs::OnSet)
                 .each([](flecs::entity e, const Component::Clip2D& clip) {
-                    GetChannel().send(EcsRequest::CreateClip2D{e.id(), clip});
+                    const Component::EffectiveClip2D eff = Clip2DDetail::computeEffective(e, clip);
+                    const auto* prev = e.try_get<Component::EffectiveClip2D>();
+                    const bool changed = (!prev || *prev != eff);
+                    if (changed) {
+                        e.set<Component::EffectiveClip2D>(eff);
+                        GetChannel().send(EcsRequest::CreateClip2D{e.id(), Clip2DDetail::toGpuClip(eff, clip.mode)});
+                    }
+                    Clip2DDetail::rebindSubtreeAutoClips(e, Clip2DDetail::resolveGpuClipEntity(e), true);
                 });
+
             world.observer<const Component::Clip2D>()
                 .event(flecs::OnRemove)
                 .each([](flecs::entity e, const Component::Clip2D&) {
+                    e.remove<Component::EffectiveClip2D>();
                     GetChannel().send(EcsRequest::DestroyClip2D{e.id()});
+                    const flecs::entity ancestor = Clip2DDetail::findNearestClipAncestor(e);
+                    Clip2DDetail::rebindSubtreeAutoClips(e, Clip2DDetail::resolveGpuClipEntity(ancestor), true);
+                });
+
+            // Top-down hierarchical clip propagation: keeps nested Clip2D(Intersect) rects synced
+            // when any enclosing parent Clip2D moves or resizes.
+            const flecs::entity phase = world.lookup("Lu::Module::EcsRequestPhases::EcsEffectiveClip2D");
+            world.system<const Component::Clip2D, Component::EffectiveClip2D, const Component::EffectiveClip2D*>("EffectiveClip2D Propagation")
+                .term_at(2).cascade()
+                .kind(phase.is_valid() ? phase.id() : flecs::PostFrame)
+                .each([](flecs::entity e, const Component::Clip2D& local,
+                         Component::EffectiveClip2D& eff, const Component::EffectiveClip2D* parentEff) {
+                    Component::EffectiveClip2D next{};
+                    if (local.mode == Component::Clip2DMode::Unclipped) {
+                        next = Component::EffectiveClip2D{{0.f, 0.f}, {0.f, 0.f}, true};
+                    } else if (local.mode == Component::Clip2DMode::Override || parentEff == nullptr || parentEff->unclipped) {
+                        next = Component::EffectiveClip2D{local.position, local.size, false};
+                    } else {
+                        next = Component::intersectEffectiveClip2D(*parentEff, Component::EffectiveClip2D{local.position, local.size, false});
+                    }
+
+                    if (next != eff) {
+                        eff = next;
+                        GetChannel().send(EcsRequest::CreateClip2D{e.id(), Clip2DDetail::toGpuClip(next, local.mode)});
+                    }
                 });
         }
     };

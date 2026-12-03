@@ -4,6 +4,7 @@
 #include "Channel.hpp"
 #include "component/Transform.hpp"
 #include "component/InputState.hpp"
+#include "ClickBox2D.hpp"
 
 namespace Lu
 {
@@ -26,22 +27,25 @@ namespace Lu
             float farClip{500.0f};
             glm::vec3 targetOffset{0.0f, 1.5f, 0.0f};
 
-            void update(Transform& cameraTransform, const InputState& input)
+            void update(Transform& cameraTransform, const InputState& input, const bool pointerBlockedByUI = false)
             {
                 if (!target.is_alive() || !target.has<Transform>()) return;
 
-                if (input.isMouseButtonDown(MouseButton::mouseRight))
+                if (!pointerBlockedByUI)
                 {
-                    const glm::vec2 delta = input.getCursorDeltaPosition();
-                    yaw -= delta.x * rotationSpeed;
-                    pitch -= delta.y * rotationSpeed;
+                    if (input.isMouseButtonDown(MouseButton::mouseRight))
+                    {
+                        const glm::vec2 delta = input.getCursorDeltaPosition();
+                        yaw -= delta.x * rotationSpeed;
+                        pitch -= delta.y * rotationSpeed;
+                    }
+
+                    distance -= input.scroll.deltaScroll.y * zoomSpeed;
+                    distance = glm::clamp(distance, minDistance, maxDistance);
                 }
 
                 constexpr float maxPitch = glm::radians(89.0f);
                 pitch = glm::clamp(pitch, -maxPitch, maxPitch);
-
-                distance -= input.scroll.deltaScroll.y * zoomSpeed;
-                distance = glm::clamp(distance, minDistance, maxDistance);
 
                 const glm::quat orientation =
                     glm::angleAxis(yaw, glm::vec3(0.0f, 1.0f, 0.0f)) *
@@ -74,9 +78,11 @@ namespace Lu
             {
                 world.component<Component::CharacterCamera>();
                 world.system<Component::CharacterCamera, Component::Transform, const Component::InputState>("Character Camera Update")
-                    .each([](Component::CharacterCamera& camera, Component::Transform& transform, const Component::InputState& input)
+                    .each([](flecs::iter& it, size_t, Component::CharacterCamera& camera, Component::Transform& transform, const Component::InputState& input)
                     {
-                        camera.update(transform, input);
+                        const auto* uiCtx = it.world().try_get<Component::UIInputContext>();
+                        const bool ptrBlocked = uiCtx && (uiCtx->pointerOverUI || uiCtx->pointerCapturedByUI);
+                        camera.update(transform, input, ptrBlocked);
                     });
             }
         };

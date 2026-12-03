@@ -6,11 +6,32 @@ add_library(lu_module STATIC
 Module.cpp
 ClickBox2DModule.hpp
 UIModule.hpp
+UIThemeModule.hpp
+UIAnchorModule.hpp
+UIFocusModule.hpp
+UITweenModule.hpp
+UIPanelModule.hpp
+UILabelModule.hpp
 UIButtonModule.hpp
+UIToggleModule.hpp
+UISliderModule.hpp
+UIGaugeModule.hpp
+UITextInputModule.hpp
+UIDropdownModule.hpp
+UIKeybindCaptureModule.hpp
+UIStackModule.hpp
 UIScrollListModule.hpp
 UIScrollMatrixModule.hpp
+UITabContainerModule.hpp
+UICollapsibleModule.hpp
+UITableModule.hpp
+UIWindowModule.hpp
+UIPopupModule.hpp
+UITooltipModule.hpp
+UIToastStackModule.hpp
+UICanvasModule.hpp
+UIGraphEdgeModule.hpp
 UIDragDropModule.hpp
-UITextInputModule.hpp
 )
 
 target_include_directories(lu_module PUBLIC ../core ../component)

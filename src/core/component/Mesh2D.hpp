@@ -27,6 +27,8 @@ namespace Lu{
             glm::vec4 params{0.f, 0.f, 0.f, 0.f};  // free for your own shaders (corner radius, border width, ...)
             // Optional Clip2D entity used by clipping pipelines. 0 = no clipping.
             flecs::entity clip;
+            // Extra per-instance vec4 (e.g. border RGBA when textured, bevel/shimmer/pulse shader parameters).
+            glm::vec4 extra{0.f, 0.f, 0.f, 0.f};
         };
 
         struct Mesh2DGpuDirty{};

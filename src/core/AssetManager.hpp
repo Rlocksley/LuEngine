@@ -550,6 +550,76 @@ namespace Lu{
                 return geometry;
             }
 
+            flecs::entity registerMesh2DPipe(const Graphics2DPipelineConfig& config) {
+                LU_ASSERT(renderer && world,
+                    "AssetManager", "registerMesh2DPipe",
+                    "AssetManager has not been initialized by an App.")
+                if (auto existing = world->lookup(config.name.c_str())) return existing;
+                const flecs::entity pipe = world->entity(config.name.c_str());
+                renderer->createMesh2DPipe(pipe.id(), config);
+                return pipe;
+            }
+
+            flecs::entity registerTransparentMesh2DPipe(const TransparentGraphics2DPipelineConfig& config) {
+                LU_ASSERT(renderer && world,
+                    "AssetManager", "registerTransparentMesh2DPipe",
+                    "AssetManager has not been initialized by an App.")
+                if (auto existing = world->lookup(config.name.c_str())) return existing;
+                const flecs::entity pipe = world->entity(config.name.c_str());
+                renderer->createTransparentMesh2DPipe(pipe.id(), config);
+                return pipe;
+            }
+
+            flecs::entity registerFontPipe(const TransparentGraphics2DPipelineConfig& config) {
+                LU_ASSERT(renderer && world,
+                    "AssetManager", "registerFontPipe",
+                    "AssetManager has not been initialized by an App.")
+                if (auto existing = world->lookup(config.name.c_str())) return existing;
+                const flecs::entity pipe = world->entity(config.name.c_str());
+                renderer->createFontPipe(pipe.id(), config);
+                return pipe;
+            }
+
+            flecs::entity registerFont(const FontConfig& config) {
+                LU_ASSERT(renderer && world,
+                    "AssetManager", "registerFont",
+                    "AssetManager has not been initialized by an App.")
+                if (auto existing = world->lookup(config.name.c_str())) return existing;
+                const flecs::entity fontEntity = world->entity(config.name.c_str());
+                const flecs::entity atlasEntity = world->entity((config.name + "::Atlas").c_str());
+                renderer->createFont(fontEntity.id(), atlasEntity.id(), config);
+                return fontEntity;
+            }
+
+            flecs::entity registerMesh2DGeometry(const std::string& name,
+                const std::vector<Vertex::Vertex2D>& vertices, const std::vector<uint32_t>& indices) {
+                LU_ASSERT(renderer && world,
+                    "AssetManager", "registerMesh2DGeometry",
+                    "AssetManager has not been initialized by an App.")
+                if (auto existing = world->lookup(name.c_str())) return existing;
+                const flecs::entity geometry = world->entity(name.c_str());
+                renderer->createMesh2DGeometry(geometry.id(), vertices, indices);
+                return geometry;
+            }
+
+            TextMetrics measureText(const flecs::entity font, const std::string& textStr,
+                                    const float size, const float lineSpacing = 1.0f,
+                                    const float maxWidth = 0.0f) const {
+                if (!renderer || font.id() == 0) {
+                    return TextMetrics{glm::vec2(static_cast<float>(textStr.size()) * size * 0.55f, size * lineSpacing), size * lineSpacing, 1};
+                }
+                return renderer->measureText(font.id(), textStr, size, lineSpacing, maxWidth);
+            }
+
+            size_t hitTestTextCaret(const flecs::entity font, const std::string& textStr,
+                                    const float size, const float localX) const {
+                if (!renderer || font.id() == 0) {
+                    const float approxChar = std::max(size * 0.55f, 1.0f);
+                    return std::min(textStr.size(), static_cast<size_t>(std::max(0.0f, localX / approxChar + 0.5f)));
+                }
+                return renderer->hitTestTextCaret(font.id(), textStr, size, localX);
+            }
+
             void loadModel(const std::string& name, const std::string& filePath,
                 const std::string& prefix = "Mesh::",
                 const std::string& pipelineName = "MeshPipe::Simple") {

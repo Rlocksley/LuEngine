@@ -53,6 +53,7 @@ namespace Lu{
             std::unordered_map<TextEntity, uint32_t> entityToEntry;
             std::vector<Font> glyphs;                                  // CPU mirror of the FontBuffer, indexed by GlyphId
             DirtyTracker<GlyphId> dirty{MAX_FRAMES_IN_FLIGHT};
+            uint64_t version{1};
 
             uint32_t instanceBufferSize{0};
 
@@ -162,6 +163,7 @@ namespace Lu{
                 }
                 entry.localMin = entry.validRuns.empty() ? glm::vec2(0.0f) : localMin;
                 entry.localMax = entry.validRuns.empty() ? glm::vec2(0.0f) : localMax;
+                ++version;
             }
 
             // EcsRequest::DestroyText
@@ -180,6 +182,7 @@ namespace Lu{
                 entityToEntry.erase(it);
 
                 if(oldRange.size > 0) releaseRange(oldRange);
+                ++version;
             }
 
             // ---------------------------------------------------------------- per frame
@@ -236,6 +239,7 @@ namespace Lu{
             bool hasTexts() const { return !entries.empty() && fonts.getPipeCount() > 0; }
             const std::vector<TextEntry>& getEntries() const { return entries; }
             uint32_t getPipeCapacity(const FontPipeId pipeId) const { return pipeCapacity[pipeId]; }
+            uint64_t getVersion() const { return version; }
 
         private:
             // free a range and make every slot of it invalid (written to the GPU like any other dirty slot)

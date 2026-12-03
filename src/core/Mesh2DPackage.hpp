@@ -62,6 +62,7 @@ namespace Lu{
             std::vector<Mesh2DId> transparentMeshIds;                   // dense list of active transparent Mesh2D slots
             std::vector<uint32_t> transparentSlotIndex;                 // Mesh2DId -> index in transparentMeshIds (UINT32_MAX if opaque/free)
             uint32_t opaqueMeshCount{0};
+            uint64_t transparentVersion{1};
             DirtyTracker<Mesh2DId> dirty{MAX_FRAMES_IN_FLIGHT};
 
             Command command;
@@ -213,7 +214,8 @@ namespace Lu{
                               const Transform2DId transform2DId, const GeometryInfoId meshInfoId,
                               const uint32_t textureId, const glm::vec4& color,
                               const glm::vec4& uvRect, const glm::vec4& params,
-                              const uint32_t clip2DId = UINT32_MAX) {
+                              const uint32_t clip2DId = UINT32_MAX,
+                              const glm::vec4& extra = glm::vec4(0.0f)) {
                 const Mesh2DPipeId pipeId = getMesh2DPipeId(pipeEntity);
                 const bool newTransparent = isTransparentPipe[pipeId];
 
@@ -226,8 +228,12 @@ namespace Lu{
                         transparentSlotIndex.resize(std::size_t{id} + 1, UINT32_MAX);
                     }
                     entityToMeshId.emplace(entity, id);
-                    if (newTransparent) addTransparentSlot(id);
-                    else ++opaqueMeshCount;
+                    if (newTransparent) {
+                        addTransparentSlot(id);
+                        ++transparentVersion;
+                    } else {
+                        ++opaqueMeshCount;
+                    }
                 } else {
                     id = it->second;
                     const bool wasTransparent = (transparentSlotIndex[id] != UINT32_MAX);
@@ -239,9 +245,12 @@ namespace Lu{
                             --opaqueMeshCount;
                             addTransparentSlot(id);
                         }
+                        ++transparentVersion;
+                    } else if (newTransparent) {
+                        ++transparentVersion;
                     }
                 }
-                meshes[id] = Mesh2D(color, uvRect, params, textureId, transform2DId, pipeId, meshInfoId, clip2DId);
+                meshes[id] = Mesh2D(color, uvRect, params, textureId, transform2DId, pipeId, meshInfoId, clip2DId, extra);
                 dirty.mark(id);
             }
 
@@ -253,6 +262,7 @@ namespace Lu{
                 const Mesh2DId id = it->second;
                 if (transparentSlotIndex[id] != UINT32_MAX) {
                     removeTransparentSlot(id);
+                    ++transparentVersion;
                 } else {
                     --opaqueMeshCount;
                 }
@@ -305,6 +315,7 @@ namespace Lu{
             bool hasOpaqueMeshes() const { return opaqueMeshCount > 0 && hasOpaquePipes; }
             bool hasTransparentMeshes() const { return !transparentMeshIds.empty() && hasTransparentPipes; }
             bool hasMeshes() const { return hasOpaqueMeshes() || hasTransparentMeshes(); }
+            uint64_t getTransparentVersion() const { return transparentVersion; }
 
             const std::vector<Mesh2DId>& getTransparentMeshIds() const { return transparentMeshIds; }
             const Mesh2D& getMesh(const Mesh2DId id) const { return meshes[id]; }

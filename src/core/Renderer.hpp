@@ -62,6 +62,10 @@ namespace Lu{
             // Rasterizes the font into an atlas that is registered as texture `atlasEntity`.
             using FontEntity = flecs::entity_t;
             void createFont(const FontEntity entity, const flecs::entity_t atlasEntity, const FontConfig& config);
+            TextMetrics measureText(const FontEntity entity, const std::string& textStr,
+                                    const float size, const float lineSpacing = 1.0f, const float maxWidth = 0.0f) const;
+            size_t hitTestTextCaret(const FontEntity entity, const std::string& textStr,
+                                    const float size, const float localX) const;
 
             using Mesh2DPipeEntity = flecs::entity_t;
             void createMesh2DPipe(const Mesh2DPipeEntity entity, const Graphics2DPipelineConfig& config);

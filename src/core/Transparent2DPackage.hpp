@@ -48,6 +48,13 @@ namespace Lu{
                 std::vector<DrawBatch> batches;
                 uint32_t meshCommandCount{0};
                 uint32_t fontCommandCount{0};
+                uint64_t builtTransformVersion{0};
+                uint64_t builtMeshVersion{0};
+                uint64_t builtTextVersion{0};
+                glm::mat4 builtViewProj{0.0f};
+                glm::vec2 builtScreenSize{0.0f};
+                float builtZoom{0.0f};
+                bool needsCopy{false};
             };
 
             StagedBuffer<VkDrawIndexedIndirectCommand> meshIndirectBuffer;
@@ -79,9 +86,32 @@ namespace Lu{
                 const TextPackage& text
             ) {
                 FrameData& frame = frames[frameIndex];
+                const uint64_t tVer = transform2D.getVersion();
+                const uint64_t mVer = mesh2D.getTransparentVersion();
+                const uint64_t xVer = text.getVersion();
+
+                // Dirty-tracked fast path: when transforms, transparent meshes, texts, and camera
+                // are unchanged since this frame slot was last prepared, reuse cached batches & GPU buffers.
+                if (frame.builtTransformVersion == tVer &&
+                    frame.builtMeshVersion == mVer &&
+                    frame.builtTextVersion == xVer &&
+                    frame.builtViewProj == cam.viewProjection &&
+                    frame.builtScreenSize == cam.screenSize &&
+                    frame.builtZoom == cam.zoom) {
+                    frame.needsCopy = false;
+                    return;
+                }
+
+                frame.builtTransformVersion = tVer;
+                frame.builtMeshVersion = mVer;
+                frame.builtTextVersion = xVer;
+                frame.builtViewProj = cam.viewProjection;
+                frame.builtScreenSize = cam.screenSize;
+                frame.builtZoom = cam.zoom;
                 frame.batches.clear();
                 frame.meshCommandCount = 0;
                 frame.fontCommandCount = 0;
+                frame.needsCopy = false;
 
                 const bool hasMeshes = mesh2D.hasTransparentMeshes();
                 const bool hasTexts = text.hasTexts();
@@ -236,10 +266,14 @@ namespace Lu{
 
                 frame.meshCommandCount = meshCount;
                 frame.fontCommandCount = fontCount;
+                frame.needsCopy = (meshCount > 0 || fontCount > 0);
             }
 
             void copy(const uint32_t frameIndex, const Command& cmd) {
                 const FrameData& frame = frames[frameIndex];
+                if (!frame.needsCopy) {
+                    return;
+                }
                 meshIndirectBuffer.copyToGpu(frameIndex, frame.meshCommandCount, cmd);
                 fontIndirectBuffer.copyToGpu(frameIndex, frame.fontCommandCount, cmd);
             }
