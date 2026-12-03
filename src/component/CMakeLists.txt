@@ -4,24 +4,14 @@ project(LCA)
 
 add_library(lu_component STATIC
 Component.cpp
-UICore.hpp
-UIDisplay.hpp
-UIWindow.hpp
+FlyingCamera.hpp
+CharacterCamera.hpp
+ClickBox2D.hpp
 UIButton.hpp
 UIScrollList.hpp
 UIScrollMatrix.hpp
 UIDragDrop.hpp
 UITextInput.hpp
-ClickBox2D.hpp
-Toggle.hpp
-Slider.hpp
-TextInput.hpp
-Dropdown.hpp
-ScrollView.hpp
-ScrollBar.hpp
-TabView.hpp
-FlyingCamera.hpp
-CharacterCamera.hpp
 )
 
 target_include_directories(lu_component PUBLIC ../core)

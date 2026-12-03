@@ -1,7 +1,6 @@
 #pragma once
 
 #include "component/Transform2D.hpp"
-#include "UICore.hpp"
 #include <cstdint>
 #include <functional>
 #include <string>

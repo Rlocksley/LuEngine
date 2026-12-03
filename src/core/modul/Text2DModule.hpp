@@ -12,8 +12,8 @@ namespace Module {
     // Component::Text (on a child of an entity with a Component::Transform2D AND a Component::Transform2DGpu)
     // -> EcsRequest::CreateText / DestroyText. The parent has to be mirrored by the GPU, because the renderer
     // resolves its Transform2D slot. Same structure as the Mesh module.
-    struct Text{
-        Text(flecs::world& world){
+    struct Text2D{
+        Text2D(flecs::world& world){
             world.component<Component::Text2D>();
 
             // Inherit the nearest ancestor Clip2D only when the Text2D has no explicit clip.

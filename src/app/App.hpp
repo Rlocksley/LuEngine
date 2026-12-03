@@ -13,11 +13,12 @@
 #include "modul/Transform2DGpuModule.hpp"
 #include "modul/Clip2DModule.hpp"
 #include "modul/Camera2DModule.hpp"
-#include "modul/TextModule.hpp"
+#include "modul/Text2DModule.hpp"
 #include "modul/Mesh2DModule.hpp"
 #include "modul/EcsRequestPhaseModule.hpp"
 #include "modul/TransformModule.hpp"
 #include "modul/Transform2DModule.hpp"
+#include "ClickBox2DModule.hpp"
 #include "UIModule.hpp"
 #include "PhysicsModule.hpp"
 #include "component/Mesh.hpp"
@@ -329,8 +330,9 @@ namespace Lu{
             world->import<Module::Transform2DGpu>();
             world->import<Module::Clip2D>();
             world->import<Module::Camera2D>();
-            world->import<Module::Text>();
+            world->import<Module::Text2D>();
             world->import<Module::Mesh2D>();
+            world->import<Module::ClickBox2D>();
             world->import<Module::UIModule>();
             world->import<Module::PhysicsModule>();
 

@@ -1,7 +1,8 @@
 #pragma once
 
+
 #include "component/Transform2D.hpp"
-#include "UICore.hpp"
+#include "component/Text2D.hpp"
 
 namespace Lu {
     namespace Component {

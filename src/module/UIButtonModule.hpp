@@ -15,7 +15,6 @@ namespace Module {
 struct UIButton {
     explicit UIButton(flecs::world& world) {
         world.component<Component::UIButton>();
-        world.import<ClickBox2D>();
 
         world.observer<const Component::UIButton, const Component::Transform2D>()
             .event(flecs::OnSet)

@@ -4,12 +4,13 @@ project(LCA)
 
 add_library(lu_module STATIC
 Module.cpp
+ClickBox2DModule.hpp
 UIModule.hpp
-ButtonModule.hpp
-ScrollListModule.hpp
-ScrollMatrixModule.hpp
-DragDropModule.hpp
-TextInputModule.hpp
+UIButtonModule.hpp
+UIScrollListModule.hpp
+UIScrollMatrixModule.hpp
+UIDragDropModule.hpp
+UITextInputModule.hpp
 )
 
 target_include_directories(lu_module PUBLIC ../core ../component)

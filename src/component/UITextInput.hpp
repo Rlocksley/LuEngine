@@ -2,7 +2,6 @@
 
 #include "component/Transform2D.hpp"
 #include "component/Clip2D.hpp"
-#include "UICore.hpp"
 #include <cstdint>
 #include <functional>
 #include <string>

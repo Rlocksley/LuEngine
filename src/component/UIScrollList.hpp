@@ -2,7 +2,6 @@
 
 #include "component/Transform2D.hpp"
 #include "component/Clip2D.hpp"
-#include "UICore.hpp"
 #include <algorithm>
 #include <utility>
 #include <vector>
