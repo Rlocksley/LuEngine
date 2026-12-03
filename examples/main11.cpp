@@ -75,7 +75,6 @@ flecs::entity spawnPhysicsCube(flecs::world world, const char* name,
 struct PhysicsCubeScene {
     explicit PhysicsCubeScene(flecs::world& world) {
         world.import<Lu::Module::FlyingCamera>();
-        world.import<Lu::Module::PhysicsModule>();
 
         init_random();
 

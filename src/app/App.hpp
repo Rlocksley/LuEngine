@@ -18,6 +18,8 @@
 #include "modul/EcsRequestPhaseModule.hpp"
 #include "modul/TransformModule.hpp"
 #include "modul/Transform2DModule.hpp"
+#include "UIModule.hpp"
+#include "PhysicsModule.hpp"
 #include "component/Mesh.hpp"
 #include "component/Skeleton.hpp"
 #include "component/AnimationStateMachine.hpp"
@@ -323,13 +325,14 @@ namespace Lu{
             world->import<Module::Material>();
             world->import<Module::Light>();
             world->import<Module::InputState>();
-            // 2D: Transform2D before Text, so the Transform2D slot exists on the renderer side before CreateText arrives
             world->import<Module::Transform2D>();
             world->import<Module::Transform2DGpu>();
             world->import<Module::Clip2D>();
             world->import<Module::Camera2D>();
             world->import<Module::Text>();
             world->import<Module::Mesh2D>();
+            world->import<Module::UIModule>();
+            world->import<Module::PhysicsModule>();
 
             #ifdef LU_DEBUG
             // 1. Enable the embedded REST API server (runs on default port 27750)

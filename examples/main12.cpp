@@ -89,7 +89,6 @@ flecs::entity addVisualCube(const flecs::world& world, const glm::vec3& position
 struct PhysicsCubeSculpture {
     explicit PhysicsCubeSculpture(flecs::world& world) {
         world.import<Lu::Module::FlyingCamera>();
-        world.import<Lu::Module::PhysicsModule>();
 
         const auto cubeMesh = world.lookup("Mesh::SculptureCube");
         const auto solidPipeline = world.lookup("MeshPipe::SculptureCubes");

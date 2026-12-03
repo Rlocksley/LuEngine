@@ -39,7 +39,6 @@ struct Hero {};
 struct CharacterDemo {
     explicit CharacterDemo(flecs::world& world) {
         world.import<Lu::Module::CharacterCamera>();
-        world.import<Lu::Module::PhysicsModule>();
         world.import<Lu::Module::CharacterCapsuleModule>();
 
         // ---- animation graph: shared by every instance ------------------------------------------------

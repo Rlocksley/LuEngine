@@ -657,7 +657,6 @@ void collapsePlacedObjectIntoPhysicsShapes(
 struct CityBuilderModule {
     explicit CityBuilderModule(flecs::world& world) {
         world.import<Lu::Module::FlyingCamera>();
-        world.import<Lu::Module::PhysicsModule>();
 
         world.component<PlacedObject>();
         world.component<DebrisPiece>();

@@ -344,9 +344,6 @@ int main() {
             .fragmentShader="shader/font_clip.frag.spv", .cullMode=VK_CULL_MODE_NONE,
             .depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL
         })
-        .importModule<Lu::Module::UIButton>()
-        .importModule<Lu::Module::UIScrollMatrix>()
-        .importModule<Lu::Module::UIDragDrop>()
         .importModule<Demo::DragDropDemo>()
         .run();
 }

@@ -4,6 +4,7 @@ project(LCA)
 
 add_library(lu_module STATIC
 Module.cpp
+UIModule.hpp
 ButtonModule.hpp
 ScrollListModule.hpp
 ScrollMatrixModule.hpp

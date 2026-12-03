@@ -93,7 +93,6 @@ flecs::entity addCube(const flecs::world& world, const std::string& name,
 struct AdventurerCommandDemo {
     explicit AdventurerCommandDemo(flecs::world& world) {
         world.import<Lu::Module::FlyingCamera>();
-        world.import<Lu::Module::PhysicsModule>();
         world.import<Lu::Module::CharacterCapsuleModule>();
 
         auto& library = Lu::Core::GetAnimationLibrary();
