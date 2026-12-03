@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.15)
 
 # Define the project name, version, and language. This will be the name of the .sln file.
 project(Lu VERSION 1.0 LANGUAGES CXX)
-
+add_compile_options(/bigobj)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE "RelWithDebInfo" CACHE STRING "Choose the type of build." FORCE)
   set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS "Debug" "Release" "MinSizeRel" "RelWithDebInfo")
