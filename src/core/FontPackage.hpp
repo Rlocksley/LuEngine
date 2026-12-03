@@ -59,7 +59,7 @@ namespace Lu{
                               const FontConfig& config, TexturePackage& textures);
 
             // Registers a font pipeline (shaders read the FontBuffer, Camera2D, Transform2D and the texture array).
-            FontPipeId createFontPipe(const FontPipeEntity entity, const Graphics2DPipelineConfig& config);
+            FontPipeId createFontPipe(const FontPipeEntity entity, const TransparentGraphics2DPipelineConfig& config);
 
             FontId getFontId(const FontEntity entity) const {
                 const auto it = entityToFontId.find(entity);

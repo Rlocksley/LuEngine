@@ -280,13 +280,12 @@ int main(int argc, char** argv) {
             fontPath, 
             64
         )
-        .registerFontPipe(Lu::Graphics2DPipelineConfig{
+        .registerFontPipe(Lu::TransparentGraphics2DPipelineConfig{
             .name = "FontPipe::Basic",
             .capacity = 4096,                                  // max glyphs drawn per frame by this pipeline
             .vertexShader = "shader/font_basic.vert.spv",
             .fragmentShader = "shader/font_basic.frag.spv",
-            .cullMode = VK_CULL_MODE_NONE,
-            .depthCompareOp = VK_COMPARE_OP_LESS     // glyphs of the same layer overlap slightly
+            .cullMode = VK_CULL_MODE_NONE
         })
         .importModule<TextDemoModule>()
         .run();

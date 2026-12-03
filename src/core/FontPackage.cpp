@@ -49,13 +49,13 @@ namespace Lu{
             }
         }
 
-        FontPipeId FontPackage::createFontPipe(const FontPipeEntity entity, const Graphics2DPipelineConfig& config){
+        FontPipeId FontPackage::createFontPipe(const FontPipeEntity entity, const TransparentGraphics2DPipelineConfig& config){
             LU_ASSERT(pipeArraySize < MAX_FONT_PIPELINES, "FontPackage", "createFontPipe", "FontPipelineArray size overflow")
             LU_ASSERT(entityToPipeId.find(entity) == entityToPipeId.end(), "FontPackage", "createFontPipe", "Entity already is a font pipeline.")
 
             const FontPipeId pipeId = pipeArraySize++;
             entityToPipeId[entity] = pipeId;
-            fontPipes[pipeId].create2D(fontDescrSet.getVkPipelineLayout(), config);
+            fontPipes[pipeId].createTransparent2D(fontDescrSet.getVkPipelineLayout(), config);
             return pipeId;
         }
 

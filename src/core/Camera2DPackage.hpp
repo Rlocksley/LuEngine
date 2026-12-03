@@ -68,9 +68,11 @@ namespace Lu{
                 latest = req.cameraData;
             }
 
-            void copy(const uint32_t frameIndex, const Command& command){
-                cameraBuffer.push_back(frameIndex, build());
+            Camera2D copy(const uint32_t frameIndex, const Command& command){
+                const Camera2D cam = build();
+                cameraBuffer.push_back(frameIndex, cam);
                 cameraBuffer.copyToGpu(frameIndex, command);
+                return cam;
             }
 
             const DualBuffer<Camera2D>& getCameraBuffer() const { return cameraBuffer; }

@@ -36,7 +36,7 @@ namespace Lu{
             camera2D(),
             transform2D(),
             font(camera2D, transform2D, clip2D, texture),
-            text(camera2D, transform2D, font),
+            text(font),
             mesh2DGeometry(
                 MAX_MESH2D_VERTEX_BUFFER_SIZE,
                 MAX_MESH2D_INDEX_BUFFER_SIZE,
@@ -45,6 +45,7 @@ namespace Lu{
                 MAX_MESH2D_INFOS
             ),
             mesh2D(camera2D, transform2D, clip2D, texture, mesh2DGeometry),
+            transparent2D(),
             oit() {
         }
 
@@ -131,13 +132,17 @@ namespace Lu{
             mesh2D.createMesh2DPipeline(entity, config);
         }
 
+        void Renderer::createTransparentMesh2DPipe(const Mesh2DPipeEntity entity, const TransparentGraphics2DPipelineConfig& config){
+            mesh2D.createTransparentMesh2DPipeline(entity, config);
+        }
+
         void Renderer::createMesh2DGeometry(const Mesh2DGeometryEntity entity, const std::vector<Vertex::Vertex2D>& vb, const std::vector<uint32_t>& ib){
             mesh2DGeometry.addGeometry(entity, vb, ib);
         }
 
-        void Renderer::createFontPipe(const FontPipeEntity entity, const Graphics2DPipelineConfig& config){
+        void Renderer::createFontPipe(const FontPipeEntity entity, const TransparentGraphics2DPipelineConfig& config){
             const FontPipeId pipeId = font.createFontPipe(entity, config);
-            text.createIndirectBuffer(pipeId, config.capacity);
+            text.setPipeCapacity(pipeId, config.capacity);
         }
 
         void Renderer::createFont(const FontEntity entity, const flecs::entity_t atlasEntity, const FontConfig& config){
@@ -376,11 +381,13 @@ namespace Lu{
             multiMesh.copy(frameIndex, cmd);
             skeletonGeometry.copy(frameIndex, cmd);
             skeleton.copy(frameIndex, cmd);
-            camera2D.copy(frameIndex, cmd);
+            const Camera2D cam2D = camera2D.copy(frameIndex, cmd);
             transform2D.copy(frameIndex, cmd);
             clip2D.copy(frameIndex, cmd);
             text.copy(frameIndex, cmd);
             mesh2D.copy(frameIndex, cmd);
+            transparent2D.prepare(frameIndex, cam2D, transform2D, mesh2DGeometry, mesh2D, text);
+            transparent2D.copy(frameIndex, cmd);
 
             //Pipeline Barrier
             copyBarrier(cmd);
@@ -405,8 +412,7 @@ namespace Lu{
             mesh.cull(frameIndex, cmd);
             multiMesh.cull(frameIndex, cmd);
             skeleton.cull(frameIndex, cmd);
-            text.cull(frameIndex, cmd);           // one indirect draw command per visible glyph
-            mesh2D.cull(frameIndex, cmd);
+            mesh2D.cull(frameIndex, cmd);         // opaque 2D meshes; transparent 2D + text are Z-sorted in transparent2D
 
             //Pipeline Barrier
             cullBarrier(cmd);
@@ -433,7 +439,7 @@ namespace Lu{
                 mesh.hasTransparentPipelines() ||
                 multiMesh.hasTransparentPipelines() ||
                 skeleton.hasTransparentPipelines();
-            const bool has2D = mesh2D.hasMeshes() || text.hasGlyphs();
+            const bool has2D = mesh2D.hasOpaqueMeshes() || transparent2D.hasDraws(frameIndex);
 
             if (!hasTransparent3D) {
                 // Single-pass rendering when no transparent 3D pipelines are registered.
@@ -443,11 +449,12 @@ namespace Lu{
                 multiMesh.drawOpaque(frameIndex, meshGeometry, cmd);
                 skeleton.drawOpaque(frameIndex, skeletonGeometry, cmd);
 
-                // 2D (GUI meshes + text): the 3D scene is complete, so clear the depth image.
+                // 2D (opaque Mesh2D Pass 1 -> Z-sorted transparent Mesh2D + Font Pass 2):
+                // the 3D scene is complete, so clear the depth image.
                 if (has2D) {
                     clearDepth(cmd);
-                    mesh2D.draw(frameIndex, mesh2DGeometry, cmd);
-                    text.draw(frameIndex, cmd);
+                    mesh2D.drawOpaque(frameIndex, mesh2DGeometry, cmd);
+                    transparent2D.draw(frameIndex, mesh2DGeometry, mesh2D, font, cmd);
                 }
 
                 endRendering(cmd);
@@ -478,8 +485,8 @@ namespace Lu{
                 beginCompositeRendering(cmd);
                 oit.composite(frameIndex, cmd);
                 if (has2D) {
-                    mesh2D.draw(frameIndex, mesh2DGeometry, cmd);
-                    text.draw(frameIndex, cmd);
+                    mesh2D.drawOpaque(frameIndex, mesh2DGeometry, cmd);
+                    transparent2D.draw(frameIndex, mesh2DGeometry, mesh2D, font, cmd);
                 }
                 endRendering(cmd);
             }
@@ -795,11 +802,13 @@ namespace Lu{
                 cmd.vkCommandBuffer,
                 VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                    VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
                     VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
                     VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
                 VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_ACCESS_SHADER_READ_BIT |
                     VK_ACCESS_SHADER_WRITE_BIT |
+                    VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
                     VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
                     VK_ACCESS_INDEX_READ_BIT
             );

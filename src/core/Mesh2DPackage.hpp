@@ -50,12 +50,18 @@ namespace Lu{
             uint32_t pipeArraySize{0};
             std::array<uint32_t, MAX_MESH2D_PIPELINES> indirectDrawCapacity{};
             std::array<GraphicsPipeline<Vertex::Vertex2D>, MAX_MESH2D_PIPELINES> meshPipes{};
+            std::array<bool, MAX_MESH2D_PIPELINES> isTransparentPipe{};
+            bool hasOpaquePipes{false};
+            bool hasTransparentPipes{false};
 
             using Mesh2DEntity = flecs::entity_t;
             using Mesh2DPipeEntity = flecs::entity_t;
             std::unordered_map<Mesh2DEntity, Mesh2DId> entityToMeshId;
             std::unordered_map<Mesh2DPipeEntity, Mesh2DPipeId> entityToPipeId;
             std::vector<Mesh2D> meshes;                                 // CPU mirror of the Mesh2DBuffer, indexed by Mesh2DId
+            std::vector<Mesh2DId> transparentMeshIds;                   // dense list of active transparent Mesh2D slots
+            std::vector<uint32_t> transparentSlotIndex;                 // Mesh2DId -> index in transparentMeshIds (UINT32_MAX if opaque/free)
+            uint32_t opaqueMeshCount{0};
             DirtyTracker<Mesh2DId> dirty{MAX_FRAMES_IN_FLIGHT};
 
             Command command;
@@ -148,7 +154,7 @@ namespace Lu{
                 .build();
             }
 
-            // App::registerMesh2DPipe
+            // App::registerMesh2DPipe (opaque / alpha-to-coverage; GPU-culled Pass 1)
             void createMesh2DPipeline(const Mesh2DPipeEntity entity, const Graphics2DPipelineConfig& config) {
                 LU_ASSERT(pipeArraySize < MAX_MESH2D_PIPELINES, "Mesh2DPackage", "createMesh2DPipeline", "Mesh2DPipelineArray size overflow")
                 LU_ASSERT(entityToPipeId.find(entity) == entityToPipeId.end(), "Mesh2DPackage", "createMesh2DPipeline", "Entity already is a Mesh2D pipeline.")
@@ -162,6 +168,8 @@ namespace Lu{
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT
                 );
                 indirectDrawCapacity[pipeId] = config.capacity;
+                isTransparentPipe[pipeId] = false;
+                hasOpaquePipes = true;
 
                 cullDescrSet.updateDescriptorSetWrites();
 
@@ -173,7 +181,31 @@ namespace Lu{
                 command.resetFence();
 
                 entityToPipeId[entity] = pipeId;
-                meshPipes[pipeId].create2D(meshDescrSet.getVkPipelineLayout(), config);
+                meshPipes[pipeId].createOpaque2D(meshDescrSet.getVkPipelineLayout(), config);
+            }
+
+            // App::registerTransparentMesh2DPipe (blended; Z-sorted back-to-front Pass 2 via Transparent2DPackage)
+            void createTransparentMesh2DPipeline(const Mesh2DPipeEntity entity, const TransparentGraphics2DPipelineConfig& config) {
+                LU_ASSERT(pipeArraySize < MAX_MESH2D_PIPELINES, "Mesh2DPackage", "createTransparentMesh2DPipeline", "Mesh2DPipelineArray size overflow")
+                LU_ASSERT(entityToPipeId.find(entity) == entityToPipeId.end(), "Mesh2DPackage", "createTransparentMesh2DPipeline", "Entity already is a Mesh2D pipeline.")
+                LU_ASSERT(config.capacity > 0, "Mesh2DPackage", "createTransparentMesh2DPipeline", "TransparentGraphics2DPipelineConfig::capacity must be bigger 0")
+
+                const Mesh2DPipeId pipeId = pipeArraySize++;
+                indirectDrawCapacity[pipeId] = config.capacity;
+                isTransparentPipe[pipeId] = true;
+                hasTransparentPipes = true;
+
+                // Capacity 0 on the GPU makes mesh2d_cull.comp skip transparent pipelines;
+                // Pass 2 (Transparent2DPackage) emits Z-sorted indirect draw commands instead.
+                command.begin();
+                capacityBuffer.upload(pipeId, 0u, command);
+                command.end();
+                command.submit();
+                command.waitForFence();
+                command.resetFence();
+
+                entityToPipeId[entity] = pipeId;
+                meshPipes[pipeId].createTransparent2D(meshDescrSet.getVkPipelineLayout(), config);
             }
 
             // EcsRequest::CreateMesh2D (upsert)
@@ -183,15 +215,31 @@ namespace Lu{
                               const glm::vec4& uvRect, const glm::vec4& params,
                               const uint32_t clip2DId = UINT32_MAX) {
                 const Mesh2DPipeId pipeId = getMesh2DPipeId(pipeEntity);
+                const bool newTransparent = isTransparentPipe[pipeId];
 
                 Mesh2DId id;
                 const auto it = entityToMeshId.find(entity);
                 if (it == entityToMeshId.end()) {
                     id = meshBuffer.allocate();
-                    if (id >= meshes.size()) meshes.resize(std::size_t{id} + 1);
+                    if (id >= meshes.size()) {
+                        meshes.resize(std::size_t{id} + 1);
+                        transparentSlotIndex.resize(std::size_t{id} + 1, UINT32_MAX);
+                    }
                     entityToMeshId.emplace(entity, id);
+                    if (newTransparent) addTransparentSlot(id);
+                    else ++opaqueMeshCount;
                 } else {
                     id = it->second;
+                    const bool wasTransparent = (transparentSlotIndex[id] != UINT32_MAX);
+                    if (wasTransparent != newTransparent) {
+                        if (wasTransparent) {
+                            removeTransparentSlot(id);
+                            ++opaqueMeshCount;
+                        } else {
+                            --opaqueMeshCount;
+                            addTransparentSlot(id);
+                        }
+                    }
                 }
                 meshes[id] = Mesh2D(color, uvRect, params, textureId, transform2DId, pipeId, meshInfoId, clip2DId);
                 dirty.mark(id);
@@ -203,6 +251,11 @@ namespace Lu{
                 if (it == entityToMeshId.end()) return;
 
                 const Mesh2DId id = it->second;
+                if (transparentSlotIndex[id] != UINT32_MAX) {
+                    removeTransparentSlot(id);
+                } else {
+                    --opaqueMeshCount;
+                }
                 meshBuffer.free(id);
                 meshes[id] = Mesh2D{};          // valid = 0, written to the GPU like any other dirty slot
                 dirty.mark(id);
@@ -236,9 +289,9 @@ namespace Lu{
                 vkCmdDispatch(cmd.vkCommandBuffer, (instanceBufferSize + 256 - 1) / 256, 1, 1);
             }
 
-            // mesh2d_cull.comp: one thread per Mesh2D slot; visible meshes append a draw command to the indirect buffer of their pipeline
+            // mesh2d_cull.comp: one thread per Mesh2D slot; visible opaque meshes append a draw command to the indirect buffer of their pipeline
             void cull(const uint32_t frameIndex, const Command& cmd) const {
-                if (!hasMeshes()) {
+                if (!hasOpaqueMeshes()) {
                     return;
                 }
 
@@ -249,12 +302,20 @@ namespace Lu{
                 vkCmdDispatch(cmd.vkCommandBuffer, (meshBuffer.size() + 256 - 1) / 256, 1, 1);
             }
 
-            // true if any Mesh2D slot is in use (the Renderer clears the depth image for the 2D pass only then)
-            bool hasMeshes() const { return meshBuffer.size() > 0 && pipeArraySize > 0; }
+            bool hasOpaqueMeshes() const { return opaqueMeshCount > 0 && hasOpaquePipes; }
+            bool hasTransparentMeshes() const { return !transparentMeshIds.empty() && hasTransparentPipes; }
+            bool hasMeshes() const { return hasOpaqueMeshes() || hasTransparentMeshes(); }
 
+            const std::vector<Mesh2DId>& getTransparentMeshIds() const { return transparentMeshIds; }
+            const Mesh2D& getMesh(const Mesh2DId id) const { return meshes[id]; }
+            uint32_t getPipeCapacity(const Mesh2DPipeId pipeId) const { return indirectDrawCapacity[pipeId]; }
+            const GraphicsPipeline<Vertex::Vertex2D>& getPipeline(const Mesh2DPipeId pipeId) const { return meshPipes[pipeId]; }
+            const DescriptorSet& getDescriptorSet() const { return meshDescrSet; }
+
+            // Pass 1: draws all opaque / alpha-to-coverage Mesh2D pipelines (depth write on).
             // Must be recorded inside dynamic rendering, after the depth image was cleared.
-            void draw(const uint32_t frameIndex, const GeometryPackage<Vertex::Vertex2D>& geometry, const Command& command) const {
-                if (!hasMeshes()) {
+            void drawOpaque(const uint32_t frameIndex, const GeometryPackage<Vertex::Vertex2D>& geometry, const Command& command) const {
+                if (!hasOpaqueMeshes()) {
                     return;
                 }
 
@@ -270,6 +331,9 @@ namespace Lu{
                     &meshDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
 
                 for (uint32_t pipeId = 0; pipeId < pipeArraySize; ++pipeId) {
+                    if (isTransparentPipe[pipeId]) {
+                        continue;
+                    }
                     vkCmdBindPipeline(command.vkCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                         meshPipes[pipeId].getVkPipeline());
 
@@ -290,6 +354,22 @@ namespace Lu{
             }
 
         private:
+            void addTransparentSlot(const Mesh2DId id) {
+                transparentSlotIndex[id] = static_cast<uint32_t>(transparentMeshIds.size());
+                transparentMeshIds.push_back(id);
+            }
+
+            void removeTransparentSlot(const Mesh2DId id) {
+                const uint32_t idx = transparentSlotIndex[id];
+                const uint32_t lastIdx = static_cast<uint32_t>(transparentMeshIds.size() - 1);
+                if (idx != lastIdx) {
+                    const Mesh2DId movedId = transparentMeshIds[lastIdx];
+                    transparentMeshIds[idx] = movedId;
+                    transparentSlotIndex[movedId] = idx;
+                }
+                transparentMeshIds.pop_back();
+                transparentSlotIndex[id] = UINT32_MAX;
+            }
             static std::shared_ptr<IBufferResource> initDummyIndirectBuffer() {
                 return std::make_shared<BufferGpu<VkDrawIndexedIndirectCommand>>(
                     1,

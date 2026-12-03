@@ -46,7 +46,8 @@ namespace Lu{
                 void create(const VkPipelineLayout& pipelineLayout, const bool depthVertexMode, const InternalGraphicsPipelineConfig& config);
                 void createOpaque(const VkPipelineLayout& pipelineLayout, const GraphicsPipelineConfig& config);
                 void createTransparentWboit(const VkPipelineLayout& pipelineLayout, const TransparentGraphicsPipelineConfig& config);
-                void create2D(const VkPipelineLayout& pipelineLayout, const Graphics2DPipelineConfig& config);
+                void createOpaque2D(const VkPipelineLayout& pipelineLayout, const Graphics2DPipelineConfig& config);
+                void createTransparent2D(const VkPipelineLayout& pipelineLayout, const TransparentGraphics2DPipelineConfig& config);
         };
 
         template<typename Vertex>
@@ -110,20 +111,36 @@ namespace Lu{
         }
 
         template<typename Vertex>
-        void GraphicsPipeline<Vertex>::create2D(const VkPipelineLayout& pipelineLayout, const Graphics2DPipelineConfig& config) {
+        void GraphicsPipeline<Vertex>::createOpaque2D(const VkPipelineLayout& pipelineLayout, const Graphics2DPipelineConfig& config) {
             InternalGraphicsPipelineConfig internal{};
             internal.vertexShader = config.vertexShader;
             internal.fragmentShader = config.fragmentShader;
             internal.cullMode = config.cullMode;
             internal.frontFace = config.frontFace;
             internal.depthTestEnable = config.depthTestEnable;
-            internal.depthWriteEnable = config.depthWriteEnable;
+            internal.depthWriteEnable = config.depthTestEnable;
             internal.depthCompareOp = config.depthCompareOp;
             internal.depthAttachmentFormat = depthVkFormat;
-            internal.blendEnable = config.blendEnable;
+            internal.blendEnable = false;
+            internal.alphaToCoverageEnable = config.alphaToCoverageEnable;
+            create(pipelineLayout, false, internal);
+        }
+
+        template<typename Vertex>
+        void GraphicsPipeline<Vertex>::createTransparent2D(const VkPipelineLayout& pipelineLayout, const TransparentGraphics2DPipelineConfig& config) {
+            InternalGraphicsPipelineConfig internal{};
+            internal.vertexShader = config.vertexShader;
+            internal.fragmentShader = config.fragmentShader;
+            internal.cullMode = config.cullMode;
+            internal.frontFace = config.frontFace;
+            internal.depthTestEnable = config.depthTestEnable;
+            internal.depthWriteEnable = false;
+            internal.depthCompareOp = config.depthCompareOp;
+            internal.depthAttachmentFormat = depthVkFormat;
+            internal.blendEnable = true;
             internal.srcColorBlendFactor = config.srcColorBlendFactor;
             internal.dstColorBlendFactor = config.dstColorBlendFactor;
-            internal.alphaToCoverageEnable = config.alphaToCoverageEnable;
+            internal.alphaToCoverageEnable = false;
             create(pipelineLayout, false, internal);
         }
 

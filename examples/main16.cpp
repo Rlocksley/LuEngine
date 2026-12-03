@@ -158,17 +158,15 @@ int main(int argc, char** argv) {
             .name = "Mesh2DPipe::Basic",
             .capacity = 1024,                                   // max Mesh2D drawn per frame by this pipeline
             .vertexShader = "shader/mesh2d_basic.vert.spv",
-            .fragmentShader = "shader/mesh2d_basic.frag.spv",
-            .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL
+            .fragmentShader = "shader/mesh2d_basic.frag.spv"
         })
         .registerFont("Font::Main", fontPath, 64)
-        .registerFontPipe(Lu::Graphics2DPipelineConfig{
+        .registerFontPipe(Lu::TransparentGraphics2DPipelineConfig{
             .name = "FontPipe::Basic",
             .capacity = 4096,
             .vertexShader = "shader/font_basic.vert.spv",
             .fragmentShader = "shader/font_basic.frag.spv",
-            .cullMode = VK_CULL_MODE_NONE,
-            .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL
+            .cullMode = VK_CULL_MODE_NONE
         })
         .importModule<GuiDemoModule>()
         .run();

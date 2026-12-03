@@ -18,6 +18,7 @@
 #include "FontPackage.hpp"
 #include "TextPackage.hpp"
 #include "Mesh2DPackage.hpp"
+#include "Transparent2DPackage.hpp"
 #include "OitPackage.hpp"
 #include "Channel.hpp"
 #include "FramerateMonitor.hpp"
@@ -56,7 +57,7 @@ namespace Lu{
             void createMultiMeshComputePipe(const MultiMeshComputePipeEntity entity, const ComputePipelineConfig& config);
 
             using FontPipeEntity = flecs::entity_t;
-            void createFontPipe(const FontPipeEntity entity, const Graphics2DPipelineConfig& config);
+            void createFontPipe(const FontPipeEntity entity, const TransparentGraphics2DPipelineConfig& config);
 
             // Rasterizes the font into an atlas that is registered as texture `atlasEntity`.
             using FontEntity = flecs::entity_t;
@@ -64,6 +65,7 @@ namespace Lu{
 
             using Mesh2DPipeEntity = flecs::entity_t;
             void createMesh2DPipe(const Mesh2DPipeEntity entity, const Graphics2DPipelineConfig& config);
+            void createTransparentMesh2DPipe(const Mesh2DPipeEntity entity, const TransparentGraphics2DPipelineConfig& config);
 
             using Mesh2DGeometryEntity = flecs::entity_t;
             void createMesh2DGeometry(const Mesh2DGeometryEntity entity, const std::vector<Vertex::Vertex2D>& vb, const std::vector<uint32_t>& ib);
@@ -105,6 +107,7 @@ namespace Lu{
             // 2D meshes (GUI): geometry of the registered 2D shapes + the Mesh2D instances
             GeometryPackage<Vertex::Vertex2D> mesh2DGeometry;
             Mesh2DPackage mesh2D;
+            Transparent2DPackage transparent2D;
             OitPackage oit;
             
             static void beginRendering(const Command& cmd, bool preserveColor = false, bool preserveDepth = false, bool resolveIfMsaa = true);

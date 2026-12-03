@@ -101,12 +101,13 @@ namespace Lu{
             return *this;
         }
 
-        // Pipeline for 2D text (vertex shader: shader/font_basic.vert, fragment shader: shader/font_basic.frag).
+        // Transparent pipeline for 2D text (vertex shader: shader/font_basic.vert, fragment shader: shader/font_basic.frag).
         // config.capacity = maximum number of glyphs this pipeline draws per frame.
-        // Recommended: cullMode = VK_CULL_MODE_NONE, depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL.
-        App& registerFontPipe(const Graphics2DPipelineConfig& config){
-            LU_ASSERT(config.name.size() > 0, "App", "registerFontPipe", "Graphics2DPipelineConfig.name must be size bigger 0");
-            LU_ASSERT(config.capacity > 0, "App", "registerFontPipe", "Graphics2DPipelineConfig::capacity must be bigger 0");
+        // Rendered in Pass 2 sorted back-to-front by Transform2D::positionZ (interleaved with transparent Mesh2D pipelines).
+        // Recommended: cullMode = VK_CULL_MODE_NONE.
+        App& registerFontPipe(const TransparentGraphics2DPipelineConfig& config){
+            LU_ASSERT(config.name.size() > 0, "App", "registerFontPipe", "TransparentGraphics2DPipelineConfig.name must be size bigger 0");
+            LU_ASSERT(config.capacity > 0, "App", "registerFontPipe", "TransparentGraphics2DPipelineConfig::capacity must be bigger 0");
             LU_ASSERT(!world->lookup(config.name.c_str()), "App", "registerFontPipe", "Entity with name: " + config.name + " already exists");
 
             renderer->createFontPipe(world->entity(config.name.c_str()).id(), config);
@@ -137,16 +138,27 @@ namespace Lu{
             return registerFont(config);
         }
 
-        // Pipeline for 2D meshes (GUI): GraphicsPipeline<Vertex::Vertex2D>, e.g. shader/mesh2d_basic.vert/.frag.
-        // Set 0 of the shaders: binding 0 Camera2D (uniform), 1 Transform2D buffer, 2 Mesh2D buffer, 3 the global texture array
-        // (see Mesh2DPackage.hpp). config.capacity = maximum number of Mesh2D this pipeline draws per frame.
-        // Recommended: depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL (the default cull mode works with the Shape2D shapes).
+        // Non-transparent (opaque / alpha-to-coverage) pipeline for 2D meshes (GUI): GraphicsPipeline<Vertex::Vertex2D>.
+        // Set 0 of the shaders: binding 0 Camera2D (uniform), 1 Transform2D buffer, 2 Mesh2D buffer, 3 the global texture array,
+        // 4 Clip2D buffer (see Mesh2DPackage.hpp). config.capacity = maximum number of Mesh2D this pipeline draws per frame.
         App& registerMesh2DPipe(const Graphics2DPipelineConfig& config){
             LU_ASSERT(config.name.size() > 0, "App", "registerMesh2DPipe", "Graphics2DPipelineConfig.name must be size bigger 0");
             LU_ASSERT(config.capacity > 0, "App", "registerMesh2DPipe", "Graphics2DPipelineConfig::capacity must be bigger 0");
             LU_ASSERT(!world->lookup(config.name.c_str()), "App", "registerMesh2DPipe", "Entity with name: " + config.name + " already exists");
 
             renderer->createMesh2DPipe(world->entity(config.name.c_str()).id(), config);
+
+            return *this;
+        }
+
+        // Transparent (blended, depth-write-off) pipeline for 2D meshes (soft glows, shadows, translucent panels, scrims).
+        // Rendered in Pass 2 sorted back-to-front by Transform2D::positionZ (interleaved with Font pipelines).
+        App& registerTransparentMesh2DPipe(const TransparentGraphics2DPipelineConfig& config){
+            LU_ASSERT(config.name.size() > 0, "App", "registerTransparentMesh2DPipe", "TransparentGraphics2DPipelineConfig.name must be size bigger 0");
+            LU_ASSERT(config.capacity > 0, "App", "registerTransparentMesh2DPipe", "TransparentGraphics2DPipelineConfig::capacity must be bigger 0");
+            LU_ASSERT(!world->lookup(config.name.c_str()), "App", "registerTransparentMesh2DPipe", "Entity with name: " + config.name + " already exists");
+
+            renderer->createTransparentMesh2DPipe(world->entity(config.name.c_str()).id(), config);
 
             return *this;
         }

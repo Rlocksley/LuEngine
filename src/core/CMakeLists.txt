@@ -78,6 +78,7 @@ FontAtlas.hpp
 FontAtlas.cpp
 TextPackage.hpp
 Mesh2DPackage.hpp
+Transparent2DPackage.hpp
 TextLayout.hpp
 )
 

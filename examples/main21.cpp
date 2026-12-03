@@ -324,25 +324,21 @@ int main() {
         .registerMesh2DPipe(Lu::Graphics2DPipelineConfig{
             .name="Mesh2DPipe::SDFClip", .capacity=1024,
             .vertexShader="shader/mesh2d_ui.vert.spv", .fragmentShader="shader/mesh2d_ui.frag.spv",
-            .depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL, .blendEnable=false, .alphaToCoverageEnable=true
+            .alphaToCoverageEnable=true
         })
-        .registerMesh2DPipe(Lu::Graphics2DPipelineConfig{
+        .registerTransparentMesh2DPipe(Lu::TransparentGraphics2DPipelineConfig{
             .name="Mesh2DPipe::SDFBackground", .capacity=256,
             .vertexShader="shader/mesh2d_ui.vert.spv", .fragmentShader="shader/mesh2d_background.frag.spv",
-            .cullMode=VK_CULL_MODE_NONE,
-            .depthWriteEnable=false, .depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL,
-            .blendEnable=true
+            .cullMode=VK_CULL_MODE_NONE
         })
         .registerFont("Font::Main", Demo::findFont(), 48)
-        .registerFontPipe(Lu::Graphics2DPipelineConfig{
+        .registerFontPipe(Lu::TransparentGraphics2DPipelineConfig{
             .name="FontPipe::Basic", .capacity=1024, .vertexShader="shader/font_basic.vert.spv",
-            .fragmentShader="shader/font_basic.frag.spv", .cullMode=VK_CULL_MODE_NONE,
-            .depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL
+            .fragmentShader="shader/font_basic.frag.spv", .cullMode=VK_CULL_MODE_NONE
         })
-        .registerFontPipe(Lu::Graphics2DPipelineConfig{
+        .registerFontPipe(Lu::TransparentGraphics2DPipelineConfig{
             .name="FontPipe::Clip", .capacity=1024, .vertexShader="shader/font_clip.vert.spv",
-            .fragmentShader="shader/font_clip.frag.spv", .cullMode=VK_CULL_MODE_NONE,
-            .depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL
+            .fragmentShader="shader/font_clip.frag.spv", .cullMode=VK_CULL_MODE_NONE
         })
         .importModule<Demo::DragDropDemo>()
         .run();

@@ -55,6 +55,13 @@ namespace Lu{
 
             const SlotBuffer<Transform2D>& getTransform2DBuffer() const { return transformBuffer; }
 
+            const Transform2D& getTransform(const Transform2DId id) const {
+                LU_ASSERT(id < transforms.size(), "Transform2DPackage", "getTransform", "Transform2DId is out of range.");
+                return transforms[id];
+            }
+
+            size_t getTransformCount() const { return transforms.size(); }
+
             Transform2DId getTransform2DId(const Transform2DEntity entity) const {
                 const auto it = entityToId.find(entity);
                 LU_ASSERT(it != entityToId.end(), "Transform2DPackage", "getTransform2DId", "No Transform2DId for given Transform2DEntity");

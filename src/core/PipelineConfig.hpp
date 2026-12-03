@@ -38,7 +38,9 @@ namespace Lu{
         VkCompareOp depthCompareOp{VK_COMPARE_OP_LESS};
     };
 
-    // 2D UI & text pipeline configuration (Mesh2DPipe / FontPipe).
+    // Non-transparent (opaque) 2D graphics pipeline configuration (Mesh2DPipe).
+    // Always writes depth (when depthTestEnable is true) and disables color blending.
+    // Supports alphaToCoverageEnable (with MSAA) for crisp, order-independent SDF edges.
     struct Graphics2DPipelineConfig{
         std::string name;
         uint32_t capacity{0};
@@ -49,14 +51,28 @@ namespace Lu{
         VkCullModeFlags cullMode{VK_CULL_MODE_BACK_BIT};
         VkFrontFace frontFace{VK_FRONT_FACE_CLOCKWISE};
         bool depthTestEnable{true};
-        bool depthWriteEnable{true};
-        VkCompareOp depthCompareOp{VK_COMPARE_OP_LESS};
-        bool blendEnable{true};
-        // Colour blend factors (only used if blendEnable). Defaults = classic alpha blending.
-        VkBlendFactor srcColorBlendFactor{VK_BLEND_FACTOR_SRC_ALPHA};
-        VkBlendFactor dstColorBlendFactor{VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA};
+        VkCompareOp depthCompareOp{VK_COMPARE_OP_LESS_OR_EQUAL};
         // Alpha to coverage (needs MSAA): anti-aliased edges independent of draw order.
         bool alphaToCoverageEnable{false};
+    };
+
+    // Transparent 2D graphics pipeline configuration (Transparent Mesh2DPipe / FontPipe).
+    // Always enables color blending and disables depth writes.
+    // Rendered sorted back-to-front by Transform2D::positionZ (interleaved across Mesh2D and Font).
+    struct TransparentGraphics2DPipelineConfig{
+        std::string name;
+        uint32_t capacity{0};
+
+        std::string vertexShader;
+        std::string fragmentShader;
+
+        VkCullModeFlags cullMode{VK_CULL_MODE_BACK_BIT};
+        VkFrontFace frontFace{VK_FRONT_FACE_CLOCKWISE};
+        bool depthTestEnable{true};
+        VkCompareOp depthCompareOp{VK_COMPARE_OP_LESS_OR_EQUAL};
+        // Colour blend factors. Defaults = classic Porter-Duff alpha blending.
+        VkBlendFactor srcColorBlendFactor{VK_BLEND_FACTOR_SRC_ALPHA};
+        VkBlendFactor dstColorBlendFactor{VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA};
     };
 
     // Describes a font that is rasterized with FreeType into one atlas texture (App::registerFont).

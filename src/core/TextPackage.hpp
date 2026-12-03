@@ -10,10 +10,9 @@
 #include "flecs.h"
 #include "instance/FontInstance.hpp"
 #include "component/Text2D.hpp"
-#include "Camera2DPackage.hpp"
-#include "Transform2DPackage.hpp"
 #include "FontPackage.hpp"
 #include "TextLayout.hpp"
+#include <limits>
 
 namespace Lu{
     namespace Core{
@@ -24,43 +23,45 @@ namespace Lu{
         //   (if the entity already has a text with a different n the old range is freed first)
         //   -> the structs are written to the CPU mirror and marked dirty
         //   -> FontInstanceBuffer (elements (Font, id)) --font_transfer.comp--> FontBuffer
-        //   -> font_cull.comp writes ONE VkDrawIndirectCommand PER GLYPH into the indirect buffer of its pipeline
-        //   -> vkCmdDrawIndirectCount per font pipeline
+        //   -> Transparent2DPackage culls each TextEntry's bounding box, sorts by Transform2D::positionZ
+        //      interleaved with transparent Mesh2D instances, and draws valid glyph runs back-to-front.
         class TextPackage{
-        private:
+        public:
             using TextEntity = flecs::entity_t;
             using Range = RangeBuffer<Font>::Range;
 
+            struct TextEntry {
+                TextEntity entity{0};
+                Range range{0, 0};
+                Transform2DId transform2DId{0};
+                FontPipeId pipeId{0};
+                glm::vec2 localMin{0.0f};
+                glm::vec2 localMax{0.0f};
+                std::vector<Range> validRuns;
+            };
+
+        private:
             FontPackage& fonts;
 
             DualBuffer<FontInstance> instanceBuffer;
-            std::array<std::shared_ptr<IBufferResource>, MAX_FONT_PIPELINES> indirectBufferArray;
-            BufferGpu<uint32_t> drawCountBuffer;
-            BufferGpuIndexed<uint32_t> capacityBuffer;
-            std::array<uint32_t, MAX_FONT_PIPELINES> indirectDrawCapacity{};
+            std::array<uint32_t, MAX_FONT_PIPELINES> pipeCapacity{};
 
             DescriptorSet transferDescrSet;
             ComputePipeline transferPipe;
-            DescriptorSet cullDescrSet;
-            ComputePipeline cullPipe;
 
-            std::unordered_map<TextEntity, Range> entityToRange;
+            std::vector<TextEntry> entries;
+            std::unordered_map<TextEntity, uint32_t> entityToEntry;
             std::vector<Font> glyphs;                                  // CPU mirror of the FontBuffer, indexed by GlyphId
             DirtyTracker<GlyphId> dirty{MAX_FRAMES_IN_FLIGHT};
 
-            Command command;
             uint32_t instanceBufferSize{0};
 
         public:
-            TextPackage(const Camera2DPackage& camera2D, const Transform2DPackage& transforms2D, FontPackage& fontPackage)
+            explicit TextPackage(FontPackage& fontPackage)
                 : fonts(fontPackage),
-                instanceBuffer(MAX_FONT_GLYPHS, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
-                indirectBufferArray(initIndirectBufferArray()),
-                drawCountBuffer(MAX_FONT_PIPELINES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
-                capacityBuffer(MAX_FONT_PIPELINES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                instanceBuffer(MAX_FONT_GLYPHS, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
             {
                 createTransferPipe();
-                createCullPipe(camera2D, transforms2D);
             }
 
             // ---------------------------------------------------------------- pipes
@@ -80,46 +81,11 @@ namespace Lu{
                 );
             }
 
-            void createCullPipe(const Camera2DPackage& camera2D, const Transform2DPackage& transforms2D){
-                cullDescrSet
-                .addUniformBuffer(0, camera2D.getCameraBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
-                .addStorageBuffer(1, transforms2D.getTransform2DBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
-                .addStorageBuffer(2, fonts.getFontBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
-                .addStorageBuffer(3, drawCountBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
-                .addStorageBuffer(4, capacityBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
-                .addStorageBufferArray(5, indirectBufferArray, VK_SHADER_STAGE_COMPUTE_BIT)
-                .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t))
-                .build();
-
-                cullPipe.create(
-                    cullDescrSet.getVkPipelineLayout(),
-                    ComputePipelineConfig{
-                        .name = "font_cull",
-                        .computeShader = "shader/font_cull.comp.spv"
-                    }
-                );
-            }
-
-            // Called by the Renderer right after FontPackage::createFontPipe: creates the indirect buffer of the pipeline.
-            void createIndirectBuffer(const FontPipeId pipeId, const uint32_t capacity){
-                LU_ASSERT(pipeId < MAX_FONT_PIPELINES, "TextPackage", "createIndirectBuffer", "FontPipeId out of range")
-                LU_ASSERT(capacity > 0, "TextPackage", "createIndirectBuffer", "GraphicsPipelineConfig::capacity must be bigger 0")
-                indirectBufferArray[pipeId] = std::make_shared<BufferGpu<VkDrawIndirectCommand>>(
-                    capacity,
-                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                    VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                    VK_BUFFER_USAGE_TRANSFER_DST_BIT
-                );
-                indirectDrawCapacity[pipeId] = capacity;
-
-                cullDescrSet.updateDescriptorSetWrites();
-
-                command.begin();
-                capacityBuffer.upload(pipeId, capacity, command);
-                command.end();
-                command.submit();
-                command.waitForFence();
-                command.resetFence();
+            // Called by the Renderer right after FontPackage::createFontPipe: stores the max glyphs drawn per frame.
+            void setPipeCapacity(const FontPipeId pipeId, const uint32_t capacity){
+                LU_ASSERT(pipeId < MAX_FONT_PIPELINES, "TextPackage", "setPipeCapacity", "FontPipeId out of range")
+                LU_ASSERT(capacity > 0, "TextPackage", "setPipeCapacity", "TransparentGraphics2DPipelineConfig::capacity must be bigger 0")
+                pipeCapacity[pipeId] = capacity;
             }
 
             // ---------------------------------------------------------------- requests
@@ -140,37 +106,80 @@ namespace Lu{
                 const uint32_t count = static_cast<uint32_t>(codepoints.size());
 
                 Range range{0, 0};
-                const auto it = entityToRange.find(entity);
-                if(it != entityToRange.end()){
-                    range = it->second;
+                uint32_t entryIdx = 0;
+                const auto it = entityToEntry.find(entity);
+                if(it != entityToEntry.end()){
+                    entryIdx = it->second;
+                    range = entries[entryIdx].range;
                     if(range.size != count){
                         // size changed: free the old n Font structs, allocate new ones
                         if(range.size > 0) releaseRange(range);
                         range = Range{0, 0};
                     }
+                } else {
+                    entryIdx = static_cast<uint32_t>(entries.size());
+                    entries.emplace_back();
+                    entries[entryIdx].entity = entity;
+                    entityToEntry.emplace(entity, entryIdx);
                 }
+
                 if(range.size == 0 && count > 0){
                     range = fonts.allocateGlyphs(count);
                     if(glyphs.size() < size_t{range.offset} + range.size){
                         glyphs.resize(size_t{range.offset} + range.size);
                     }
                 }
-                entityToRange[entity] = range;
+
+                TextEntry& entry = entries[entryIdx];
+                entry.range = range;
+                entry.transform2DId = transform2DId;
+                entry.pipeId = pipeId;
+                entry.validRuns.clear();
 
                 const std::vector<Font> laidOut = layoutText(
                     fonts.getFont(fontId), codepoints, transform2DId, pipeId, color, size, lineSpacing, align, maxWidth, clip2DId);
+
+                glm::vec2 localMin(std::numeric_limits<float>::max());
+                glm::vec2 localMax(std::numeric_limits<float>::lowest());
+                uint32_t runStart = 0;
+                uint32_t runLen = 0;
                 for(uint32_t i = 0; i < count; ++i){
-                    glyphs[range.offset + i] = laidOut[i];
+                    const Font& g = laidOut[i];
+                    glyphs[range.offset + i] = g;
                     dirty.mark(range.offset + i);
+                    if(g.valid != 0u){
+                        if(runLen == 0) runStart = range.offset + i;
+                        ++runLen;
+                        localMin = glm::min(localMin, g.offset);
+                        localMax = glm::max(localMax, g.offset + g.size);
+                    } else if(runLen > 0){
+                        entry.validRuns.push_back(Range{runStart, runLen});
+                        runLen = 0;
+                    }
                 }
+                if(runLen > 0){
+                    entry.validRuns.push_back(Range{runStart, runLen});
+                }
+                entry.localMin = entry.validRuns.empty() ? glm::vec2(0.0f) : localMin;
+                entry.localMax = entry.validRuns.empty() ? glm::vec2(0.0f) : localMax;
             }
 
             // EcsRequest::DestroyText
             void destroyText(const TextEntity entity){
-                const auto it = entityToRange.find(entity);
-                if(it == entityToRange.end()) return;
-                if(it->second.size > 0) releaseRange(it->second);
-                entityToRange.erase(it);
+                const auto it = entityToEntry.find(entity);
+                if(it == entityToEntry.end()) return;
+
+                const uint32_t idx = it->second;
+                const Range oldRange = entries[idx].range;
+                const uint32_t lastIdx = static_cast<uint32_t>(entries.size() - 1);
+                if(idx != lastIdx){
+                    entries[idx] = std::move(entries[lastIdx]);
+                    entityToEntry[entries[idx].entity] = idx;
+                }
+                entries.pop_back();
+                entityToEntry.erase(it);
+
+                if(oldRange.size > 0) releaseRange(oldRange);
             }
 
             // ---------------------------------------------------------------- per frame
@@ -179,8 +188,6 @@ namespace Lu{
             }
 
             void copy(const uint32_t frameIndex, const Command& cmd){
-                zeroOut(frameIndex, cmd);
-
                 if((instanceBufferSize = instanceBuffer.sizeCpu(frameIndex)) == 0){
                     return;
                 }
@@ -193,118 +200,42 @@ namespace Lu{
                 }
 
                 vkCmdBindPipeline(
-                    cmd.vkCommandBuffer, 
-                    VK_PIPELINE_BIND_POINT_COMPUTE, 
+                    cmd.vkCommandBuffer,
+                    VK_PIPELINE_BIND_POINT_COMPUTE,
                     transferPipe.getVkPipeline()
                 );
 
                 vkCmdPushConstants(
-                    cmd.vkCommandBuffer, 
+                    cmd.vkCommandBuffer,
                     transferDescrSet.getVkPipelineLayout(),
-                    VK_SHADER_STAGE_COMPUTE_BIT, 
-                    0, 
-                    sizeof(uint32_t), 
+                    VK_SHADER_STAGE_COMPUTE_BIT,
+                    0,
+                    sizeof(uint32_t),
                     &instanceBufferSize
                 );
-                
-                vkCmdBindDescriptorSets(
-                    cmd.vkCommandBuffer, 
-                    VK_PIPELINE_BIND_POINT_COMPUTE,
-                    transferDescrSet.getVkPipelineLayout(), 
-                    0, 
-                    1,
-                    &transferDescrSet.getVkDescriptorSet(frameIndex), 
-                    0, 
-                    nullptr
-                );
-                
-                vkCmdDispatch(
-                    cmd.vkCommandBuffer, 
-                    (instanceBufferSize + 256 - 1) / 256, 
-                    1, 
-                    1
-                );
-            }
 
-            // font_cull.comp: one thread per Font struct; visible glyphs append a draw command to the indirect buffer of their pipeline
-            void cull(const uint32_t frameIndex, const Command& cmd) const {
-                const uint32_t glyphCount = fonts.getFontBuffer().size();
-                if(glyphCount == 0 || fonts.getPipeCount() == 0){
-                    return;
-                }
-
-                vkCmdBindPipeline(
-                    cmd.vkCommandBuffer, 
-                    VK_PIPELINE_BIND_POINT_COMPUTE, 
-                    cullPipe.getVkPipeline()
-                );
-                
-                vkCmdPushConstants(
-                    cmd.vkCommandBuffer, 
-                    cullDescrSet.getVkPipelineLayout(),
-                    VK_SHADER_STAGE_COMPUTE_BIT, 
-                    0, 
-                    sizeof(uint32_t), 
-                    &glyphCount
-                );
-                
                 vkCmdBindDescriptorSets(
-                    cmd.vkCommandBuffer, 
+                    cmd.vkCommandBuffer,
                     VK_PIPELINE_BIND_POINT_COMPUTE,
-                    cullDescrSet.getVkPipelineLayout(), 
-                    0, 
+                    transferDescrSet.getVkPipelineLayout(),
+                    0,
                     1,
-                    &cullDescrSet.getVkDescriptorSet(frameIndex), 
-                    0, 
+                    &transferDescrSet.getVkDescriptorSet(frameIndex),
+                    0,
                     nullptr
                 );
 
                 vkCmdDispatch(
-                    cmd.vkCommandBuffer, 
-                    (glyphCount + 256 - 1) / 256, 
-                    1, 
+                    cmd.vkCommandBuffer,
+                    (instanceBufferSize + 256 - 1) / 256,
+                    1,
                     1
                 );
             }
 
-            // true if any glyph slot is in use (the Renderer clears the depth image only then)
-            bool hasGlyphs() const { return fonts.getFontBuffer().size() > 0 && fonts.getPipeCount() > 0; }
-
-            // Must be recorded inside dynamic rendering, after the depth image was cleared.
-            void draw(const uint32_t frameIndex, const Command& cmd) const {
-                if(!hasGlyphs()){
-                    return;
-                }
-
-                vkCmdBindDescriptorSets(
-                    cmd.vkCommandBuffer, 
-                    VK_PIPELINE_BIND_POINT_GRAPHICS,
-                    fonts.getDescriptorSet().getVkPipelineLayout(), 
-                    0, 
-                    1,
-                    &fonts.getDescriptorSet().getVkDescriptorSet(frameIndex), 
-                    0, 
-                    nullptr
-                );
-
-                for(FontPipeId pipeId = 0; pipeId < fonts.getPipeCount(); ++pipeId){
-                    vkCmdBindPipeline(
-                        cmd.vkCommandBuffer, 
-                        VK_PIPELINE_BIND_POINT_GRAPHICS,
-                        fonts.getPipeline(pipeId).getVkPipeline()
-                    );
-
-                    vkCmdDrawIndirectCount(
-                        cmd.vkCommandBuffer,
-                        indirectBufferArray[pipeId]->getVkBuffer(frameIndex),
-                        0,
-                        drawCountBuffer.getVkBuffer(frameIndex),
-                        static_cast<VkDeviceSize>(pipeId) * sizeof(uint32_t),
-                        indirectDrawCapacity[pipeId],
-                        sizeof(VkDrawIndirectCommand)
-                    );
-                }
-            }
+            bool hasTexts() const { return !entries.empty() && fonts.getPipeCount() > 0; }
+            const std::vector<TextEntry>& getEntries() const { return entries; }
+            uint32_t getPipeCapacity(const FontPipeId pipeId) const { return pipeCapacity[pipeId]; }
 
         private:
             // free a range and make every slot of it invalid (written to the GPU like any other dirty slot)
@@ -315,31 +246,6 @@ namespace Lu{
                     dirty.mark(range.offset + i);
                 }
                 fonts.freeGlyphs(range);
-            }
-
-            static std::shared_ptr<IBufferResource> initDummyIndirectBuffer(){
-                return std::make_shared<BufferGpu<VkDrawIndirectCommand>>(
-                    1,
-                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                    VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                    VK_BUFFER_USAGE_TRANSFER_DST_BIT
-                );
-            }
-
-            static std::array<std::shared_ptr<IBufferResource>, MAX_FONT_PIPELINES> initIndirectBufferArray(){
-                std::array<std::shared_ptr<IBufferResource>, MAX_FONT_PIPELINES> buffers;
-                buffers.fill(initDummyIndirectBuffer());
-                return buffers;
-            }
-
-            void zeroOut(const uint32_t frameIndex, const Command& cmd){
-                vkCmdFillBuffer(
-                    cmd.vkCommandBuffer, 
-                    drawCountBuffer.getVkBuffer(frameIndex), 
-                    0, 
-                    VK_WHOLE_SIZE, 
-                    0
-                );
             }
         };
     }
