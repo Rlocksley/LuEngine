@@ -34,6 +34,20 @@ namespace Lu {
             return *this;
         }
 
+        DescriptorSet& DescriptorSet::addSampledImagePerFrame(
+            uint32_t bindingNumber,
+            VkSampler sampler,
+            const std::array<VkImageView, MAX_FRAMES_IN_FLIGHT>& imageViews,
+            VkImageLayout layout,
+            VkShaderStageFlags stageFlags) {
+            auto resource = std::make_unique<PerFrameImageDescriptorResource>(sampler, imageViews, layout);
+            resource->binding = bindingNumber;
+            resource->type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            resource->stageFlags = stageFlags;
+            descriptorResources.push_back(std::move(resource));
+            return *this;
+        }
+
         DescriptorSet& DescriptorSet::addPushConstantRange(VkShaderStageFlags stageFlags, uint32_t offset, uint32_t size) {
             pushConstantRanges.push_back({stageFlags, offset, size});
             return *this;
@@ -115,7 +129,7 @@ namespace Lu {
                     write.pBufferInfo = bufferArrays.back().data();
                 } else if (resource->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
                     imageArrays.emplace_back(resource->descriptorCount);
-                    for (uint32_t i = 0; i < resource->descriptorCount; ++i) imageArrays.back()[i] = resource->getVkDescriptorImageInfo(i);
+                    for (uint32_t i = 0; i < resource->descriptorCount; ++i) imageArrays.back()[i] = resource->getVkDescriptorImageInfo(frameIndex, i);
                     write.pImageInfo = imageArrays.back().data();
                 } else {
                     LU_LOGE("DescriptorSet", "updateDescriptorSetWrites", "Unsupported descriptor type in resources.")

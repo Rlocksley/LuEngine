@@ -18,6 +18,7 @@
 #include "FontPackage.hpp"
 #include "TextPackage.hpp"
 #include "Mesh2DPackage.hpp"
+#include "OitPackage.hpp"
 #include "Channel.hpp"
 #include "FramerateMonitor.hpp"
 
@@ -32,12 +33,14 @@ namespace Lu{
 
             using MeshPipeEntity = flecs::entity_t;
             void createMeshPipe(const MeshPipeEntity entity, const GraphicsPipelineConfig& config);
+            void createTransparentMeshPipe(const MeshPipeEntity entity, const TransparentGraphicsPipelineConfig& config);
 
             using MeshGeometryEntity = flecs::entity_t;
             void createMeshGeometry(const MeshGeometryEntity entity, const std::vector<Vertex::Mesh>& vb, const std::vector<uint32_t> ib);
 
             using SkeletonPipeEntity = flecs::entity_t;
             void createSkeletonPipe(const SkeletonPipeEntity entity, const GraphicsPipelineConfig& config);
+            void createTransparentSkeletonPipe(const SkeletonPipeEntity entity, const TransparentGraphicsPipelineConfig& config);
 
             using SkeletonGeometryEntity = flecs::entity_t;
             void createSkeletonGeometry(const SkeletonGeometryEntity entity, const std::vector<Vertex::Skeleton>& vb, const std::vector<uint32_t>& ib);
@@ -47,19 +50,20 @@ namespace Lu{
 
             using MultiMeshPipeEntity = flecs::entity_t;
             void createMultiMeshPipe(const MultiMeshPipeEntity entity, const GraphicsPipelineConfig& config);
+            void createTransparentMultiMeshPipe(const MultiMeshPipeEntity entity, const TransparentGraphicsPipelineConfig& config);
             
             using MultiMeshComputePipeEntity = flecs::entity_t;
             void createMultiMeshComputePipe(const MultiMeshComputePipeEntity entity, const ComputePipelineConfig& config);
 
             using FontPipeEntity = flecs::entity_t;
-            void createFontPipe(const FontPipeEntity entity, const GraphicsPipelineConfig& config);
+            void createFontPipe(const FontPipeEntity entity, const Graphics2DPipelineConfig& config);
 
             // Rasterizes the font into an atlas that is registered as texture `atlasEntity`.
             using FontEntity = flecs::entity_t;
             void createFont(const FontEntity entity, const flecs::entity_t atlasEntity, const FontConfig& config);
 
             using Mesh2DPipeEntity = flecs::entity_t;
-            void createMesh2DPipe(const Mesh2DPipeEntity entity, const GraphicsPipelineConfig& config);
+            void createMesh2DPipe(const Mesh2DPipeEntity entity, const Graphics2DPipelineConfig& config);
 
             using Mesh2DGeometryEntity = flecs::entity_t;
             void createMesh2DGeometry(const Mesh2DGeometryEntity entity, const std::vector<Vertex::Vertex2D>& vb, const std::vector<uint32_t>& ib);
@@ -101,8 +105,10 @@ namespace Lu{
             // 2D meshes (GUI): geometry of the registered 2D shapes + the Mesh2D instances
             GeometryPackage<Vertex::Vertex2D> mesh2DGeometry;
             Mesh2DPackage mesh2D;
+            OitPackage oit;
             
-            static void beginRendering(const Command& cmd);
+            static void beginRendering(const Command& cmd, bool preserveColor = false, bool preserveDepth = false, bool resolveIfMsaa = true);
+            static void beginCompositeRendering(const Command& cmd);
             static void endRendering(const Command& cmd);
             void beginDepthRendering(const Command& cmd);
             void endDepthRendering(const Command& cmd);

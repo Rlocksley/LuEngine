@@ -20,7 +20,6 @@ namespace Lu
                 Image
                 (vkExtent2D.width, vkExtent2D.height,
                 vkSurfaceFormatKHR.format,
-                VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT |
                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                 vkSampleCountFlagBits,
                 VK_IMAGE_ASPECT_COLOR_BIT);

@@ -350,12 +350,10 @@ int main() {
             .name = "MeshPipe::AdventurerEnvironment", .capacity = 64,
             .vertexShader = "shader/mesh_basic.vert.spv", 
             .fragmentShader = "shader/mesh_pbr.frag.spv"})
-        .registerMeshPipe(Lu::GraphicsPipelineConfig{
+        .registerTransparentMeshPipe(Lu::TransparentGraphicsPipelineConfig{
             .name = "MeshPipe::AdventurerGhost", .capacity = 1024,
             .vertexShader = "shader/mesh_basic.vert.spv", 
-            .fragmentShader = "shader/mesh_basic.frag.spv",
-            .depthWriteEnable = false, 
-            .blendEnable = true})
+            .fragmentShader = "shader/mesh_basic_oit.frag.spv"})
         .registerSkeletonPipe(Lu::GraphicsPipelineConfig{
             .name = "SkeletonPipe::Adventurer14", .capacity = 1024*64,
             .vertexShader = "shader/skeleton_basic.vert.spv", 

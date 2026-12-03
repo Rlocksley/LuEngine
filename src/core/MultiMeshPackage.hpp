@@ -87,6 +87,8 @@ namespace Lu{
             std::array<VkIndirectCommandsLayoutEXT, MAX_MULTI_MESH_COMPUTE_PIPELINES> indirectCommandsLayouts{};
             uint32_t meshPipeArraySize{0};
             std::array<GraphicsPipeline<Vertex::Mesh>, MAX_MULTI_MESH_PIPELINES> meshPipes{};
+            std::array<bool, MAX_MULTI_MESH_PIPELINES> isTransparentPipe{};
+            bool hasTransparentPipes{false};
 
             using MultiMeshEntity = flecs::entity_t;
             using MultiMeshComputePipeEntity = flecs::entity_t;
@@ -192,24 +194,14 @@ namespace Lu{
             }
 
             void createGraphicsPipeline(MultiMeshPipeEntity entity, const GraphicsPipelineConfig& config){
-                LU_ASSERT(meshPipeArraySize < MAX_MULTI_MESH_PIPELINES,
-                    "MultiMeshPackage", "createGraphicsPipeline", "Graphics pipeline array capacity exceeded.")
-                LU_ASSERT(entityToMeshPipeId.find(entity) == entityToMeshPipeId.end(),
-                    "MultiMeshPackage", "createGraphicsPipeline", "Graphics pipeline entity is already registered.")
+                const MultiMeshPipeId pipeId = allocateMultiMeshPipelineSlot(entity, false);
+                meshPipes[pipeId].createOpaque(meshDescrSet.getVkPipelineLayout(), config);
+            }
 
-                const MultiMeshPipeId pipeId = meshPipeArraySize++;
-                indirectBufferArray[pipeId] = std::make_shared<BufferGpu<VkDrawIndexedIndirectCommand>>(
-                    MAX_MULTI_MESHES,
-                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                    VK_BUFFER_USAGE_TRANSFER_DST_BIT
-                );
-                initializeBuffer(*indirectBufferArray[pipeId]);
-                indirectBufferDescriptorArray[pipeId] = indirectBufferArray[pipeId];
-                transferDescrSet.updateDescriptorSetWrites();
-                cullDescrSet.updateDescriptorSetWrites();
-
-                entityToMeshPipeId.emplace(entity, pipeId);
-                meshPipes[pipeId].create(meshDescrSet.getVkPipelineLayout(), false, config);
+            void createTransparentGraphicsPipeline(MultiMeshPipeEntity entity, const TransparentGraphicsPipelineConfig& config){
+                const MultiMeshPipeId pipeId = allocateMultiMeshPipelineSlot(entity, true);
+                hasTransparentPipes = true;
+                meshPipes[pipeId].createTransparentWboit(meshDescrSet.getVkPipelineLayout(), config);
             }
 
             void createMultiMesh(const MultiMeshEntity entity, const MultiMeshComputePipeEntity computePipeEntity,
@@ -465,49 +457,82 @@ namespace Lu{
                 }
             }
 
-            void draw(uint32_t frameIndex, const GeometryPackage<Vertex::Mesh>& geometry,
-                      const Command& command) const{
-                
-                const VkBuffer vertexBuffer = geometry.getVertexBuffer();
-                const VkBuffer indexBuffer = geometry.getIndexBuffer();
-                const VkDeviceSize offset = 0;
-                
-                vkCmdBindVertexBuffers
-                (command.vkCommandBuffer, 
-                0, 1, 
-                &vertexBuffer, 
-                &offset);
+            bool hasTransparentPipelines() const { return hasTransparentPipes; }
 
-                vkCmdBindIndexBuffer
-                (command.vkCommandBuffer, 
-                indexBuffer, 
-                0, 
-                VK_INDEX_TYPE_UINT32);
+            void drawOpaque(uint32_t frameIndex, const GeometryPackage<Vertex::Mesh>& geometry,
+                            const Command& command) const{
+                drawPipelines(frameIndex, geometry, command, false);
+            }
 
-                vkCmdBindDescriptorSets
-                (command.vkCommandBuffer, 
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                meshDescrSet.getVkPipelineLayout(), 
-                0, 1,
-                &meshDescrSet.getVkDescriptorSet(frameIndex), 
-                0, nullptr);
-
-                for(MultiMeshPipeId pipeId = 0; pipeId < meshPipeArraySize; ++pipeId){
-                    vkCmdBindPipeline
-                    (command.vkCommandBuffer, 
-                    VK_PIPELINE_BIND_POINT_GRAPHICS,
-                    meshPipes[pipeId].getVkPipeline());
-
-                    vkCmdDrawIndexedIndirect
-                    (command.vkCommandBuffer,
-                    indirectBufferArray[pipeId]->getVkBuffer(frameIndex), 
-                    0,
-                    multiMeshBuffer.size(), 
-                    sizeof(VkDrawIndexedIndirectCommand));
-                }
+            void drawTransparent(uint32_t frameIndex, const GeometryPackage<Vertex::Mesh>& geometry,
+                                 const Command& command) const{
+                drawPipelines(frameIndex, geometry, command, true);
             }
 
         private:
+            MultiMeshPipeId allocateMultiMeshPipelineSlot(MultiMeshPipeEntity entity, bool transparent){
+                LU_ASSERT(meshPipeArraySize < MAX_MULTI_MESH_PIPELINES,
+                    "MultiMeshPackage", "allocateMultiMeshPipelineSlot", "Graphics pipeline array capacity exceeded.")
+                LU_ASSERT(entityToMeshPipeId.find(entity) == entityToMeshPipeId.end(),
+                    "MultiMeshPackage", "allocateMultiMeshPipelineSlot", "Graphics pipeline entity is already registered.")
+
+                const MultiMeshPipeId pipeId = meshPipeArraySize++;
+                indirectBufferArray[pipeId] = std::make_shared<BufferGpu<VkDrawIndexedIndirectCommand>>(
+                    MAX_MULTI_MESHES,
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                    VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                );
+                initializeBuffer(*indirectBufferArray[pipeId]);
+                indirectBufferDescriptorArray[pipeId] = indirectBufferArray[pipeId];
+                isTransparentPipe[pipeId] = transparent;
+                transferDescrSet.updateDescriptorSetWrites();
+                cullDescrSet.updateDescriptorSetWrites();
+
+                entityToMeshPipeId.emplace(entity, pipeId);
+                return pipeId;
+            }
+
+            void drawPipelines(uint32_t frameIndex, const GeometryPackage<Vertex::Mesh>& geometry,
+                               const Command& command, bool transparentPass) const{
+                if(multiMeshBuffer.size() == 0) return;
+                bool boundState = false;
+                for(MultiMeshPipeId pipeId = 0; pipeId < meshPipeArraySize; ++pipeId){
+                    if(isTransparentPipe[pipeId] != transparentPass){
+                        continue;
+                    }
+                    if(!boundState){
+                        const VkBuffer vertexBuffer = geometry.getVertexBuffer();
+                        const VkBuffer indexBuffer = geometry.getIndexBuffer();
+                        const VkDeviceSize offset = 0;
+
+                        vkCmdBindVertexBuffers(command.vkCommandBuffer, 0, 1, &vertexBuffer, &offset);
+                        vkCmdBindIndexBuffer(command.vkCommandBuffer, indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                        vkCmdBindDescriptorSets(
+                            command.vkCommandBuffer,
+                            VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            meshDescrSet.getVkPipelineLayout(),
+                            0, 1,
+                            &meshDescrSet.getVkDescriptorSet(frameIndex),
+                            0, nullptr
+                        );
+                        boundState = true;
+                    }
+
+                    vkCmdBindPipeline(
+                        command.vkCommandBuffer,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        meshPipes[pipeId].getVkPipeline()
+                    );
+
+                    vkCmdDrawIndexedIndirect(
+                        command.vkCommandBuffer,
+                        indirectBufferArray[pipeId]->getVkBuffer(frameIndex),
+                        0,
+                        multiMeshBuffer.size(),
+                        sizeof(VkDrawIndexedIndirectCommand)
+                    );
+                }
+            }
             void initializeBuffer(const IBufferResource& buffer){
                 command.begin();
                 for(uint32_t frameIndex = 0; frameIndex < MAX_FRAMES_IN_FLIGHT; ++frameIndex){

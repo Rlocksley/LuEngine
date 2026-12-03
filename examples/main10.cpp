@@ -349,14 +349,12 @@ int main() {
             .vertexShader = "shader/mesh_basic.vert.spv",
             .fragmentShader = "shader/mesh_basic.frag.spv"
         })
-        // Alpha blended pipeline (no depth write) for the ghost cube.
-        .registerMeshPipe(Lu::GraphicsPipelineConfig{
+        // Transparent WBOIT pipeline for the ghost cube.
+        .registerTransparentMeshPipe(Lu::TransparentGraphicsPipelineConfig{
             .name = "MeshPipe::Ghost",
             .capacity = 4,
             .vertexShader = "shader/mesh_basic.vert.spv",
-            .fragmentShader = "shader/mesh_basic.frag.spv",
-            .depthWriteEnable = false,
-            .blendEnable = true
+            .fragmentShader = "shader/mesh_basic_oit.frag.spv"
         })
         .registerShape(
             "Mesh::Cube",

@@ -43,7 +43,8 @@ namespace Lu{
                 MAX_INDICES_PER_MESH_2D,
                 MAX_MESH2D_INFOS
             ),
-            mesh2D(camera2D, transform2D, clip2D, texture, mesh2DGeometry) {
+            mesh2D(camera2D, transform2D, clip2D, texture, mesh2DGeometry),
+            oit() {
         }
 
         Renderer::~Renderer() {
@@ -83,6 +84,10 @@ namespace Lu{
         void Renderer::createMeshPipe(const flecs::entity_t entity, const GraphicsPipelineConfig& config){
             mesh.createMeshPipeline(entity, config);
         }
+
+        void Renderer::createTransparentMeshPipe(const flecs::entity_t entity, const TransparentGraphicsPipelineConfig& config){
+            mesh.createTransparentMeshPipeline(entity, config);
+        }
         
         void Renderer::createMeshGeometry(const flecs::entity_t entity, const std::vector<Vertex::Mesh>& vb, const std::vector<uint32_t> ib){
             meshGeometry.addGeometry(entity, vb, ib);
@@ -90,6 +95,10 @@ namespace Lu{
 
         void Renderer::createSkeletonPipe(const flecs::entity_t entity, const GraphicsPipelineConfig& config){
             skeleton.createSkeletonPipeline(entity, config);
+        }
+
+        void Renderer::createTransparentSkeletonPipe(const flecs::entity_t entity, const TransparentGraphicsPipelineConfig& config){
+            skeleton.createTransparentSkeletonPipeline(entity, config);
         }
 
         void Renderer::createSkeletonGeometry(const flecs::entity_t entity, const std::vector<Vertex::Skeleton>& vb, const std::vector<uint32_t>& ib){
@@ -104,11 +113,15 @@ namespace Lu{
             multiMesh.createGraphicsPipeline(entity, config);
         }
 
+        void Renderer::createTransparentMultiMeshPipe(const flecs::entity_t entity, const TransparentGraphicsPipelineConfig& config){
+            multiMesh.createTransparentGraphicsPipeline(entity, config);
+        }
+
         void Renderer::createMultiMeshComputePipe(const flecs::entity_t entity, const ComputePipelineConfig& config){
             multiMesh.createComputePipeline(entity, config);
         }
 
-        void Renderer::createMesh2DPipe(const Mesh2DPipeEntity entity, const GraphicsPipelineConfig& config){
+        void Renderer::createMesh2DPipe(const Mesh2DPipeEntity entity, const Graphics2DPipelineConfig& config){
             mesh2D.createMesh2DPipeline(entity, config);
         }
 
@@ -116,7 +129,7 @@ namespace Lu{
             mesh2DGeometry.addGeometry(entity, vb, ib);
         }
 
-        void Renderer::createFontPipe(const FontPipeEntity entity, const GraphicsPipelineConfig& config){
+        void Renderer::createFontPipe(const FontPipeEntity entity, const Graphics2DPipelineConfig& config){
             const FontPipeId pipeId = font.createFontPipe(entity, config);
             text.createIndirectBuffer(pipeId, config.capacity);
         }
@@ -419,25 +432,60 @@ namespace Lu{
 
             beginRendereringBarrier(cmd);
 
-            //begin dynamic rendering
-            beginRendering(cmd);
+            const bool hasTransparent3D =
+                mesh.hasTransparentPipelines() ||
+                multiMesh.hasTransparentPipelines() ||
+                skeleton.hasTransparentPipelines();
+            const bool has2D = mesh2D.hasMeshes() || text.hasGlyphs();
 
-            //Indirect Draws of all MeshPipelines
-            mesh.draw(frameIndex, meshGeometry, cmd);
-            multiMesh.draw(frameIndex, meshGeometry, cmd);
-            skeleton.draw(frameIndex, skeletonGeometry, cmd);
+            if (!hasTransparent3D) {
+                // Single-pass rendering when no transparent 3D pipelines are registered.
+                beginRendering(cmd, false, false, true);
 
-            // 2D (GUI meshes + text): the 3D scene is complete, so clear the depth image. The 2D visuals are then only
-            // depth tested against each other (Transform2D::positionZ, a higher layer is in front, shared by Mesh2D and
-            // Text) and never against the 3D visuals recorded before. Meshes are drawn before the text.
-            if (mesh2D.hasMeshes() || text.hasGlyphs()) {
-                clearDepth(cmd);
-                mesh2D.draw(frameIndex, mesh2DGeometry, cmd);
-                text.draw(frameIndex, cmd);
+                mesh.drawOpaque(frameIndex, meshGeometry, cmd);
+                multiMesh.drawOpaque(frameIndex, meshGeometry, cmd);
+                skeleton.drawOpaque(frameIndex, skeletonGeometry, cmd);
+
+                // 2D (GUI meshes + text): the 3D scene is complete, so clear the depth image.
+                if (has2D) {
+                    clearDepth(cmd);
+                    mesh2D.draw(frameIndex, mesh2DGeometry, cmd);
+                    text.draw(frameIndex, cmd);
+                }
+
+                endRendering(cmd);
+            } else {
+                oit.ensureTargets();
+
+                // Pass 1: Opaque 3D geometry (preserve color + depth for WBOIT & composite)
+                beginRendering(cmd, true, true, false);
+                mesh.drawOpaque(frameIndex, meshGeometry, cmd);
+                multiMesh.drawOpaque(frameIndex, meshGeometry, cmd);
+                skeleton.drawOpaque(frameIndex, skeletonGeometry, cmd);
+                vkCmdEndRendering(cmd.vkCommandBuffer);
+
+                // Pass 2: WBOIT transparent 3D accumulation (depth tested against opaque depth)
+                const uint32_t imageIndex = swapchain.imageIndex;
+                oit.beginAccumulation(
+                    frameIndex,
+                    cmd,
+                    framebuffers.depthImages[imageIndex].vkImage,
+                    framebuffers.depthImages[imageIndex].vkImageView
+                );
+                mesh.drawTransparent(frameIndex, meshGeometry, cmd);
+                multiMesh.drawTransparent(frameIndex, meshGeometry, cmd);
+                skeleton.drawTransparent(frameIndex, skeletonGeometry, cmd);
+                oit.endAccumulation(frameIndex, cmd);
+
+                // Pass 3: WBOIT composite onto preserved color + 2D + final MSAA resolve
+                beginCompositeRendering(cmd);
+                oit.composite(frameIndex, cmd);
+                if (has2D) {
+                    mesh2D.draw(frameIndex, mesh2DGeometry, cmd);
+                    text.draw(frameIndex, cmd);
+                }
+                endRendering(cmd);
             }
-
-            //end dynamic rendering
-            endRendering(cmd);
 
             //end command buffer recording
             cmd.end();
@@ -538,7 +586,7 @@ namespace Lu{
         }
 
 
-        void Renderer::beginRendering(const Command& cmd){
+        void Renderer::beginRendering(const Command& cmd, bool preserveColor, bool preserveDepth, bool resolveIfMsaa){
 
             const uint32_t imageIndex = swapchain.imageIndex;
             const bool multisampled = vkSampleCountFlagBits != VK_SAMPLE_COUNT_1_BIT;
@@ -552,15 +600,17 @@ namespace Lu{
             VkImageMemoryBarrier attachmentBarriers[3]{};
             uint32_t attachmentBarrierCount = 0;
 
-            VkImageMemoryBarrier& swapchainBarrier = attachmentBarriers[attachmentBarrierCount++];
-            swapchainBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            swapchainBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-            swapchainBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            swapchainBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            swapchainBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            swapchainBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            swapchainBarrier.image = swapchain.vkImages[imageIndex];
-            swapchainBarrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            if (!multisampled || resolveIfMsaa) {
+                VkImageMemoryBarrier& swapchainBarrier = attachmentBarriers[attachmentBarrierCount++];
+                swapchainBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                swapchainBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                swapchainBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                swapchainBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                swapchainBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                swapchainBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                swapchainBarrier.image = swapchain.vkImages[imageIndex];
+                swapchainBarrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            }
 
             if (multisampled) {
                 VkImageMemoryBarrier& colorBarrier = attachmentBarriers[attachmentBarrierCount++];
@@ -603,10 +653,110 @@ namespace Lu{
             colorAttachment.imageView = colorImageView;
             colorAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            colorAttachment.storeOp = (preserveColor || !multisampled)
+                ? VK_ATTACHMENT_STORE_OP_STORE
+                : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            colorAttachment.clearValue.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+            if (multisampled && resolveIfMsaa) {
+                colorAttachment.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+                colorAttachment.resolveImageView = swapchain.vkImageViews[imageIndex];
+                colorAttachment.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            }
+
+            VkRenderingAttachmentInfo depthAttachment{};
+            depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            depthAttachment.imageView = framebuffers.depthImages[imageIndex].vkImageView;
+            depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depthAttachment.storeOp = preserveDepth
+                ? VK_ATTACHMENT_STORE_OP_STORE
+                : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            depthAttachment.clearValue.depthStencil = {1.0f, 0};
+
+            VkRenderingInfo renderingInfo{};
+            renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            renderingInfo.renderArea.offset = {0, 0};
+            renderingInfo.renderArea.extent = vkExtent2D;
+            renderingInfo.layerCount = 1;
+            renderingInfo.colorAttachmentCount = 1;
+            renderingInfo.pColorAttachments = &colorAttachment;
+            renderingInfo.pDepthAttachment = &depthAttachment;
+
+            vkCmdBeginRendering(cmd.vkCommandBuffer, &renderingInfo);
+        }
+
+        void Renderer::beginCompositeRendering(const Command& cmd){
+            const uint32_t imageIndex = swapchain.imageIndex;
+            const bool multisampled = vkSampleCountFlagBits != VK_SAMPLE_COUNT_1_BIT;
+            const VkImage colorImage = multisampled
+                ? framebuffers.colorImages[imageIndex].vkImage
+                : swapchain.vkImages[imageIndex];
+            const VkImageView colorImageView = multisampled
+                ? framebuffers.colorImages[imageIndex].vkImageView
+                : swapchain.vkImageViews[imageIndex];
+
+            VkImageMemoryBarrier attachmentBarriers[3]{};
+            uint32_t attachmentBarrierCount = 0;
+
+            if (multisampled) {
+                VkImageMemoryBarrier& swapchainBarrier = attachmentBarriers[attachmentBarrierCount++];
+                swapchainBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                swapchainBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                swapchainBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                swapchainBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                swapchainBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                swapchainBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                swapchainBarrier.image = swapchain.vkImages[imageIndex];
+                swapchainBarrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            }
+
+            VkImageMemoryBarrier& colorBarrier = attachmentBarriers[attachmentBarrierCount++];
+            colorBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            colorBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            colorBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            colorBarrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            colorBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            colorBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            colorBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            colorBarrier.image = colorImage;
+            colorBarrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+
+            VkImageMemoryBarrier& depthBarrier = attachmentBarriers[attachmentBarrierCount++];
+            depthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            depthBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+            depthBarrier.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            depthBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            depthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            depthBarrier.image = framebuffers.depthImages[imageIndex].vkImage;
+            depthBarrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+
+            vkCmdPipelineBarrier(
+                cmd.vkCommandBuffer,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                0,
+                0, nullptr,
+                0, nullptr,
+                attachmentBarrierCount,
+                attachmentBarriers
+            );
+
+            VkRenderingAttachmentInfo colorAttachment{};
+            colorAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            colorAttachment.imageView = colorImageView;
+            colorAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             colorAttachment.storeOp = multisampled
                 ? VK_ATTACHMENT_STORE_OP_DONT_CARE
                 : VK_ATTACHMENT_STORE_OP_STORE;
-            colorAttachment.clearValue.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
             if (multisampled) {
                 colorAttachment.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
                 colorAttachment.resolveImageView = swapchain.vkImageViews[imageIndex];

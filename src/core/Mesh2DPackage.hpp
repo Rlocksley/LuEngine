@@ -149,10 +149,10 @@ namespace Lu{
             }
 
             // App::registerMesh2DPipe
-            void createMesh2DPipeline(const Mesh2DPipeEntity entity, const GraphicsPipelineConfig& config) {
+            void createMesh2DPipeline(const Mesh2DPipeEntity entity, const Graphics2DPipelineConfig& config) {
                 LU_ASSERT(pipeArraySize < MAX_MESH2D_PIPELINES, "Mesh2DPackage", "createMesh2DPipeline", "Mesh2DPipelineArray size overflow")
                 LU_ASSERT(entityToPipeId.find(entity) == entityToPipeId.end(), "Mesh2DPackage", "createMesh2DPipeline", "Entity already is a Mesh2D pipeline.")
-                LU_ASSERT(config.capacity > 0, "Mesh2DPackage", "createMesh2DPipeline", "GraphicsPipelineConfig::capacity must be bigger 0")
+                LU_ASSERT(config.capacity > 0, "Mesh2DPackage", "createMesh2DPipeline", "Graphics2DPipelineConfig::capacity must be bigger 0")
 
                 const Mesh2DPipeId pipeId = pipeArraySize++;
                 indirectBufferArray[pipeId] = std::make_shared<BufferGpu<VkDrawIndexedIndirectCommand>>(
@@ -173,7 +173,7 @@ namespace Lu{
                 command.resetFence();
 
                 entityToPipeId[entity] = pipeId;
-                meshPipes[pipeId].create(meshDescrSet.getVkPipelineLayout(), false, config);
+                meshPipes[pipeId].create2D(meshDescrSet.getVkPipelineLayout(), config);
             }
 
             // EcsRequest::CreateMesh2D (upsert)

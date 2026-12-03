@@ -43,6 +43,8 @@ namespace Lu{
             uint32_t pipeArraySize{0};
             std::array<uint32_t, MAX_MESH_PIPELINES> indirectDrawCapacity{};
             std::array<GraphicsPipeline<Vertex::Mesh>, MAX_MESH_PIPELINES> meshPipes{};
+            std::array<bool, MAX_MESH_PIPELINES> isTransparentPipe{};
+            bool hasTransparentPipes{false};
 
             using MeshEntity = flecs::entity_t;
             std::unordered_map<MeshEntity, MeshId> entityToMeshId;
@@ -159,18 +161,10 @@ namespace Lu{
             depthPipe.create(
                 depthDescrSet.getVkPipelineLayout(),
                 true/*depthVertexMode*/,
-                GraphicsPipelineConfig{
-                    .name = "mesh_depth",
-                    .capacity = MAX_MESHES/*not used*/,
+                InternalGraphicsPipelineConfig{
                     .vertexShader = "shader/mesh_depth.vert.spv",
-                    .depthBiasConstantFactor = 1.25f,
-                    .depthBiasClamp = 0.0f,
-                    .depthBiasSlopeFactor = 1.75f,
                     .sampleCount = VK_SAMPLE_COUNT_1_BIT,
-                    .minSampleShading = 1.0f,
                     .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
-                    .minDepthBounds = 0.0f,
-                    .maxDepthBounds = 1.0f,
                     .hasColorAttachments = false,
                     .depthAttachmentFormat = depthVkFormat
                 }
@@ -191,42 +185,15 @@ namespace Lu{
         }
 
         void createMeshPipeline(const MeshPipeEntity entity, const GraphicsPipelineConfig& config) {
-            LU_ASSERT(
-                pipeArraySize < MAX_MESH_PIPELINES,
-                "MeshPackage",
-                "createMeshPipeline",
-                "MeshPipelineArray size overflow"
-            );
-            const MeshPipeId pipeId = pipeArraySize++;
-            indirectBufferArray[pipeId] = std::make_shared<BufferGpu<VkDrawIndexedIndirectCommand>>(
-                config.capacity,
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                VK_BUFFER_USAGE_TRANSFER_DST_BIT
-            );
-            indirectDrawCapacity[pipeId] = config.capacity;
+            const MeshPipeId pipeId = allocateMeshPipelineSlot(
+                entity, config.capacity, config.topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false);
+            meshPipes[pipeId].createOpaque(meshDescrSet.getVkPipelineLayout(), config);
+        }
 
-            cullDescrSet.updateDescriptorSetWrites();
-
-            command.begin();
-            // Bit 31 of the capacity entry tells mesh_cull.comp that this pipeline must NOT be part of the
-            // depth prepass: the prepass pipeline draws TRIANGLE_LIST, so index data of line/point
-            // pipelines (e.g. physics debug wireframes) would be interpreted as garbage triangles.
-            constexpr uint32_t kNoDepthPrepassBit = 0x80000000u;
-            const uint32_t capacityEntry = config.capacity |
-                (config.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? 0u : kNoDepthPrepassBit);
-            capacityBuffer.upload(pipeId, capacityEntry, command);
-            command.end();
-            command.submit();
-            command.waitForFence();
-            command.resetFence();
-
-            entityToPipeId[entity] = pipeId;
-            meshPipes[pipeId].create(
-                meshDescrSet.getVkPipelineLayout(),
-                false,
-                config
-            );
+        void createTransparentMeshPipeline(const MeshPipeEntity entity, const TransparentGraphicsPipelineConfig& config) {
+            const MeshPipeId pipeId = allocateMeshPipelineSlot(entity, config.capacity, true, true);
+            hasTransparentPipes = true;
+            meshPipes[pipeId].createTransparentWboit(meshDescrSet.getVkPipelineLayout(), config);
         }
 
     
@@ -403,28 +370,83 @@ namespace Lu{
             );
         }
 
-        void draw(const uint32_t frameIndex, const GeometryPackage<Vertex::Mesh>& geometry, const Command& command) const {
-            const VkBuffer vertexBuffer = geometry.getVertexBuffer();
-            const VkBuffer indexBuffer = geometry.getIndexBuffer();
-            VkDeviceSize offsets[] = {0};
+        bool hasTransparentPipelines() const { return hasTransparentPipes; }
 
-            vkCmdBindVertexBuffers(command.vkCommandBuffer, 0, 1, &vertexBuffer, offsets);
-            vkCmdBindIndexBuffer(command.vkCommandBuffer, indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+        void drawOpaque(const uint32_t frameIndex, const GeometryPackage<Vertex::Mesh>& geometry, const Command& command) const {
+            drawPipelines(frameIndex, geometry, command, false);
+        }
 
-            vkCmdBindDescriptorSets(
-                command.vkCommandBuffer,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                meshDescrSet.getVkPipelineLayout(),
-                0,
-                1,
-                &meshDescrSet.getVkDescriptorSet(frameIndex),
-                0,
-                nullptr
+        void drawTransparent(const uint32_t frameIndex, const GeometryPackage<Vertex::Mesh>& geometry, const Command& command) const {
+            drawPipelines(frameIndex, geometry, command, true);
+        }
+
+
+        void updateDescriptorSetWrites(){
+            meshDescrSet.updateDescriptorSetWrites();
+        }
+
+        private:
+        MeshPipeId allocateMeshPipelineSlot(const MeshPipeEntity entity, uint32_t capacity, bool skipDepthPrepass, bool transparent) {
+            LU_ASSERT(
+                pipeArraySize < MAX_MESH_PIPELINES,
+                "MeshPackage",
+                "allocateMeshPipelineSlot",
+                "MeshPipelineArray size overflow"
             );
+            const MeshPipeId pipeId = pipeArraySize++;
+            indirectBufferArray[pipeId] = std::make_shared<BufferGpu<VkDrawIndexedIndirectCommand>>(
+                capacity,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                VK_BUFFER_USAGE_TRANSFER_DST_BIT
+            );
+            indirectDrawCapacity[pipeId] = capacity;
+            isTransparentPipe[pipeId] = transparent;
 
+            cullDescrSet.updateDescriptorSetWrites();
+
+            command.begin();
+            // Bit 31 tells mesh_cull.comp to skip the depth prepass (non-triangle topologies or transparent WBOIT).
+            constexpr uint32_t kNoDepthPrepassBit = 0x80000000u;
+            const uint32_t capacityEntry = capacity | (skipDepthPrepass ? kNoDepthPrepassBit : 0u);
+            capacityBuffer.upload(pipeId, capacityEntry, command);
+            command.end();
+            command.submit();
+            command.waitForFence();
+            command.resetFence();
+
+            entityToPipeId[entity] = pipeId;
+            return pipeId;
+        }
+
+        void drawPipelines(const uint32_t frameIndex, const GeometryPackage<Vertex::Mesh>& geometry, const Command& command, bool transparentPass) const {
+            bool boundState = false;
             for (uint32_t pipeId = 0; pipeId < pipeArraySize; ++pipeId) {
+                if (isTransparentPipe[pipeId] != transparentPass) {
+                    continue;
+                }
+                if (!boundState) {
+                    const VkBuffer vertexBuffer = geometry.getVertexBuffer();
+                    const VkBuffer indexBuffer = geometry.getIndexBuffer();
+                    VkDeviceSize offsets[] = {0};
+
+                    vkCmdBindVertexBuffers(command.vkCommandBuffer, 0, 1, &vertexBuffer, offsets);
+                    vkCmdBindIndexBuffer(command.vkCommandBuffer, indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+
+                    vkCmdBindDescriptorSets(
+                        command.vkCommandBuffer,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        meshDescrSet.getVkPipelineLayout(),
+                        0,
+                        1,
+                        &meshDescrSet.getVkDescriptorSet(frameIndex),
+                        0,
+                        nullptr
+                    );
+                    boundState = true;
+                }
+
                 const auto& indirectBuffer = indirectBufferArray[pipeId];
-                
                 vkCmdBindPipeline(
                     command.vkCommandBuffer,
                     VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -443,12 +465,6 @@ namespace Lu{
             }
         }
 
-
-        void updateDescriptorSetWrites(){
-            meshDescrSet.updateDescriptorSetWrites();
-        }
-
-        private:
         static std::shared_ptr<IBufferResource> initDummyIndirectBuffer() {
             return std::make_shared<BufferGpu<VkDrawIndexedIndirectCommand>>(
                 1,

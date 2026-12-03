@@ -22,6 +22,10 @@ namespace Lu
         //Depth Format
         inline VkFormat depthVkFormat;
 
+        //WBOIT Formats
+        inline VkFormat oitAccumVkFormat;
+        inline VkFormat oitRevealVkFormat;
+
         //PhysicalDevice
         inline VkPhysicalDevice vkPhysicalDevice;
 

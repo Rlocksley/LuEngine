@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
         .registerShape2D("Mesh2D::RadioDot", Lu::Shape2D::Circle{.radius = 5.f, .segments = 16u, .center = glm::vec2(11.f, 11.f)})
         .registerShape2D("Mesh2D::Spinner", Lu::Shape2D::RoundedRectangle{.size = glm::vec2(60.f, 60.f), .radius = 14.f, .cornerSegments = 8u, .offset = glm::vec2(-30.f, -30.f)})   // centered on its position
         .registerShape2D("Mesh2D::Layer", Lu::Shape2D::Rectangle{.size = glm::vec2(120.f, 70.f)})
-        .registerMesh2DPipe(Lu::GraphicsPipelineConfig{
+        .registerMesh2DPipe(Lu::Graphics2DPipelineConfig{
             .name = "Mesh2DPipe::Basic",
             .capacity = 1024,                                   // max Mesh2D drawn per frame by this pipeline
             .vertexShader = "shader/mesh2d_basic.vert.spv",
@@ -162,7 +162,7 @@ int main(int argc, char** argv) {
             .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL
         })
         .registerFont("Font::Main", fontPath, 64)
-        .registerFontPipe(Lu::GraphicsPipelineConfig{
+        .registerFontPipe(Lu::Graphics2DPipelineConfig{
             .name = "FontPipe::Basic",
             .capacity = 4096,
             .vertexShader = "shader/font_basic.vert.spv",

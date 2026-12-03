@@ -61,6 +61,7 @@ CameraPackage.hpp
 CameraPackage.cpp
 TransformPackage.hpp
 MeshPackage.hpp
+OitPackage.hpp
 SkeletonPackage.hpp
 AnimationLibrary.hpp
 TripleBuffer.hpp

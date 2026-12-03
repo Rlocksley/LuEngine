@@ -280,7 +280,7 @@ int main(int argc, char** argv) {
             fontPath, 
             64
         )
-        .registerFontPipe(Lu::GraphicsPipelineConfig{
+        .registerFontPipe(Lu::Graphics2DPipelineConfig{
             .name = "FontPipe::Basic",
             .capacity = 4096,                                  // max glyphs drawn per frame by this pipeline
             .vertexShader = "shader/font_basic.vert.spv",

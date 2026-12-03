@@ -321,12 +321,12 @@ struct DragDropDemo {
 int main() {
     Lu::App("LuEngine Drag & Drop", false, 960, 640)
         .registerShape2D("Mesh2D::Button", Lu::Shape2D::Rectangle{.size = glm::vec2(1.f, 1.f)})
-        .registerMesh2DPipe(Lu::GraphicsPipelineConfig{
+        .registerMesh2DPipe(Lu::Graphics2DPipelineConfig{
             .name="Mesh2DPipe::SDFClip", .capacity=1024,
             .vertexShader="shader/mesh2d_ui.vert.spv", .fragmentShader="shader/mesh2d_ui.frag.spv",
             .depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL, .blendEnable=false, .alphaToCoverageEnable=true
         })
-        .registerMesh2DPipe(Lu::GraphicsPipelineConfig{
+        .registerMesh2DPipe(Lu::Graphics2DPipelineConfig{
             .name="Mesh2DPipe::SDFBackground", .capacity=256,
             .vertexShader="shader/mesh2d_ui.vert.spv", .fragmentShader="shader/mesh2d_background.frag.spv",
             .cullMode=VK_CULL_MODE_NONE,
@@ -334,12 +334,12 @@ int main() {
             .blendEnable=true
         })
         .registerFont("Font::Main", Demo::findFont(), 48)
-        .registerFontPipe(Lu::GraphicsPipelineConfig{
+        .registerFontPipe(Lu::Graphics2DPipelineConfig{
             .name="FontPipe::Basic", .capacity=1024, .vertexShader="shader/font_basic.vert.spv",
             .fragmentShader="shader/font_basic.frag.spv", .cullMode=VK_CULL_MODE_NONE,
             .depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL
         })
-        .registerFontPipe(Lu::GraphicsPipelineConfig{
+        .registerFontPipe(Lu::Graphics2DPipelineConfig{
             .name="FontPipe::Clip", .capacity=1024, .vertexShader="shader/font_clip.vert.spv",
             .fragmentShader="shader/font_clip.frag.spv", .cullMode=VK_CULL_MODE_NONE,
             .depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL

@@ -1126,16 +1126,14 @@ int main() {
             .fragmentShader = "shader/mesh_pbr.frag.spv",
             .cullMode       = VK_CULL_MODE_NONE
         })
-        .registerMeshPipe(Lu::GraphicsPipelineConfig{
+        .registerTransparentMeshPipe(Lu::TransparentGraphicsPipelineConfig{
             .name           = "MeshPipe::CityGhost",
             .capacity       = 512,
             .vertexShader   = "shader/mesh_basic.vert.spv",
-            .fragmentShader = "shader/mesh_basic.frag.spv",
+            .fragmentShader = "shader/mesh_basic_oit.frag.spv",
             .cullMode       = VK_CULL_MODE_NONE,
             .depthTestEnable = false,
-            .depthWriteEnable = false,
-            .depthCompareOp = VK_COMPARE_OP_LESS,
-            .blendEnable    = true
+            .depthCompareOp = VK_COMPARE_OP_LESS
         })
         .registerShape("Mesh::UnitCube", Lu::Shape::Cube{.halfSize = glm::vec3(1.0f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
         .registerShape("Mesh::UnitSphere", Lu::Shape::Sphere{.radius = 1.0f, .latitudes = 18, .longitudes = 24, .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})

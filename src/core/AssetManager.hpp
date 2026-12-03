@@ -526,6 +526,18 @@ namespace Lu{
                 return pipe;
             }
 
+            flecs::entity registerTransparentMeshPipe(const TransparentGraphicsPipelineConfig& config) {
+                LU_ASSERT(renderer && world,
+                    "AssetManager", "registerTransparentMeshPipe",
+                    "AssetManager has not been initialized by an App.")
+                LU_ASSERT(!config.name.empty() && config.capacity > 0,
+                    "AssetManager", "registerTransparentMeshPipe",
+                    "TransparentGraphicsPipelineConfig needs a name and a capacity bigger 0.")
+                const flecs::entity pipe = world->entity(config.name.c_str());
+                renderer->createTransparentMeshPipe(pipe.id(), config);
+                return pipe;
+            }
+
             flecs::entity registerMeshGeometry(const std::string& name,
                 const std::vector<Vertex::Mesh>& vertices, const std::vector<uint32_t>& indices) {
                 LU_ASSERT(renderer && world,

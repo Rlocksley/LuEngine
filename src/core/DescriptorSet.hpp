@@ -27,6 +27,13 @@ namespace Lu {
 
             DescriptorSet& addTexture(uint32_t bindingNumber, const Texture& texture, VkShaderStageFlags stageFlags);
 
+            DescriptorSet& addSampledImagePerFrame(
+                uint32_t bindingNumber,
+                VkSampler sampler,
+                const std::array<VkImageView, MAX_FRAMES_IN_FLIGHT>& imageViews,
+                VkImageLayout layout,
+                VkShaderStageFlags stageFlags);
+
             template<size_t Size>
             DescriptorSet& addTextureArray(uint32_t bindingNumber, const std::array<std::shared_ptr<Texture>, Size>& textures, VkShaderStageFlags stageFlags);
 
@@ -47,7 +54,7 @@ namespace Lu {
                 VkShaderStageFlags stageFlags = 0;
                 uint32_t descriptorCount = 1;
                 virtual VkBuffer getVkBuffer(uint32_t frameIndex, uint32_t arrayIndex) const = 0;
-                virtual VkDescriptorImageInfo getVkDescriptorImageInfo(uint32_t arrayIndex) const = 0;
+                virtual VkDescriptorImageInfo getVkDescriptorImageInfo(uint32_t frameIndex, uint32_t arrayIndex) const = 0;
             };
 
             template<size_t Size>
@@ -67,7 +74,7 @@ namespace Lu {
                     return (*buffers)[arrayIndex]->getVkBuffer(frameIndex);
                 }
 
-                VkDescriptorImageInfo getVkDescriptorImageInfo(uint32_t) const override { 
+                VkDescriptorImageInfo getVkDescriptorImageInfo(uint32_t, uint32_t) const override { 
                     LU_LOGE("BufferDescriptorResource", "getVkDescriptorImageInfo", "Function must not be called");
                     return {}; 
                 }
@@ -87,7 +94,7 @@ namespace Lu {
                     return VK_NULL_HANDLE; 
                 }
 
-                VkDescriptorImageInfo getVkDescriptorImageInfo(uint32_t arrayIndex) const override {
+                VkDescriptorImageInfo getVkDescriptorImageInfo(uint32_t, uint32_t arrayIndex) const override {
                     const Texture* selectedTexture = nullptr;
                     if (textures != nullptr) {
                         LU_ASSERT(arrayIndex < Size, "DescriptorSetBase", "getVkDescriptorImageInfo", "Texture array index is out of range.")
@@ -99,6 +106,30 @@ namespace Lu {
                     }
                     LU_ASSERT(selectedTexture != nullptr, "DescriptorSetBase", "getVkDescriptorImageInfo", "Texture resource is null.")
                     return {selectedTexture->vkSampler, selectedTexture->vkImageView, selectedTexture->parameters.sampledLayout};
+                }
+            };
+
+            struct PerFrameImageDescriptorResource final : DescriptorResource {
+                VkSampler sampler{VK_NULL_HANDLE};
+                const std::array<VkImageView, MAX_FRAMES_IN_FLIGHT>* imageViews{nullptr};
+                VkImageLayout layout{VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+
+                PerFrameImageDescriptorResource(
+                    VkSampler inSampler,
+                    const std::array<VkImageView, MAX_FRAMES_IN_FLIGHT>& inViews,
+                    VkImageLayout inLayout)
+                    : sampler(inSampler), imageViews(&inViews), layout(inLayout) {}
+
+                VkBuffer getVkBuffer(uint32_t, uint32_t) const override {
+                    LU_LOGE("PerFrameImageDescriptorResource", "getVkBuffer", "Function must not be called");
+                    return VK_NULL_HANDLE;
+                }
+
+                VkDescriptorImageInfo getVkDescriptorImageInfo(uint32_t frameIndex, uint32_t arrayIndex) const override {
+                    LU_ASSERT(arrayIndex == 0, "PerFrameImageDescriptorResource", "getVkDescriptorImageInfo", "Single image resource indexed as an array.")
+                    LU_ASSERT(imageViews != nullptr && (*imageViews)[frameIndex] != VK_NULL_HANDLE,
+                        "PerFrameImageDescriptorResource", "getVkDescriptorImageInfo", "Per-frame image view is null.")
+                    return {sampler, (*imageViews)[frameIndex], layout};
                 }
             };
 

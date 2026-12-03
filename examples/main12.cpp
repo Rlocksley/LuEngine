@@ -220,13 +220,11 @@ int main() {
             .vertexShader = "shader/mesh_basic.vert.spv",
             .fragmentShader = "shader/mesh_pbr.frag.spv"
         })
-        .registerMeshPipe(Lu::GraphicsPipelineConfig{
+        .registerTransparentMeshPipe(Lu::TransparentGraphicsPipelineConfig{
             .name = "MeshPipe::SculptureGhost",
             .capacity = 4,
             .vertexShader = "shader/mesh_basic.vert.spv",
-            .fragmentShader = "shader/mesh_basic.frag.spv",
-            .depthWriteEnable = false,
-            .blendEnable = true
+            .fragmentShader = "shader/mesh_basic_oit.frag.spv"
         })
         .registerShape(
             "Mesh::SculptureCube",

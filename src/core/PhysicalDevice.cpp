@@ -146,6 +146,7 @@ namespace Lu
             deviceFeatures2.features.samplerAnisotropy = VK_TRUE;
             deviceFeatures2.features.multiDrawIndirect = VK_TRUE;
             deviceFeatures2.features.shaderInt64 = VK_TRUE;
+            deviceFeatures2.features.independentBlend = VK_TRUE;
             deviceFeatures2.pNext = &vulkan11Features;
 
             vkGetPhysicalDeviceFeatures2(device, &deviceFeatures2);
@@ -153,6 +154,7 @@ namespace Lu
             return deviceFeatures2.features.samplerAnisotropy &&
                      deviceFeatures2.features.multiDrawIndirect &&
                      deviceFeatures2.features.shaderInt64 &&
+                     deviceFeatures2.features.independentBlend &&
                    vulkan11Features.shaderDrawParameters &&
                    vulkan11Features.multiview &&
                    vulkan12Features.runtimeDescriptorArray &&
@@ -434,6 +436,28 @@ namespace Lu
             depthVkFormat = findSupportedFormat(
             depthVkFormats,
             VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
+
+            std::vector<VkFormat> oitAccumFormats =
+            {
+                VK_FORMAT_R16G16B16A16_SFLOAT,
+                VK_FORMAT_R32G32B32A32_SFLOAT
+            };
+            oitAccumVkFormat = findSupportedFormat(
+                oitAccumFormats,
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+                VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+
+            std::vector<VkFormat> oitRevealFormats =
+            {
+                VK_FORMAT_R16_SFLOAT,
+                VK_FORMAT_R8_UNORM
+            };
+            oitRevealVkFormat = findSupportedFormat(
+                oitRevealFormats,
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+                VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
             
             #ifdef LU_DEBUG
             LU_LOGI("PhysicalDevice", vkPhysicalDeviceProperties.deviceName, "picked")

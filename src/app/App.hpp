@@ -88,12 +88,22 @@ namespace Lu{
             return *this;
         }
 
+        App& registerTransparentMeshPipe(const TransparentGraphicsPipelineConfig& config){
+            LU_ASSERT(config.name.size() > 0, "App", "registerTransparentMeshPipe", "TransparentGraphicsPipelineConfig.name must be size bigger 0");
+            LU_ASSERT(config.capacity > 0, "App", "registerTransparentMeshPipe", "TransparentGraphicsPipelineConfig::capacity must be bigger 0");
+            LU_ASSERT(!world->lookup(config.name.c_str()), "App", "registerTransparentMeshPipe", "Entity with name: " + config.name + " already exists");
+
+            renderer->createTransparentMeshPipe(world->entity(config.name.c_str()).id(), config);
+
+            return *this;
+        }
+
         // Pipeline for 2D text (vertex shader: shader/font_basic.vert, fragment shader: shader/font_basic.frag).
         // config.capacity = maximum number of glyphs this pipeline draws per frame.
         // Recommended: cullMode = VK_CULL_MODE_NONE, depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL.
-        App& registerFontPipe(const GraphicsPipelineConfig& config){
-            LU_ASSERT(config.name.size() > 0, "App", "registerFontPipe", "GraphicsPipelineConfig.name must be size bigger 0");
-            LU_ASSERT(config.capacity > 0, "App", "registerFontPipe", "GraphicsPipelineConfig::capacity must be bigger 0");
+        App& registerFontPipe(const Graphics2DPipelineConfig& config){
+            LU_ASSERT(config.name.size() > 0, "App", "registerFontPipe", "Graphics2DPipelineConfig.name must be size bigger 0");
+            LU_ASSERT(config.capacity > 0, "App", "registerFontPipe", "Graphics2DPipelineConfig::capacity must be bigger 0");
             LU_ASSERT(!world->lookup(config.name.c_str()), "App", "registerFontPipe", "Entity with name: " + config.name + " already exists");
 
             renderer->createFontPipe(world->entity(config.name.c_str()).id(), config);
@@ -128,9 +138,9 @@ namespace Lu{
         // Set 0 of the shaders: binding 0 Camera2D (uniform), 1 Transform2D buffer, 2 Mesh2D buffer, 3 the global texture array
         // (see Mesh2DPackage.hpp). config.capacity = maximum number of Mesh2D this pipeline draws per frame.
         // Recommended: depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL (the default cull mode works with the Shape2D shapes).
-        App& registerMesh2DPipe(const GraphicsPipelineConfig& config){
-            LU_ASSERT(config.name.size() > 0, "App", "registerMesh2DPipe", "GraphicsPipelineConfig.name must be size bigger 0");
-            LU_ASSERT(config.capacity > 0, "App", "registerMesh2DPipe", "GraphicsPipelineConfig::capacity must be bigger 0");
+        App& registerMesh2DPipe(const Graphics2DPipelineConfig& config){
+            LU_ASSERT(config.name.size() > 0, "App", "registerMesh2DPipe", "Graphics2DPipelineConfig.name must be size bigger 0");
+            LU_ASSERT(config.capacity > 0, "App", "registerMesh2DPipe", "Graphics2DPipelineConfig::capacity must be bigger 0");
             LU_ASSERT(!world->lookup(config.name.c_str()), "App", "registerMesh2DPipe", "Entity with name: " + config.name + " already exists");
 
             renderer->createMesh2DPipe(world->entity(config.name.c_str()).id(), config);
@@ -161,6 +171,15 @@ namespace Lu{
         
             renderer->createMultiMeshPipe(world->entity(config.name.c_str()).id(), config);
         
+            return *this;
+        }
+
+        App& registerTransparentMultiMeshPipe(const TransparentGraphicsPipelineConfig& config){
+            LU_ASSERT(config.name.size() > 0, "App", "registerTransparentMultiMeshPipe", "TransparentGraphicsPipelineConfig.name must be size bigger 0");
+            LU_ASSERT(!world->lookup(config.name.c_str()), "App", "registerTransparentMultiMeshPipe", "Entity with name: " + config.name + " already exists");
+
+            renderer->createTransparentMultiMeshPipe(world->entity(config.name.c_str()).id(), config);
+
             return *this;
         }
 
@@ -247,6 +266,16 @@ namespace Lu{
             LU_ASSERT(!world->lookup(config.name.c_str()), "App", "registerSkeletonPipe", "Entity with name: " + config.name + " already exists");
 
             renderer->createSkeletonPipe(world->entity(config.name.c_str()).id(), config);
+
+            return *this;
+        }
+
+        App& registerTransparentSkeletonPipe(const TransparentGraphicsPipelineConfig& config){
+            LU_ASSERT(config.name.size() > 0, "App", "registerTransparentSkeletonPipe", "TransparentGraphicsPipelineConfig.name must be size bigger 0");
+            LU_ASSERT(config.capacity > 0, "App", "registerTransparentSkeletonPipe", "TransparentGraphicsPipelineConfig::capacity must be bigger 0");
+            LU_ASSERT(!world->lookup(config.name.c_str()), "App", "registerTransparentSkeletonPipe", "Entity with name: " + config.name + " already exists");
+
+            renderer->createTransparentSkeletonPipe(world->entity(config.name.c_str()).id(), config);
 
             return *this;
         }
