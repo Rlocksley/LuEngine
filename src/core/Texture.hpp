@@ -170,34 +170,5 @@ namespace Lu{
                 VkDeviceSize sourceOffset = 0) const;
             void destroy();
         };
-
-
-        inline Texture depthMap;
-
-        inline void createDepthMap(){
-            TextureParameters parameters{};
-            parameters.sampledLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-            parameters.minFilter = VK_FILTER_NEAREST;
-            parameters.magFilter = VK_FILTER_NEAREST;
-            parameters.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-            parameters.anisotropyEnable = VK_FALSE;
-            parameters.maxAnisotropy = 1.0f;
-            parameters.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-            parameters.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-            parameters.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-
-            depthMap = 
-            Texture
-            (vkExtent2D.width, vkExtent2D.height, 
-            depthVkFormat, 
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | 
-            VK_IMAGE_USAGE_SAMPLED_BIT, 
-            VK_IMAGE_ASPECT_DEPTH_BIT,
-            parameters);
-        }
-
-        inline void destroyDepthMap(){
-            depthMap.destroy();
-        }
     }
 }

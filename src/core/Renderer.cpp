@@ -4,6 +4,7 @@
 #include "Channel.hpp"
 #include "Swapchain.hpp"
 #include "Framebuffers.hpp"
+#include "DepthMaps.hpp"
 #include "Exit.hpp"
 #include "Texture.hpp"
 #include "instance/MaterialInstance.hpp"
@@ -60,7 +61,7 @@ namespace Lu{
                 const VkResult acquireResult = Core::getSwapchainImageIndex(frameIndex);
                 if(acquireResult == VK_ERROR_OUT_OF_DATE_KHR)
                 {
-                    Core::recreateSwapchain();
+                    recreateSwapchain();
                     continue;
                 }
                 processEcsRequests();
@@ -72,13 +73,18 @@ namespace Lu{
                 if(acquireResult == VK_SUBOPTIMAL_KHR || presentResult == VK_SUBOPTIMAL_KHR ||
                     presentResult == VK_ERROR_OUT_OF_DATE_KHR)
                 {
-                    Core::recreateSwapchain();
+                    recreateSwapchain();
                 }
             }
 
             if(Core::isRunning.load(std::memory_order_relaxed)){
                 Core::isRunning.store(false, std::memory_order_relaxed);
             }
+        }
+
+        void Renderer::recreateSwapchain() {
+            Core::recreateSwapchain();
+            lights.onSwapchainRecreated();
         }
 
         void Renderer::createMeshPipe(const flecs::entity_t entity, const GraphicsPipelineConfig& config){
@@ -353,15 +359,6 @@ namespace Lu{
         }
 
         void Renderer::record(){
-            if (depthMapView != depthMap.vkImageView ||
-                depthMapExtent.width != depthMap.width ||
-                depthMapExtent.height != depthMap.height) {
-                lights.updateDepthMapDescriptorSet();
-                depthMapView = depthMap.vkImageView;
-                depthMapExtent = {depthMap.width, depthMap.height};
-                depthMapInitialized = false;
-            }
-
             const auto& cmd = command[frameIndex];
 
             //begin command buffer recording
@@ -422,10 +419,10 @@ namespace Lu{
             cullBarrier(cmd);
 
             // Render mesh depth for tile light culling.
-            beginDepthRendering(cmd);
+            beginDepthPrepass(cmd);
             mesh.depth(frameIndex, meshGeometry, cmd);
             skeleton.depth(frameIndex, skeletonGeometry, cmd);
-            endDepthRendering(cmd);
+            endDepthPrepass(cmd);
 
             // Cull lights against the depth prepass.
             lights.cull(frameIndex, cmd);
@@ -491,32 +488,25 @@ namespace Lu{
             cmd.end();
         }
 
-        void Renderer::beginDepthRendering(const Command& cmd) {
-            VkImageMemoryBarrier depthBarrier{};
-            depthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            depthBarrier.srcAccessMask = depthMapInitialized ? VK_ACCESS_SHADER_READ_BIT : 0;
-            depthBarrier.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-            depthBarrier.oldLayout = depthMapInitialized
-                ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-                : VK_IMAGE_LAYOUT_UNDEFINED;
-            depthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            depthBarrier.image = depthMap.vkImage;
-            depthBarrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        void Renderer::beginDepthPrepass(const Command& cmd) const {
+            const Image& depthMap = depthMaps.images[frameIndex];
 
-            vkCmdPipelineBarrier(
+            // The depth is cleared, so the old contents (and layout) of this frame slot are
+            // irrelevant. Its last use was MAX_FRAMES_IN_FLIGHT frames ago and has completed
+            // (Command::waitForFence in run()), so there is no hazard to synchronize with:
+            // this is only the layout transition, which doesn't wait for any previous work.
+            recordImageBarrier(
                 cmd.vkCommandBuffer,
-                depthMapInitialized
-                    ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-                    : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                depthMap.vkImage,
+                VK_IMAGE_ASPECT_DEPTH_BIT,
+                VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                 0,
-                0, nullptr,
-                0, nullptr,
-                1, &depthBarrier
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
             );
 
             VkRenderingAttachmentInfo depthAttachment{};
@@ -535,7 +525,6 @@ namespace Lu{
             renderingInfo.pDepthAttachment = &depthAttachment;
 
             vkCmdBeginRendering(cmd.vkCommandBuffer, &renderingInfo);
-            depthMapInitialized = true;
         }
 
         void Renderer::clearDepth(const Command& cmd) {
@@ -552,29 +541,21 @@ namespace Lu{
             vkCmdClearAttachments(cmd.vkCommandBuffer, 1, &clearAttachment, 1, &clearRect);
         }
 
-        void Renderer::endDepthRendering(const Command& cmd) {
+        void Renderer::endDepthPrepass(const Command& cmd) const {
             vkCmdEndRendering(cmd.vkCommandBuffer);
 
-            VkImageMemoryBarrier depthBarrier{};
-            depthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            depthBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-            depthBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            depthBarrier.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            depthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-            depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            depthBarrier.image = depthMap.vkImage;
-            depthBarrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-
-            vkCmdPipelineBarrier(
+            // Depth writes of the prepass -> read by the light culling compute shader (same frame).
+            recordImageBarrier(
                 cmd.vkCommandBuffer,
+                depthMaps.images[frameIndex].vkImage,
+                VK_IMAGE_ASPECT_DEPTH_BIT,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                0,
-                0, nullptr,
-                0, nullptr,
-                1, &depthBarrier
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT
             );
         }
 
@@ -882,6 +863,38 @@ namespace Lu{
                 nullptr,
                 0,
                 nullptr
+            );
+        }
+
+        void Renderer::recordImageBarrier(
+            VkCommandBuffer commandBuffer,
+            VkImage image,
+            VkImageAspectFlags aspectMask,
+            VkImageLayout oldLayout,
+            VkImageLayout newLayout,
+            VkPipelineStageFlags srcStage,
+            VkPipelineStageFlags dstStage,
+            VkAccessFlags srcAccess,
+            VkAccessFlags dstAccess
+        ) {
+            VkImageMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barrier.srcAccessMask = srcAccess;
+            barrier.dstAccessMask = dstAccess;
+            barrier.oldLayout = oldLayout;
+            barrier.newLayout = newLayout;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = image;
+            barrier.subresourceRange = {aspectMask, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(
+                commandBuffer,
+                srcStage,
+                dstStage,
+                0,
+                0, nullptr,
+                0, nullptr,
+                1, &barrier
             );
         }
     }

@@ -76,14 +76,14 @@ namespace Lu{
             void processEcsRequests();
             void record();
             VkResult submit();
-            
+
+            // Recreates the swapchain dependent core resources (incl. the depth maps)
+            // and rebinds everything in the packages that references them.
+            void recreateSwapchain();
+
             uint32_t frameIndex{0};
             std::array<Lu::Core::Command, MAX_FRAMES_IN_FLIGHT> command;
-            VkImageView depthMapView{VK_NULL_HANDLE};
-            VkExtent2D depthMapExtent{};
-            bool depthMapInitialized{false};
-                        
-          
+
             CameraPackage camera;
             TransformPackage transform;            
             LightPackage lights;
@@ -110,8 +110,9 @@ namespace Lu{
             static void beginRendering(const Command& cmd, bool preserveColor = false, bool preserveDepth = false, bool resolveIfMsaa = true);
             static void beginCompositeRendering(const Command& cmd);
             static void endRendering(const Command& cmd);
-            void beginDepthRendering(const Command& cmd);
-            void endDepthRendering(const Command& cmd);
+            // Depth prepass into depthMaps.images[frameIndex] (sampled by the light culling).
+            void beginDepthPrepass(const Command& cmd) const;
+            void endDepthPrepass(const Command& cmd) const;
             // Clears the depth attachment of the running dynamic rendering (2D must not interfere with the 3D scene).
             static void clearDepth(const Command& cmd);
             
@@ -119,6 +120,17 @@ namespace Lu{
             static void transferBarrier(const Command& cmd);
             static void cullBarrier(const Command& cmd);
             static void beginRendereringBarrier(const Command& cmd);
+            static void recordImageBarrier(
+                VkCommandBuffer commandBuffer,
+                VkImage image,
+                VkImageAspectFlags aspectMask,
+                VkImageLayout oldLayout,
+                VkImageLayout newLayout,
+                VkPipelineStageFlags srcStage,
+                VkPipelineStageFlags dstStage,
+                VkAccessFlags srcAccess,
+                VkAccessFlags dstAccess
+            );
             static void recordBarrier(
                 VkCommandBuffer commandBuffer,
                 VkPipelineStageFlags srcStage,

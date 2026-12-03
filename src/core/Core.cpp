@@ -1,6 +1,7 @@
 #include "Core.hpp"
 #include "Image.hpp"
 #include "Texture.hpp"
+#include "DepthMaps.hpp"
 
 namespace Lu
 {
@@ -23,14 +24,14 @@ namespace Core
        
         createSwapchain();
         createFramebuffers();
-        createDepthMap();
+        createDepthMaps();
     }
 
     void destroyCore()
     {
         vkDeviceWaitIdle(vkDevice);
 
-        destroyDepthMap();
+        destroyDepthMaps();
         destroyFramebuffers();
         destroySwapchain();
 
@@ -75,7 +76,7 @@ namespace Core
         "recreateSwapchain", 
         "vkDeviceWaitIdle")
         
-        destroyDepthMap();
+        destroyDepthMaps();
         destroyFramebuffers();
         destroySwapchain();
         
@@ -83,7 +84,7 @@ namespace Core
         
         createSwapchain();
         createFramebuffers();
-        createDepthMap();
+        createDepthMaps();
     }
                                     
 }

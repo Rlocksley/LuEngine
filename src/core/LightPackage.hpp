@@ -13,6 +13,8 @@
 #include "CameraPackage.hpp"
 #include "TransformPackage.hpp"
 #include "Texture.hpp"
+#include "Device.hpp"
+#include "DepthMaps.hpp"
 
 namespace Lu{
     namespace Core{
@@ -27,6 +29,8 @@ namespace Lu{
             uint64_t revision{1};
             std::array<uint64_t, MAX_FRAMES_IN_FLIGHT> uploadedRevision{};
 
+            // Nearest sampler for the per-frame depth prepass images (binding 4 of the cull shader).
+            VkSampler depthSampler{VK_NULL_HANDLE};
             DescriptorSet cullDescrSet;
             ComputePipeline cullPipe;
 
@@ -42,8 +46,38 @@ namespace Lu{
                                     ),
                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
                   {
+                    createDepthSampler();
                     createCullPipe(camera, transforms);
                   }
+
+            ~LightPackage() {
+                if (depthSampler != VK_NULL_HANDLE) {
+                    vkDestroySampler(vkDevice, depthSampler, nullptr);
+                    depthSampler = VK_NULL_HANDLE;
+                }
+            }
+
+            LightPackage(const LightPackage&) = delete;
+            LightPackage& operator=(const LightPackage&) = delete;
+
+            void createDepthSampler(){
+                VkSamplerCreateInfo samplerInfo{};
+                samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+                samplerInfo.magFilter = VK_FILTER_NEAREST;
+                samplerInfo.minFilter = VK_FILTER_NEAREST;
+                samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+                samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+                samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+                samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+                samplerInfo.maxAnisotropy = 1.0f;
+                samplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+
+                LU_CHECK_VULKAN(
+                    vkCreateSampler(vkDevice, &samplerInfo, nullptr, &depthSampler),
+                    "LightPackage",
+                    "vkCreateSampler"
+                )
+            }
 
 
             void createCullPipe(const CameraPackage& camera, const TransformPackage& transforms){
@@ -52,7 +86,10 @@ namespace Lu{
                 .addUniformBuffer(1, lightCountBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(2, lightBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(3, lightIndicesBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
-                .addTexture(4, depthMap, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addSampledImagePerFrame(
+                    4, depthSampler, depthMaps.views,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                    VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(5, transforms.getTransformBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
                 .build();
 
@@ -139,7 +176,9 @@ namespace Lu{
                 );
             }
 
-            void updateDepthMapDescriptorSet() {
+            // Must be called after the swapchain (and therefore the depth maps) was recreated
+            // and the device is idle: re-sizes the tile buffer and rebinds the depth maps.
+            void onSwapchainRecreated() {
                 const uint32_t tileCountX = (vkExtent2D.width + TILE_WIDTH - 1u) / TILE_WIDTH;
                 const uint32_t tileCountY = (vkExtent2D.height + TILE_HEIGHT - 1u) / TILE_HEIGHT;
                 const uint32_t requiredIndexCount =

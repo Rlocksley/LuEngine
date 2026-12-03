@@ -20,6 +20,8 @@ Fence.hpp
 Fence.cpp
 Framebuffers.hpp
 Framebuffers.cpp
+DepthMaps.hpp
+DepthMaps.cpp
 Global.hpp
 Image.hpp
 Image.cpp
