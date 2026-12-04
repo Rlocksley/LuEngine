@@ -10,9 +10,13 @@ UIThemeModule.hpp
 UIAnchorModule.hpp
 UIFocusModule.hpp
 UITweenModule.hpp
+UIStackModule.hpp
 UIPanelModule.hpp
 UILabelModule.hpp
 UIButtonModule.hpp
+UIToggleModule.hpp
+UISliderModule.hpp
+UIKeybindCaptureModule.hpp
 UIScrollListModule.hpp
 UIScrollMatrixModule.hpp
 UIDragDropModule.hpp

@@ -105,5 +105,7 @@ struct UIButtonState {
     bool lastEnabled{true};
 };
 
+struct UIButtonDirty {};
+
 } // namespace Component
 } // namespace Lu

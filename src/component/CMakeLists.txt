@@ -11,9 +11,13 @@ UITheme.hpp
 UIAnchor.hpp
 UIFocus.hpp
 UITween.hpp
+UIStack.hpp
 UIPanel.hpp
 UILabel.hpp
 UIButton.hpp
+UIToggle.hpp
+UISlider.hpp
+UIKeybindCapture.hpp
 UIScrollList.hpp
 UIScrollMatrix.hpp
 UIDragDrop.hpp

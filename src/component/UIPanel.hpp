@@ -54,5 +54,7 @@ struct UIPanelState {
     uint32_t appliedThemeVersion{0u};
 };
 
+struct UIPanelDirty {};
+
 } // namespace Component
 } // namespace Lu

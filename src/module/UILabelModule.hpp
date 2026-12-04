@@ -131,38 +131,56 @@ struct UILabel {
     explicit UILabel(flecs::world& world) {
         world.component<Component::UILabel>();
         world.component<Component::UILabelState>();
+        world.component<Component::UILabelDirty>();
 
         world.observer<const Component::UILabel>()
             .with<Component::Transform2D>().filter()
             .event(flecs::OnSet)
-            .each([](flecs::entity e, const Component::UILabel& lbl) {
-                Component::UILabelState state;
-                if (auto* prev = e.try_get_mut<Component::UILabelState>()) {
-                    UILabelDetail::destroyParts(*prev);
-                }
-                UILabelDetail::buildParts(e, lbl, state);
-                e.set<Component::UILabelState>(state);
-            });
-
-        world.observer<const Component::Transform2D>()
-            .with<Component::UILabel>().filter()
-            .without<Component::UILabelState>()
-            .event(flecs::OnAdd)
-            .each([](flecs::entity e, const Component::Transform2D&) {
-                if (const auto* lbl = e.try_get<Component::UILabel>()) {
-                    Component::UILabelState state;
-                    UILabelDetail::buildParts(e, *lbl, state);
-                    e.set<Component::UILabelState>(state);
-                }
-            });
-
-        world.observer<const Component::UILabel>()
-            .event(flecs::OnRemove)
             .each([](flecs::entity e, const Component::UILabel&) {
+                e.add<Component::UILabelDirty>();
+            });
+
+        world.observer()
+            .with<Component::UILabel>().filter()
+            .with<Component::Transform2D>()
+            .event(flecs::OnAdd)
+            .each([](flecs::entity e) {
+                e.add<Component::UILabelDirty>();
+            });
+
+        world.system<const Component::UILabel, const Component::Transform2D>("Build UILabel")
+            .with<Component::UILabelDirty>()
+            .kind(flecs::PreUpdate)
+            .immediate()
+            .run([](flecs::iter& it) {
+                struct Pending { flecs::entity e; Component::UILabel lbl; };
+                std::vector<Pending> batch;
+                while (it.next()) {
+                    auto labels = it.field<const Component::UILabel>(0);
+                    for (size_t i = 0; i < it.count(); ++i) {
+                        batch.push_back({it.entity(i), labels[i]});
+                    }
+                }
+                for (auto& item : batch) {
+                    if (!item.e.is_alive()) continue;
+                    Component::UILabelState state;
+                    if (auto* prev = item.e.try_get_mut<Component::UILabelState>()) {
+                        UILabelDetail::destroyParts(*prev);
+                    }
+                    UILabelDetail::buildParts(item.e, item.lbl, state);
+                    item.e.set<Component::UILabelState>(state);
+                    item.e.remove<Component::UILabelDirty>();
+                }
+            });
+
+        world.observer<const Component::Transform2D, const Component::UILabel>()
+            .event(flecs::OnRemove)
+            .each([](flecs::entity e, const Component::Transform2D&, const Component::UILabel&) {
                 if (auto* state = e.try_get_mut<Component::UILabelState>()) {
                     UILabelDetail::destroyParts(*state);
                 }
                 e.remove<Component::UILabelState>();
+                e.remove<Component::UILabelDirty>();
             });
 
         // Zero-rebuild live mutation & theme-refresh system: mutating UILabel::text/color/fontSize/maxWidth

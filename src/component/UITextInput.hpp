@@ -1,102 +1,137 @@
 #pragma once
 
+#include "UITheme.hpp"
 #include "component/Transform2D.hpp"
 #include "component/Clip2D.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <string>
 
 namespace Lu {
-    namespace Component {
+namespace Component {
 
-        // Single line text field. Same strategy as UIButton / UIScrollList / UIScrollMatrix: put the component on an
-        // entity that has a Transform2D (+ Transform2DGpu); the module (Module::UITextInput, src/module/TextInputModule.hpp)
-        // builds the children:
-        //
-        //      textInput (Transform2D, UITextInput)
-        //       |- glow        (optional Mesh2D "background background": a larger SDF layer, visible while focused)
-        //       |- background  (Mesh2D, the body of the field)
-        //       |- hit         (ClickBox2D: a click on it gives the field the keyboard focus)
-        //       |- clip        (Clip2D: the text never leaves the field)
-        //           `- text    (Transform2D -> Text2D)
-        //
-        // The text shows a caret character at the cursor position (only while focused):
-        //      empty                         "|"
-        //      cursor at the end             "mytext|"
-        //      cursor after 'm'              "m|ytext"
-        // The caret blinks: the "|" is replaced by a space (so the other characters do not move) and back again every
-        // `blinkInterval` seconds. Every edit / cursor move makes the caret visible and restarts the blink.
-        //
-        // Editing keys while focused: typed characters (any keyboard layout, UTF-8), Backspace, Delete, Left, Right,
-        // Home, End, Enter (-> onSubmit), Escape (-> loses the focus). A click anywhere else removes the focus.
-        //
-        // `text`, `cursor` and `focused` are updated by the module every frame without rebuilding the children, so you
-        // can read them any time:  entity.get<Component::UITextInput>().text
-        // To change the text from code write `text` (and optionally `cursor`) and set the component again, the module
-        // rebuilds the children (see UITextInputState::textLeaf for a rebuild-free alternative).
-        //
-        // Note: the width of the text is not measured on the ECS side. Text that is wider than the field is clipped on
-        // the right (use a font pipeline with clipping, e.g. shader/font_clip.*) - use `maxCharacters` to prevent that.
-        struct UITextInput {
-            flecs::entity mesh;             // unit square for the body
-            flecs::entity meshPipeline;
-            flecs::entity mesh2;            // unit square for the glow layer ("background background"), optional
-            flecs::entity meshPipeline2;
-            flecs::entity font;
-            flecs::entity fontPipeline;
-            flecs::entity texture;
-            glm::vec4 uvRect{0.f, 0.f, 1.f, 1.f};
+enum class UITextCharFilter : uint8_t {
+    Any = 0,
+    Integer,
+    Float
+};
 
-            std::string text;
-            size_t cursor{static_cast<size_t>(-1)};   // BYTE offset into `text` (always on a character boundary); -1 = end
-            size_t maxCharacters{0};                  // in characters (codepoints), 0 = unlimited
+// Single-line text field with owned-part cleanup, UITheme defaults, placeholder, password masking,
+// character filters, search/clear buttons, measureText click-to-caret & horizontal scroll, UIFocus, and clipboard.
+struct UITextInput {
+    // Optional explicit asset overrides (leave unset to auto-resolve from UITheme)
+    flecs::entity mesh{};
+    flecs::entity meshPipeline{};
+    flecs::entity mesh2{};
+    flecs::entity meshPipeline2{};
+    flecs::entity font{};
+    flecs::entity fontPipeline{};
+    flecs::entity texture{};
+    glm::vec4 uvRect{0.f, 0.f, 1.f, 1.f};
 
-            glm::vec4 color{1.f, 1.f, 1.f, 1.f};          // body color
-            glm::vec4 focusedColor{0.f, 0.f, 0.f, 0.f};   // body color while focused, alpha 0 = same as `color`
-            glm::vec4 textColor{1.f, 1.f, 1.f, 1.f};
-            float fontSize{-1.0f};
-            float lineSpacing{0.f};
-            glm::vec4 meshParams{0.f, 0.f, 0.f, 0.f};
-            glm::vec4 mesh2Param{0.f, 0.f, 0.f, 0.f};
-            glm::vec4 mesh2Color{0.f, 0.f, 0.f, 0.f};     // glow color shown while focused (alpha 0 = no glow)
-            float glowMargin{12.f};                       // how far the glow layer reaches over the body on each side
+    std::string text{};
+    std::string placeholder{};
+    glm::vec4 placeholderColor{0.f, 0.f, 0.f, 0.f}; // alpha 0 = UITheme::textMuted
+    char maskChar{0};                                // e.g. '*' for password fields
+    UITextCharFilter charFilter{UITextCharFilter::Any};
+    std::function<bool(uint32_t codepoint, const std::string& currentText)> customFilter{};
 
-            Transform2D textTransform{.position={10.f, 10.f}, .positionZ=2};   // relative to the field
-            float clipInset{4.f};                         // the text is clipped to the field rectangle shrunk by this
+    bool showSearchIcon{false};
+    bool showClearButton{false};
 
-            glm::vec2 size{240.f, 40.f};
-            bool enabled{true};
+    size_t cursor{static_cast<size_t>(-1)};         // BYTE offset into `text` (on a UTF-8 boundary); -1 = end
+    size_t maxCharacters{0};                        // in characters (codepoints), 0 = unlimited
 
-            float blinkInterval{0.53f};                   // seconds the caret is visible / hidden
+    glm::vec4 color{1.f, 1.f, 1.f, 1.f};
+    glm::vec4 focusedColor{0.f, 0.f, 0.f, 0.f};
+    glm::vec4 textColor{1.f, 1.f, 1.f, 1.f};
+    float fontSize{-1.0f};
+    float lineSpacing{1.0f};
+    glm::vec4 meshParams{0.f, 0.f, 0.f, 0.f};
+    glm::vec4 mesh2Param{0.f, 0.f, 0.f, 0.f};
+    glm::vec4 mesh2Color{0.f, 0.f, 0.f, 0.f};
+    float glowMargin{12.f};
 
-            // state, written by the module
-            bool focused{false};
-            bool caretVisible{true};
-            float blinkTimer{0.f};
+    Transform2D textTransform{.position = {10.f, 10.f}, .positionZ = 2u};
+    float clipInset{4.f};
 
-            std::function<void(flecs::entity, const std::string&)> onChanged{};   // text changed (typing / deleting)
-            std::function<void(flecs::entity, const std::string&)> onSubmit{};    // Enter
-            std::function<void(flecs::entity)> onFocus{};
-            std::function<void(flecs::entity)> onBlur{};
+    glm::vec2 size{240.f, 40.f};
+    bool enabled{true};
+    float blinkInterval{0.53f};
 
-            // Text that is shown by the Text2D for the current state.
-            std::string displayText() const {
-                const size_t at = std::min(cursor, text.size());
-                if (!focused) return text.empty() ? std::string(" ") : text;   // a Text2D is never empty
-                return text.substr(0, at) + (caretVisible ? "|" : " ") + text.substr(at);
-            }
-        };
+    // Runtime state maintained by Module::UITextInput
+    bool focused{false};
+    bool caretVisible{true};
+    float blinkTimer{0.f};
+    bool selectAllActive{false};
 
-        // Written by the module (like the children of a UIButton): entities of the built hierarchy.
-        struct UITextInputState {
-            flecs::entity glowMesh;     // leaf with the glow Mesh2D (invalid without glow layer)
-            flecs::entity bodyMesh;     // leaf with the body Mesh2D
-            flecs::entity hit;          // ClickBox2D entity
-            flecs::entity clip;         // has the Clip2D
-            flecs::entity textLeaf;     // leaf with the Text2D
-            std::string appliedText;
-            bool appliedFocused{false};
-            Clip2D appliedClip{};
-        };
+    std::function<void(flecs::entity, const std::string&)> onChanged{};
+    std::function<void(flecs::entity, const std::string&)> onSubmit{};
+    std::function<void(flecs::entity)> onFocus{};
+    std::function<void(flecs::entity)> onBlur{};
+
+    std::string visualString() const {
+        if (maskChar == 0) return text;
+        size_t chars = 0;
+        for (char c : text) {
+            if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++chars;
+        }
+        return std::string(chars, maskChar);
     }
-}
+
+    bool showingPlaceholder() const {
+        return !focused && text.empty() && !placeholder.empty();
+    }
+
+    std::string displayText() const {
+        if (showingPlaceholder()) return placeholder;
+        const std::string vis = visualString();
+        if (!focused) return vis.empty() ? std::string(" ") : vis;
+        // Map byte cursor to visual byte offset (1:1 when unmasked, char index when masked)
+        size_t at = std::min(cursor, text.size());
+        if (maskChar != 0) {
+            size_t charsBefore = 0;
+            for (size_t i = 0; i < at; ++i) {
+                if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) ++charsBefore;
+            }
+            at = std::min(charsBefore, vis.size());
+        }
+        return vis.substr(0, at) + (caretVisible ? "|" : " ") + vis.substr(at);
+    }
+};
+
+// Non-destructive owned-part handles tracked by Module::UITextInput.
+struct UITextInputState {
+    flecs::entity glowTransform{};
+    flecs::entity glowMesh{};
+    flecs::entity bodyTransform{};
+    flecs::entity bodyMesh{};
+    flecs::entity searchIconTransform{};
+    flecs::entity searchIconMesh{};
+    flecs::entity clearTransform{};
+    flecs::entity clearMesh{};
+    flecs::entity clearHit{};
+    flecs::entity hit{};
+    flecs::entity clip{};
+    flecs::entity textTransform{};
+    flecs::entity textLeaf{};
+
+    bool styledMode{false};
+    float scrollX{0.f};
+    float baseTextX{10.f};
+    float baseTextY{10.f};
+    float leftPad{10.f};
+    float rightPad{10.f};
+    std::string appliedText{};
+    bool appliedFocused{false};
+    bool appliedPlaceholder{false};
+    bool appliedClearVisible{false};
+    Clip2D appliedClip{};
+    uint32_t appliedThemeVersion{0u};
+};
+
+struct UITextInputDirty {};
+
+} // namespace Component
+} // namespace Lu

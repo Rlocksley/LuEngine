@@ -129,38 +129,58 @@ struct UIPanel {
     explicit UIPanel(flecs::world& world) {
         world.component<Component::UIPanel>();
         world.component<Component::UIPanelState>();
+        world.component<Component::UIPanelDirty>();
 
+        // Order-independent, deferred-safe dirty-tag observer pair (matches Mesh2DModule / Text2DModule):
+        // Never builds until BOTH UIPanel and Transform2D exist; never rebuilds on subsequent Transform2D updates.
         world.observer<const Component::UIPanel>()
             .with<Component::Transform2D>().filter()
             .event(flecs::OnSet)
-            .each([](flecs::entity e, const Component::UIPanel& panel) {
-                Component::UIPanelState state;
-                if (auto* prev = e.try_get_mut<Component::UIPanelState>()) {
-                    UIPanelDetail::destroyParts(*prev);
-                }
-                UIPanelDetail::buildParts(e, panel, state);
-                e.set<Component::UIPanelState>(state);
-            });
-
-        world.observer<const Component::Transform2D>()
-            .with<Component::UIPanel>().filter()
-            .without<Component::UIPanelState>()
-            .event(flecs::OnAdd)
-            .each([](flecs::entity e, const Component::Transform2D&) {
-                if (const auto* panel = e.try_get<Component::UIPanel>()) {
-                    Component::UIPanelState state;
-                    UIPanelDetail::buildParts(e, *panel, state);
-                    e.set<Component::UIPanelState>(state);
-                }
-            });
-
-        world.observer<const Component::UIPanel>()
-            .event(flecs::OnRemove)
             .each([](flecs::entity e, const Component::UIPanel&) {
+                e.add<Component::UIPanelDirty>();
+            });
+
+        world.observer()
+            .with<Component::UIPanel>().filter()
+            .with<Component::Transform2D>()
+            .event(flecs::OnAdd)
+            .each([](flecs::entity e) {
+                e.add<Component::UIPanelDirty>();
+            });
+
+        world.system<const Component::UIPanel, const Component::Transform2D>("Build UIPanel")
+            .with<Component::UIPanelDirty>()
+            .kind(flecs::PreUpdate)
+            .immediate()
+            .run([](flecs::iter& it) {
+                struct Pending { flecs::entity e; Component::UIPanel panel; };
+                std::vector<Pending> batch;
+                while (it.next()) {
+                    auto panels = it.field<const Component::UIPanel>(0);
+                    for (size_t i = 0; i < it.count(); ++i) {
+                        batch.push_back({it.entity(i), panels[i]});
+                    }
+                }
+                for (auto& item : batch) {
+                    if (!item.e.is_alive()) continue;
+                    Component::UIPanelState state;
+                    if (auto* prev = item.e.try_get_mut<Component::UIPanelState>()) {
+                        UIPanelDetail::destroyParts(*prev);
+                    }
+                    UIPanelDetail::buildParts(item.e, item.panel, state);
+                    item.e.set<Component::UIPanelState>(state);
+                    item.e.remove<Component::UIPanelDirty>();
+                }
+            });
+
+        world.observer<const Component::Transform2D, const Component::UIPanel>()
+            .event(flecs::OnRemove)
+            .each([](flecs::entity e, const Component::Transform2D&, const Component::UIPanel&) {
                 if (auto* state = e.try_get_mut<Component::UIPanelState>()) {
                     UIPanelDetail::destroyParts(*state);
                 }
                 e.remove<Component::UIPanelState>();
+                e.remove<Component::UIPanelDirty>();
             });
 
         // Zero-rebuild live theme refresh: updates cached leaf components when UITheme::version changes.

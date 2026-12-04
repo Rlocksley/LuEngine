@@ -54,5 +54,7 @@ struct UILabelState {
     uint32_t appliedThemeVersion{0u};
 };
 
+struct UILabelDirty {};
+
 } // namespace Component
 } // namespace Lu

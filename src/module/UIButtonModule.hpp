@@ -273,38 +273,56 @@ struct UIButton {
     explicit UIButton(flecs::world& world) {
         world.component<Component::UIButton>();
         world.component<Component::UIButtonState>();
+        world.component<Component::UIButtonDirty>();
 
         world.observer<const Component::UIButton>()
             .with<Component::Transform2D>().filter()
             .event(flecs::OnSet)
-            .each([](flecs::entity e, const Component::UIButton& button) {
-                Component::UIButtonState state;
-                if (auto* prev = e.try_get_mut<Component::UIButtonState>()) {
-                    UIButtonDetail::destroyParts(*prev);
-                }
-                UIButtonDetail::buildParts(e, button, state);
-                e.set<Component::UIButtonState>(state);
-            });
-
-        world.observer<const Component::Transform2D>()
-            .with<Component::UIButton>().filter()
-            .without<Component::UIButtonState>()
-            .event(flecs::OnAdd)
-            .each([](flecs::entity e, const Component::Transform2D&) {
-                if (const auto* button = e.try_get<Component::UIButton>()) {
-                    Component::UIButtonState state;
-                    UIButtonDetail::buildParts(e, *button, state);
-                    e.set<Component::UIButtonState>(state);
-                }
-            });
-
-        world.observer<const Component::UIButton>()
-            .event(flecs::OnRemove)
             .each([](flecs::entity e, const Component::UIButton&) {
+                e.add<Component::UIButtonDirty>();
+            });
+
+        world.observer()
+            .with<Component::UIButton>().filter()
+            .with<Component::Transform2D>()
+            .event(flecs::OnAdd)
+            .each([](flecs::entity e) {
+                e.add<Component::UIButtonDirty>();
+            });
+
+        world.system<const Component::UIButton, const Component::Transform2D>("Build UIButton")
+            .with<Component::UIButtonDirty>()
+            .kind(flecs::PreUpdate)
+            .immediate()
+            .run([](flecs::iter& it) {
+                struct Pending { flecs::entity e; Component::UIButton button; };
+                std::vector<Pending> batch;
+                while (it.next()) {
+                    auto buttons = it.field<const Component::UIButton>(0);
+                    for (size_t i = 0; i < it.count(); ++i) {
+                        batch.push_back({it.entity(i), buttons[i]});
+                    }
+                }
+                for (auto& item : batch) {
+                    if (!item.e.is_alive()) continue;
+                    Component::UIButtonState state;
+                    if (auto* prev = item.e.try_get_mut<Component::UIButtonState>()) {
+                        UIButtonDetail::destroyParts(*prev);
+                    }
+                    UIButtonDetail::buildParts(item.e, item.button, state);
+                    item.e.set<Component::UIButtonState>(state);
+                    item.e.remove<Component::UIButtonDirty>();
+                }
+            });
+
+        world.observer<const Component::Transform2D, const Component::UIButton>()
+            .event(flecs::OnRemove)
+            .each([](flecs::entity e, const Component::Transform2D&, const Component::UIButton&) {
                 if (auto* state = e.try_get_mut<Component::UIButtonState>()) {
                     UIButtonDetail::destroyParts(*state);
                 }
                 e.remove<Component::UIButtonState>();
+                e.remove<Component::UIButtonDirty>();
             });
 
         // Left click
