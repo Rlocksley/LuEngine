@@ -67,27 +67,40 @@ The upgraded strategy preserves full per-widget override control while introduci
 
 ---
 
-## 2. Mandatory Flecs Deferred-Observer & ECS Safety Rules
+## 2. Mandatory Flecs 4.1 Observer, Build-System & ECS Safety Rules
 
 > [!CAUTION]
-> **Lessons from reverted commit `UIModule 1.0`:** Flecs executes observers (`OnAdd`, `OnSet`, `OnRemove`) and `.each()` systems in **deferred mode**. Any `e.set<T>(...)`, `e.add<T>()`, `e.remove<T>()`, `e.set(flecs::Parent{...})`, or `w.entity()` mutation inside an observer is **queued** and does **not** commit until after the observer finishes. Attempting to read back those components or hierarchy links inside the same observer causes null lookups, stale layouts, broken clip inheritance, or Flecs aborts.
+> **Lessons from reverted commit `UIModule 1.0` and Phase 3 (`main24.cpp`):** Flecs 4.1 executes observers (`OnAdd`, `OnSet`, `OnRemove`) and default `.each()` systems in **deferred mode**, and batches structural additions on the same entity before writing `.set()` payloads. Furthermore, Flecs only inserts a merge/sync point between two systems when a later system declares reading a component that an earlier system declares writing. Violating these mechanics causes null lookups, orphaned duplicate ghost subtrees, or 1-frame visual flicker on container rebuilds.
 
-Every module implemented in Phases 1–8 **MUST** obey these 5 non-negotiable rules:
+Every module implemented in Phases 1–8 **MUST** obey these 6 non-negotiable rules:
 
-1. **Zero Read-After-Write Inside Observers or Deferred Systems:**
-   - **NEVER** call `.get<T>()`, `.try_get<T>()`, `.try_get_mut<T>()`, `.has<T>()`, `.parent()`, or `.children(...)` on an entity/component that was created, parented, or `.set()`/`.add()`ed inside the same observer or deferred system.
-   - **Correct pattern:** Compute all initial geometry, colors, and transforms in local C++ structs *before* issuing `.set<Transform2D>(...)` / `.set<Mesh2D>(...)` / `.set<Text2D>(...)` once. Build the complete `Component::UI*State` in a local struct and commit it once at the end via `e.set<Component::UI*State>(state)`.
-2. **Defer Post-Spawn Layout & Cross-Widget Sync to Systems:**
-   - When a container's `OnSet` observer spawns slots and calls user callbacks (`createItem(slot, ...)`, `createContent(page, ...)`), those callbacks queue child widget components (`UILabel`, `UIButton`, `UIRect`, `UILayoutItem`, etc.) in deferred mode — their own `OnSet` observers have **not** run yet!
-   - Therefore, containers (`UIStack`, `UITabContainer`, `UICollapsible`, `UITable`, `UIWindow`, `UIScrollList`, `UIScrollMatrix`) **MUST NOT** inspect newly populated slots via `.children(...)`, `.get<Transform2D>()`, or `.try_get<UIRect>()` inside `OnSet`.
-   - Instead, set `state.layoutDirty = true` / `state.needsInitialSync = true` inside `UI*State` and let the module's `world.system<...>()` perform the layout/sync pass once Flecs has flushed all deferred entities, parents, and child observers.
-3. **Never Call Unchecked `.get<T>()` on External or Newly-Created Entities:**
+1. **Order-Independent Dirty-Tag Observer Pair + `.immediate().run(...)` `PreUpdate` Build System + Single Multi-Term `OnRemove`:**
+   - Every UI widget component `Component::UI*` owns a companion `Component::UI*State` and tag `Component::UI*Dirty` (matching `Mesh2DModule` / `Text2DModule` in `src/core/`):
+     1. `observer<const UIWidget>().with<Transform2D>().filter().event(OnSet)` -> `e.add<UIWidgetDirty>()`
+     2. `observer().with<UIWidget>().filter().with<Transform2D>().event(OnAdd)` -> `e.add<UIWidgetDirty>()`
+     3. `system<const UIWidget, const Transform2D>("Build UIWidget").with<UIWidgetDirty>().kind(flecs::PreUpdate).immediate().run(...)`:
+        - First drains `while (it.next())` into a local `std::vector<Pending> batch` (unlocking all Flecs tables).
+        - Then iterates `batch` in **immediate mode**, destroying any previous `UIWidgetState`, building the owned subtree **exactly once** with committed payloads, setting `UIWidgetState` + `UIRect`, and removing `UIWidgetDirty`.
+     4. Single multi-term `observer<const Transform2D, const UIWidget>().event(OnRemove)`:
+        - Idempotently calls `destroyParts(*state)` (which zeroes every child handle in-place) and removes `UIWidgetState` + `UIWidgetDirty`.
+   - **Why all 4 parts are required:**
+     - **(a) Strict completeness & order-independence:** Nothing builds until *both* `Transform2D` and `UIWidget` exist, regardless of which is attached first; moving `Transform2D` later never rebuilds the widget.
+     - **(b) Zero deferred-batching ghosts:** Because `OnAdd` and `OnSet` observers only add the idempotent `UI*Dirty` tag (never reading unwritten `OnAdd` memory or spawning entities), Flecs 4.1's batched deferred flushes can never spawn duplicate ghost subtrees.
+     - **(c) Zero 1-frame rebuild flicker:** Because `Build UI*` uses `.immediate().run(...)` and containers are imported before leaf widgets in `UIModule`, a container rebuild (`Build UIStack`) immediately commits its new slots + child `UI*Dirty` tags, the leaf build systems (`Build UIButton`, etc.) immediately build those children and commit their `UIRect` + GPU dirty tags in the **same `PreUpdate`**, `UIStack layout` (`OnUpdate`) immediately positions them at their final coordinates, and `EcsRequestTransfer` (`PostFrame`) publishes the old `Destroy*` and new `Create*` requests in **one atomic GPU frame**.
+     - **(d) Clean, leak-free teardown:** Because `UI*State` and `UI*Dirty` can only exist when both `Transform2D` and `UIWidget` are present, the single multi-term `OnRemove` observer covers `remove<UIWidget>()`, `remove<Transform2D>()`, and `e.destruct()` idempotently.
+2. **Zero Read-After-Write Inside Observers or Deferred Systems:**
+   - **NEVER** call `.get<T>()`, `.try_get<T>()`, `.try_get_mut<T>()`, `.has<T>()`, `.parent()`, or `.children(...)` on an entity/component that was created, parented, or `.set()`/`.add()`ed inside the same observer or deferred `.each()` system.
+   - Compute all initial geometry, colors, and transforms in local C++ structs *before* issuing `.set<Transform2D>(...)` / `.set<Mesh2D>(...)` / `.set<Text2D>(...)` once, and commit `Component::UI*State` once at the end.
+3. **Defer Post-Spawn Layout & Cross-Widget Sync to `OnUpdate` Systems:**
+   - Containers (`UIStack`, `UITabContainer`, `UICollapsible`, `UITable`, `UIWindow`, `UIScrollList`, `UIScrollMatrix`) **MUST NOT** inspect newly populated slots via `.children(...)`, `.get<Transform2D>()`, or `.try_get<UIRect>()` inside `buildParts(...)`.
+   - Instead, set `state.layoutDirty = true` / `state.needsInitialSync = true` inside `UI*State` and let the container's `OnUpdate` layout/sync system run once all `PreUpdate` leaf `Build UI*` systems have committed their `UIRect`s.
+4. **Never Call Unchecked `.get<T>()` on External or Newly-Created Entities:**
    - Unchecked `entity.get<T>()` aborts if `T` is absent or still deferred. Always pass required components as Flecs query/observer parameters, or guard with `if (const auto* ptr = entity.try_get<T>())`.
-4. **Deferred-Safe `Clip2D` & `AutoClip2D` Subtree Rebinding:**
+5. **Deferred-Safe `Clip2D` & `AutoClip2D` Subtree Rebinding:**
    - Inside `Clip2D`'s `OnAdd`/`OnSet` observer, children added in the same deferred block are not yet visible to `e.children(...)`.
-   - Therefore, `Clip2DModule` marks affected roots with `Component::Clip2DSubtreeDirty` (or resolves nearest ancestor `Clip2D` during the `EcsEffectiveClip2D` system pass before `EcsRequestVisual2D`), so newly spawned `Mesh2D`/`Text2D` leaves and runtime `Clip2DMode::Unclipped` escapes always rebind reliably after deferred queues flush.
-5. **No Re-Entrant `OnSet` Loops & Strict Incremental Verification:**
-   - Never call `e.set<Component::UIWidget>(...)` from inside `UIWidget`'s own `OnSet` observer or per-frame update system. Runtime state lives strictly in `Component::UIWidgetState` and leaf handles.
+   - Therefore, `Clip2DModule` marks affected roots with `Component::Clip2DSubtreeDirty` and flushes subtree rebinding in the `EcsEffectiveClip2D` system pass before `EcsRequestVisual2D`, so newly spawned `Mesh2D`/`Text2D` leaves and runtime `Clip2DMode::Unclipped` escapes always rebind reliably.
+6. **No Re-Entrant `OnSet` Loops & Strict Incremental Verification:**
+   - Never call `e.set<Component::UIWidget>(...)` from inside `UIWidget`'s own build or per-frame update system. Runtime state lives strictly in `Component::UIWidgetState` and leaf handles.
    - Never land multiple unverified phases in one commit. Every phase must build cleanly, keep all prior examples green, and ship with its own runnable `examples/mainXX.cpp` exercising every feature added or extended in that phase.
 
 ---
@@ -449,7 +462,7 @@ src/component/ & src/module/ (Ordered by Phase)
 ```
 
 ### 5.2 `UIModule` Import & System Execution Order
-`UIModule` imports sub-modules in strict dependency order so every frame settles with **zero 1-frame input lag**:
+`UIModule` imports sub-modules in strict dependency order — **always importing containers before leaf widgets** so `.immediate().run(...)` `PreUpdate` build systems execute in creation order (containers -> leaves -> `OnUpdate` layout -> `PostFrame` GPU sync) with **zero 1-frame flicker or input lag**:
 
 1. **Theme & Core Input (`PreUpdate` / `PostUpdate`):**
    - `UITheme`, `ClickBox2D` (top-most hover/click/scroll + `UIInputContext`), `UIFocus`
@@ -473,7 +486,7 @@ src/component/ & src/module/ (Ordered by Phase)
 
 Before any Phase or `UI*` component/module is considered complete, it must satisfy all 9 checks:
 
-1. **Flecs Deferred-Observer Safety:** Zero read-after-write (`.get<T>()`, `.try_get<T>()`, `.children(...)`, `.parent()`) on newly created/mutated entities inside observers; post-spawn layout/sync deferred to systems; zero re-entrant `OnSet` loops.
+1. **Flecs 4.1 Lifecycle & Zero-Flicker Safety:** Uses the Dirty-Tag Observer Pair + `.immediate().run(...)` `PreUpdate` Build System + single multi-term `OnRemove` observer; zero read-after-write inside observers/deferred systems; post-spawn layout deferred to `OnUpdate`; zero re-entrant `OnSet` loops.
 2. **Entity-Tree Cleanliness:** Owns only the child handles recorded in `Component::UI*State`; never calls blind `e.children(destruct)`; cleans up cleanly on `OnRemove` / entity destruction.
 3. **Theme + Override Duality:** Works out-of-the-box with zero pipeline/asset boilerplate via `UITheme` (auto-routing opaque vs translucent surfaces to Pass 1 vs Pass 2), while honoring explicit per-widget overrides.
 4. **Clipping & Escape Compliance:** Works inside nested `UIScrollList`, `UIScrollMatrix`, `UIWindow`, and `UICanvas` via `Clip2DMode::Intersect`, and cleanly breaks out via `Clip2DMode::Override` / `Unclipped` for `Move`-dragged items, popups, dropdowns, and tooltips.
