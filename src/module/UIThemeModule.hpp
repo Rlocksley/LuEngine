@@ -51,7 +51,7 @@ namespace UI {
 
 // Switches the active UITheme singleton at runtime while preserving all registered GPU asset handles
 // and bumping `theme.version` so themed widgets refresh with zero subtree rebuilds.
-inline void setTheme(flecs::world& world, Component::UITheme theme) {
+inline void setTheme(flecs::world world, Component::UITheme theme) {
     uint32_t nextVersion = 1u;
     if (const auto* prev = world.try_get<Component::UITheme>()) {
         nextVersion = prev->version + 1u;

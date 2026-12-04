@@ -7,6 +7,9 @@ Module.cpp
 ClickBox2DModule.hpp
 UIModule.hpp
 UIThemeModule.hpp
+UIAnchorModule.hpp
+UIFocusModule.hpp
+UITweenModule.hpp
 UIPanelModule.hpp
 UILabelModule.hpp
 UIButtonModule.hpp

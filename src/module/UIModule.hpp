@@ -1,6 +1,9 @@
 #pragma once
 
 #include "UIThemeModule.hpp"
+#include "UIAnchorModule.hpp"
+#include "UIFocusModule.hpp"
+#include "UITweenModule.hpp"
 #include "UIPanelModule.hpp"
 #include "UILabelModule.hpp"
 #include "UIButtonModule.hpp"
@@ -15,6 +18,9 @@ namespace Module {
 struct UIModule {
     explicit UIModule(flecs::world& world) {
         world.import<UITheme>();
+        world.import<UIFocus>();
+        world.import<UIAnchor>();
+        world.import<UITween>();
         world.import<UIPanel>();
         world.import<UILabel>();
         world.import<UIButton>();

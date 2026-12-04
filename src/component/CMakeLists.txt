@@ -8,6 +8,9 @@ FlyingCamera.hpp
 CharacterCamera.hpp
 ClickBox2D.hpp
 UITheme.hpp
+UIAnchor.hpp
+UIFocus.hpp
+UITween.hpp
 UIPanel.hpp
 UILabel.hpp
 UIButton.hpp
