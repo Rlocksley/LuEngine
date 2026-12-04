@@ -15,7 +15,6 @@
 #include "Clip2DPackage.hpp"
 #include "TexturePackage.hpp"
 #include "FontAtlas.hpp"
-#include "TextLayout.hpp"
 
 // FreeType is only used inside FontPackage.cpp; forward declare its library handle.
 struct FT_LibraryRec_;
@@ -75,30 +74,6 @@ namespace Lu{
             }
 
             const FontData& getFont(const FontId id) const { return fonts[id]; }
-
-            bool hasFont(const FontEntity entity) const {
-                return entityToFontId.find(entity) != entityToFontId.end();
-            }
-
-            TextMetrics measureText(const FontEntity entity, const std::string& text,
-                                    const float size, const float lineSpacing = 1.0f,
-                                    const float maxWidth = 0.0f) const {
-                const auto it = entityToFontId.find(entity);
-                if (it == entityToFontId.end()) {
-                    return TextMetrics{glm::vec2(static_cast<float>(text.size()) * size * 0.55f, size * lineSpacing), size * lineSpacing, 1};
-                }
-                return Lu::Core::measureText(fonts[it->second], text, size, lineSpacing, maxWidth);
-            }
-
-            size_t hitTestTextCaret(const FontEntity entity, const std::string& text,
-                                    const float size, const float localX) const {
-                const auto it = entityToFontId.find(entity);
-                if (it == entityToFontId.end()) {
-                    const float approxChar = std::max(size * 0.55f, 1.0f);
-                    return std::min(text.size(), static_cast<size_t>(std::max(0.0f, localX / approxChar + 0.5f)));
-                }
-                return Lu::Core::hitTestTextCaret(fonts[it->second], text, size, localX);
-            }
 
             // ---- FontBuffer ranges ----
             RangeBuffer<Font>::Range allocateGlyphs(const uint32_t count){ return fontBuffer.allocate(count); }

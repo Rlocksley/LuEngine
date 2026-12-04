@@ -159,7 +159,6 @@ namespace Lu{
             glm::vec4 uvRect;
             glm::vec4 params;
             flecs::entity_t clip;       // Clip2D entity, 0 = none
-            glm::vec4 extra{0.f};       // border RGBA (textured) or extended shader parameters
         };
 
         struct DestroyMesh2D{

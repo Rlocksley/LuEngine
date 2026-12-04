@@ -52,38 +52,19 @@ namespace Lu
         keySpace = GLFW_KEY_SPACE,
         keyEsc = GLFW_KEY_ESCAPE,
         keyShift = GLFW_KEY_LEFT_SHIFT,
-        keyRightShift = GLFW_KEY_RIGHT_SHIFT,
-        keyLeftCtrl = GLFW_KEY_LEFT_CONTROL,
-        keyRightCtrl = GLFW_KEY_RIGHT_CONTROL,
-        keyLeftAlt = GLFW_KEY_LEFT_ALT,
-        keyRightAlt = GLFW_KEY_RIGHT_ALT,
         keyEnter = GLFW_KEY_ENTER,
         keyBackspace = GLFW_KEY_BACKSPACE,
         keyTab = GLFW_KEY_TAB,
         keyDelete = GLFW_KEY_DELETE,
         keyHome = GLFW_KEY_HOME,
-        keyEnd = GLFW_KEY_END,
-        keyF1 = GLFW_KEY_F1,
-        keyF2 = GLFW_KEY_F2,
-        keyF3 = GLFW_KEY_F3,
-        keyF4 = GLFW_KEY_F4,
-        keyF5 = GLFW_KEY_F5,
-        keyF6 = GLFW_KEY_F6,
-        keyF7 = GLFW_KEY_F7,
-        keyF8 = GLFW_KEY_F8,
-        keyF9 = GLFW_KEY_F9,
-        keyF10 = GLFW_KEY_F10,
-        keyF11 = GLFW_KEY_F11,
-        keyF12 = GLFW_KEY_F12
+        keyEnd = GLFW_KEY_END
     };
 
     enum class MouseButton : int
     {
         mouseLeft = GLFW_MOUSE_BUTTON_LEFT,
         mouseRight = GLFW_MOUSE_BUTTON_RIGHT,
-        mouseMiddle = GLFW_MOUSE_BUTTON_MIDDLE,
-        mouseButton4 = GLFW_MOUSE_BUTTON_4,
-        mouseButton5 = GLFW_MOUSE_BUTTON_5
+        mouseMiddle = GLFW_MOUSE_BUTTON_MIDDLE
     };
 
     namespace Component
@@ -191,33 +172,6 @@ namespace Lu
 
             glm::vec2 getCursorDeltaPosition() const {
                 return cursor.deltaPosition;
-            }
-
-            bool isShiftDown() const {
-                return keys[GLFW_KEY_LEFT_SHIFT].down || keys[GLFW_KEY_RIGHT_SHIFT].down;
-            }
-
-            bool isCtrlDown() const {
-                return keys[GLFW_KEY_LEFT_CONTROL].down || keys[GLFW_KEY_RIGHT_CONTROL].down;
-            }
-
-            bool isAltDown() const {
-                return keys[GLFW_KEY_LEFT_ALT].down || keys[GLFW_KEY_RIGHT_ALT].down;
-            }
-
-            bool isRawKeyDown(int glfwKey) const {
-                if (glfwKey < 0 || glfwKey > GLFW_KEY_LAST) return false;
-                return keys[static_cast<std::size_t>(glfwKey)].down;
-            }
-
-            bool wasRawKeyPressedThisFrame(int glfwKey) const {
-                if (glfwKey < 0 || glfwKey > GLFW_KEY_LAST) return false;
-                return keys[static_cast<std::size_t>(glfwKey)].pressedThisFrame;
-            }
-
-            bool wasRawMousePressedThisFrame(int glfwButton) const {
-                if (glfwButton < 0 || glfwButton > GLFW_MOUSE_BUTTON_LAST) return false;
-                return mouseButtons[static_cast<std::size_t>(glfwButton)].pressedThisFrame;
             }
         };
     }

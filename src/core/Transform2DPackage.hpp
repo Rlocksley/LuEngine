@@ -26,7 +26,6 @@ namespace Lu{
             std::unordered_map<Transform2DEntity, Transform2DId> entityToId;
             std::vector<Transform2D> transforms;                       // CPU mirror, indexed by Transform2DId
             DirtyTracker<Transform2DId> dirty{MAX_FRAMES_IN_FLIGHT};
-            uint64_t version{1};
 
             uint32_t instanceBufferSize{0};
 
@@ -62,7 +61,6 @@ namespace Lu{
             }
 
             size_t getTransformCount() const { return transforms.size(); }
-            uint64_t getVersion() const { return version; }
 
             Transform2DId getTransform2DId(const Transform2DEntity entity) const {
                 const auto it = entityToId.find(entity);
@@ -83,7 +81,6 @@ namespace Lu{
                 }
                 transforms[id] = Transform2D(transform);
                 dirty.mark(id);
-                ++version;
             }
 
             // EcsRequest::UpdateTransform2D: only changes existing transforms
@@ -92,7 +89,6 @@ namespace Lu{
                 if (it == entityToId.end()) return;
                 transforms[it->second] = Transform2D(transform);
                 dirty.mark(it->second);
-                ++version;
             }
 
             // EcsRequest::DestroyTransform2D
@@ -103,14 +99,12 @@ namespace Lu{
                 transformBuffer.free(id);
                 dirty.cancel(id);
                 entityToId.erase(it);
-                ++version;
             }
 
             // Latest per-frame values written by the ECS thread (Transform2D triple buffer)
             void updateTransforms() {
                 auto& tripleBuffer = GetTransform2DTripleBuffer();
                 if (tripleBuffer.update()) {
-                    bool changed = false;
                     for (const auto& u : tripleBuffer.read_slot()) {
                         const auto it = entityToId.find(u.entity);
                         if (it == entityToId.end()) continue;
@@ -119,9 +113,7 @@ namespace Lu{
                         if (std::memcmp(&transforms[it->second], &value, sizeof(Transform2D)) == 0) continue;
                         transforms[it->second] = value;
                         dirty.mark(it->second);
-                        changed = true;
                     }
-                    if (changed) ++version;
                 }
             }
 

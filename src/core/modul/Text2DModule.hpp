@@ -9,30 +9,24 @@
 
 namespace Lu {
 namespace Module {
-    // Component::Text2D (on a child of an entity with a Component::Transform2D AND a Component::Transform2DGpu)
+    // Component::Text (on a child of an entity with a Component::Transform2D AND a Component::Transform2DGpu)
     // -> EcsRequest::CreateText / DestroyText. The parent has to be mirrored by the GPU, because the renderer
     // resolves its Transform2D slot. Same structure as the Mesh module.
     struct Text2D{
         Text2D(flecs::world& world){
             world.component<Component::Text2D>();
-            world.component<Component::AutoClip2D>();
 
-            // Inherit the nearest ancestor Clip2D when the Text2D has no explicit clip, and mark with AutoClip2D
-            // so dynamic Clip2D add/remove/mode changes (e.g. Move-drag Unclipped escape) rebind automatically.
+            // Inherit the nearest ancestor Clip2D only when the Text2D has no explicit clip.
+            // With no Clip2D ancestor, leave the component's clip as supplied by the caller.
             world.observer<Component::Text2D, const Component::Clip2D*>()
                 .term_at(1).up().optional()
                 .event(flecs::OnAdd)
                 .event(flecs::OnSet)
                 .each([](flecs::iter& it, size_t row, Component::Text2D& text, const Component::Clip2D* ancestorClip) {
+                    if (text.clip.id() != 0 || ancestorClip == nullptr) return;
                     auto entity = it.entity(row);
-                    if (text.clip.id() != 0) {
-                        entity.remove<Component::AutoClip2D>();
-                        return;
-                    }
-                    entity.add<Component::AutoClip2D>();
-                    if (ancestorClip == nullptr || ancestorClip->mode == Component::Clip2DMode::Unclipped) return;
                     text.clip = it.src(1);
-                    entity.add<Component::Text2DGpuDirty>();
+                    entity.modified<Component::Text2D>();
                 });
 
             // Text added / changed while the parent has a Transform2D and a Transform2DGpu
@@ -71,7 +65,7 @@ namespace Module {
                             auto entity = it.entity(i);
                             const auto parent = entity.parent();
                             const Component::Text2D& text = texts[i];
-
+                            
                             if (parent.is_valid() && parent.has<Component::Transform2D>() && parent.has<Component::Transform2DGpu>() &&
                                 text.font && text.pipeline) {
                                 requests.push_back(EcsRequest::CreateText{

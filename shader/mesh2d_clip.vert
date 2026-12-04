@@ -30,7 +30,6 @@ struct Mesh2D{
     vec4 color;
     vec4 uvRect;          // u offset, v offset, u scale, v scale
     vec4 params;
-    vec4 extra;
     uint textureId;
     uint transform2DId;
     uint pipelineId;
