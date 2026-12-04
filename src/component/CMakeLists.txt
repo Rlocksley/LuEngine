@@ -11,6 +11,11 @@ UITheme.hpp
 UIAnchor.hpp
 UIFocus.hpp
 UITween.hpp
+UIPopup.hpp
+UITooltip.hpp
+UIDropdown.hpp
+UITabContainer.hpp
+UICollapsible.hpp
 UIStack.hpp
 UIPanel.hpp
 UILabel.hpp

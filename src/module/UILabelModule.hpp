@@ -82,9 +82,13 @@ namespace UILabelDetail {
 
         if (font.id() != 0 && fontPipe.id() != 0) {
             if (lbl.dropShadow) {
+                const float shadowScale = std::clamp(lbl.fontSize / 16.f, 0.5f, 1.f);
+                const glm::vec2 scaledOffset = lbl.shadowOffset * shadowScale;
+                glm::vec4 scaledShadowCol = lbl.shadowColor;
+                scaledShadowCol.a *= shadowScale;
                 state.shadowTransform = w.entity().set(flecs::Parent{e})
                     .set<Component::Transform2D>({
-                        .position = {textOffsetX + lbl.shadowOffset.x, lbl.shadowOffset.y},
+                        .position = {textOffsetX + scaledOffset.x, scaledOffset.y},
                         .positionZ = 2u
                     })
                     .add<Component::Transform2DGpu>();
@@ -93,7 +97,7 @@ namespace UILabelDetail {
                         .text = lbl.text,
                         .font = font,
                         .pipeline = fontPipe,
-                        .color = lbl.shadowColor,
+                        .color = scaledShadowCol,
                         .size = lbl.fontSize,
                         .lineSpacing = lbl.lineSpacing,
                         .align = lbl.align,

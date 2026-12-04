@@ -4,9 +4,13 @@
 #include "UIAnchorModule.hpp"
 #include "UIFocusModule.hpp"
 #include "UITweenModule.hpp"
+#include "UIPopupModule.hpp"
+#include "UITabContainerModule.hpp"
+#include "UICollapsibleModule.hpp"
 #include "UIStackModule.hpp"
 #include "UIPanelModule.hpp"
 #include "UILabelModule.hpp"
+#include "UIDropdownModule.hpp"
 #include "UIButtonModule.hpp"
 #include "UIToggleModule.hpp"
 #include "UISliderModule.hpp"
@@ -15,27 +19,40 @@
 #include "UIScrollMatrixModule.hpp"
 #include "UIDragDropModule.hpp"
 #include "UITextInputModule.hpp"
+#include "UITooltipModule.hpp"
 
 namespace Lu {
 namespace Module {
 
 struct UIModule {
     explicit UIModule(flecs::world& world) {
+        // 1. Theme, Focus, Anchoring, Motion
         world.import<UITheme>();
         world.import<UIFocus>();
         world.import<UIAnchor>();
         world.import<UITween>();
+
+        // 2. Containers & Overlays FIRST (so .immediate().run() PreUpdate builds settle before leaf widgets)
+        world.import<UIPopup>();
+        world.import<UITabContainer>();
+        world.import<UICollapsible>();
         world.import<UIStack>();
+        world.import<UIScrollList>();
+        world.import<UIScrollMatrix>();
+
+        // 3. Composite & Leaf Interactive Widgets (UIDropdown before UIButton so trigger/stepper buttons build same frame)
         world.import<UIPanel>();
         world.import<UILabel>();
+        world.import<UIDropdown>();
         world.import<UIButton>();
         world.import<UIToggle>();
         world.import<UISlider>();
         world.import<UIKeybindCapture>();
-        world.import<UIScrollList>();
-        world.import<UIScrollMatrix>();
-        world.import<UIDragDrop>();
         world.import<UITextInput>();
+
+        // 4. Cross-Widget Interactions & Floating Feedback
+        world.import<UIDragDrop>();
+        world.import<UITooltip>();
     }
 };
 

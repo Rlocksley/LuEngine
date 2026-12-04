@@ -10,6 +10,11 @@ UIThemeModule.hpp
 UIAnchorModule.hpp
 UIFocusModule.hpp
 UITweenModule.hpp
+UIPopupModule.hpp
+UITooltipModule.hpp
+UIDropdownModule.hpp
+UITabContainerModule.hpp
+UICollapsibleModule.hpp
 UIStackModule.hpp
 UIPanelModule.hpp
 UILabelModule.hpp
