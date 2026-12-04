@@ -1,5 +1,8 @@
 #pragma once
 
+#include "UIThemeModule.hpp"
+#include "UIPanelModule.hpp"
+#include "UILabelModule.hpp"
 #include "UIButtonModule.hpp"
 #include "UIScrollListModule.hpp"
 #include "UIScrollMatrixModule.hpp"
@@ -11,6 +14,9 @@ namespace Module {
 
 struct UIModule {
     explicit UIModule(flecs::world& world) {
+        world.import<UITheme>();
+        world.import<UIPanel>();
+        world.import<UILabel>();
         world.import<UIButton>();
         world.import<UIScrollList>();
         world.import<UIScrollMatrix>();

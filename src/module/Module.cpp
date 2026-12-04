@@ -1,5 +1,8 @@
 #include "ClickBox2DModule.hpp"
 #include "UIModule.hpp"
+#include "UIThemeModule.hpp"
+#include "UIPanelModule.hpp"
+#include "UILabelModule.hpp"
 #include "UIButtonModule.hpp"
 #include "UIScrollListModule.hpp"
 #include "UIScrollMatrixModule.hpp"

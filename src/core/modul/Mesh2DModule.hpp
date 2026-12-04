@@ -15,19 +15,24 @@ namespace Module {
     struct Mesh2D{
         Mesh2D(flecs::world& world){
             world.component<Component::Mesh2D>();
+            world.component<Component::AutoClip2D>();
 
-            // Inherit the nearest ancestor Clip2D only when the Mesh2D has no explicit clip.
-            // The optional .up() term also matches entities with no Clip2D ancestor; those keep
-            // their component clip unchanged (including the invalid/no-clip value).
+            // Inherit the nearest ancestor Clip2D when the Mesh2D has no explicit clip, and mark with AutoClip2D
+            // so dynamic Clip2D add/remove/mode changes (e.g. Move-drag Unclipped escape) rebind automatically.
             world.observer<Component::Mesh2D, const Component::Clip2D*>()
                 .term_at(1).up().optional()
                 .event(flecs::OnAdd)
                 .event(flecs::OnSet)
                 .each([](flecs::iter& it, size_t row, Component::Mesh2D& mesh, const Component::Clip2D* ancestorClip) {
-                    if (mesh.clip.id() != 0 || ancestorClip == nullptr) return;
                     auto entity = it.entity(row);
+                    if (mesh.clip.id() != 0) {
+                        entity.remove<Component::AutoClip2D>();
+                        return;
+                    }
+                    entity.add<Component::AutoClip2D>();
+                    if (ancestorClip == nullptr || ancestorClip->mode == Component::Clip2DMode::Unclipped) return;
                     mesh.clip = it.src(1);
-                    entity.modified<Component::Mesh2D>();
+                    entity.add<Component::Mesh2DGpuDirty>();
                 });
 
             // Mesh2D added / changed while the parent has a Transform2D and a Transform2DGpu
@@ -71,7 +76,7 @@ namespace Module {
                                 mesh.mesh.id() != 0 && mesh.pipeline.id() != 0) {
                                 requests.push_back(EcsRequest::CreateMesh2D{
                                     parent.id(), entity.id(), mesh.mesh.id(), mesh.pipeline.id(), mesh.texture.id(),
-                                    mesh.color, mesh.uvRect, mesh.params, mesh.clip.id()});
+                                    mesh.color, mesh.uvRect, mesh.params, mesh.clip.id(), mesh.extra});
                             }
                             entity.remove<Component::Mesh2DGpuDirty>();
                         }

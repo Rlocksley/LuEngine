@@ -317,7 +317,8 @@ namespace Lu{
                                 mesh2DGeometry.getGeometryInfoId(req.mesh),
                                 req.texture != 0 ? texture.getTextureId(req.texture) : UINT32_MAX,
                                 req.color, req.uvRect, req.params,
-                                req.clip != 0 ? clip2D.getClip2DId(req.clip) : UINT32_MAX
+                                req.clip != 0 ? clip2D.getClip2DId(req.clip) : UINT32_MAX,
+                                req.extra
                             );
                         },
 

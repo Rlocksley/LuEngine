@@ -550,6 +550,82 @@ namespace Lu{
                 return geometry;
             }
 
+            flecs::entity registerMesh2DGeometry(const std::string& name,
+                const std::vector<Vertex::Vertex2D>& vertices, const std::vector<uint32_t>& indices) {
+                LU_ASSERT(renderer && world,
+                    "AssetManager", "registerMesh2DGeometry",
+                    "AssetManager has not been initialized by an App.")
+                LU_ASSERT(!name.empty(),
+                    "AssetManager", "registerMesh2DGeometry", "name must not be empty.")
+                if (const auto existing = world->lookup(name.c_str())) return existing;
+                const flecs::entity geometry = world->entity(name.c_str());
+                renderer->createMesh2DGeometry(geometry.id(), vertices, indices);
+                return geometry;
+            }
+
+            flecs::entity registerMesh2DPipe(const Graphics2DPipelineConfig& config) {
+                LU_ASSERT(renderer && world,
+                    "AssetManager", "registerMesh2DPipe",
+                    "AssetManager has not been initialized by an App.")
+                LU_ASSERT(!config.name.empty() && config.capacity > 0,
+                    "AssetManager", "registerMesh2DPipe",
+                    "Graphics2DPipelineConfig needs a name and a capacity bigger 0.")
+                if (const auto existing = world->lookup(config.name.c_str())) return existing;
+                const flecs::entity pipe = world->entity(config.name.c_str());
+                renderer->createMesh2DPipe(pipe.id(), config);
+                return pipe;
+            }
+
+            flecs::entity registerTransparentMesh2DPipe(const TransparentGraphics2DPipelineConfig& config) {
+                LU_ASSERT(renderer && world,
+                    "AssetManager", "registerTransparentMesh2DPipe",
+                    "AssetManager has not been initialized by an App.")
+                LU_ASSERT(!config.name.empty() && config.capacity > 0,
+                    "AssetManager", "registerTransparentMesh2DPipe",
+                    "TransparentGraphics2DPipelineConfig needs a name and a capacity bigger 0.")
+                if (const auto existing = world->lookup(config.name.c_str())) return existing;
+                const flecs::entity pipe = world->entity(config.name.c_str());
+                renderer->createTransparentMesh2DPipe(pipe.id(), config);
+                return pipe;
+            }
+
+            flecs::entity registerFontPipe(const TransparentGraphics2DPipelineConfig& config) {
+                LU_ASSERT(renderer && world,
+                    "AssetManager", "registerFontPipe",
+                    "AssetManager has not been initialized by an App.")
+                LU_ASSERT(!config.name.empty() && config.capacity > 0,
+                    "AssetManager", "registerFontPipe",
+                    "TransparentGraphics2DPipelineConfig needs a name and a capacity bigger 0.")
+                if (const auto existing = world->lookup(config.name.c_str())) return existing;
+                const flecs::entity pipe = world->entity(config.name.c_str());
+                renderer->createFontPipe(pipe.id(), config);
+                return pipe;
+            }
+
+            flecs::entity registerFont(const FontConfig& config) {
+                LU_ASSERT(renderer && world,
+                    "AssetManager", "registerFont",
+                    "AssetManager has not been initialized by an App.")
+                LU_ASSERT(!config.name.empty(),
+                    "AssetManager", "registerFont", "FontConfig needs a name.")
+                if (const auto existing = world->lookup(config.name.c_str())) return existing;
+                const std::string atlasName = config.name + "::Atlas";
+                const flecs::entity fontEntity = world->entity(config.name.c_str());
+                const flecs::entity atlasEntity = world->entity(atlasName.c_str());
+                renderer->createFont(fontEntity.id(), atlasEntity.id(), config);
+                return fontEntity;
+            }
+
+            TextMetrics measureText(const flecs::entity fontEntity, const std::string& text,
+                                    const float size, const float lineSpacing = 1.0f,
+                                    const float maxWidth = 0.0f) const {
+                if (!renderer || fontEntity.id() == 0) {
+                    const float fallbackLine = size * lineSpacing * 1.2f;
+                    return TextMetrics{{static_cast<float>(text.size()) * size * 0.55f, fallbackLine}, 1u, fallbackLine};
+                }
+                return renderer->measureText(fontEntity.id(), text, size, lineSpacing, maxWidth);
+            }
+
             void loadModel(const std::string& name, const std::string& filePath,
                 const std::string& prefix = "Mesh::",
                 const std::string& pipelineName = "MeshPipe::Simple") {

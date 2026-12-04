@@ -170,8 +170,110 @@ namespace Lu{
 
                     result[i] = glyph;
                 }
-                return result;
+            return result;
             }
+
+        struct TextMetrics {
+            glm::vec2 size{0.0f, 0.0f};
+            uint32_t lineCount{1};
+            float lineHeight{0.0f};
+        };
+
+        // Pixel-exact text measurement reusing layoutText's FreeType metrics, kerning, and word-wrapping rules.
+        inline TextMetrics measureTextLayout(const FontData& font, const std::string& text,
+                                             const float size, const float lineSpacing = 1.0f,
+                                             const float maxWidth = 0.0f) {
+            TextMetrics metrics{};
+            const float scale = font.pixelSize > 0.0f ? (size / font.pixelSize) : 1.0f;
+            const float lineAdvance = font.lineHeight * lineSpacing * scale;
+            metrics.lineHeight = lineAdvance;
+            if (text.empty()) {
+                metrics.size = {0.0f, lineAdvance};
+                metrics.lineCount = 1u;
+                return metrics;
+            }
+
+            const std::vector<uint32_t> codepoints = decodeUtf8(text);
+            const uint32_t count = static_cast<uint32_t>(codepoints.size());
+            if (count == 0u) {
+                metrics.size = {0.0f, lineAdvance};
+                metrics.lineCount = 1u;
+                return metrics;
+            }
+
+            const float maxPen = maxWidth > 0.0f ? maxWidth / scale : 0.0f;
+            std::vector<float> penX(count, 0.0f);
+            std::vector<uint32_t> lineOf(count, 0u);
+            const float spaceAdvance = font.glyph(' ').advance;
+            constexpr uint32_t NO_BREAK = UINT32_MAX;
+
+            float pen = 0.0f;
+            uint32_t line = 0u;
+            uint32_t previous = 0u;
+            bool lineHasContent = false;
+            uint32_t breakIndex = NO_BREAK;
+
+            uint32_t i = 0u;
+            while (i < count) {
+                const uint32_t cp = codepoints[i];
+                lineOf[i] = line;
+
+                if (cp == '\n') {
+                    penX[i] = pen;
+                    ++line;
+                    pen = 0.0f;
+                    previous = 0u;
+                    lineHasContent = false;
+                    breakIndex = NO_BREAK;
+                    ++i;
+                    continue;
+                }
+                if (cp == '\r') {
+                    penX[i] = pen;
+                    ++i;
+                    continue;
+                }
+
+                const bool tab = (cp == '\t');
+                const bool space = (cp == ' ' || tab);
+                const float kern = tab ? 0.0f : font.kern(previous, cp);
+                const float start = pen + kern;
+                const float end = start + (tab ? 4.0f * spaceAdvance : font.glyph(cp).advance);
+
+                if (maxPen > 0.0f && !space && lineHasContent && end > maxPen) {
+                    const uint32_t wrapStart = breakIndex != NO_BREAK ? breakIndex : i;
+                    ++line;
+                    pen = 0.0f;
+                    previous = 0u;
+                    lineHasContent = false;
+                    breakIndex = NO_BREAK;
+                    i = wrapStart;
+                    continue;
+                }
+
+                penX[i] = start;
+                pen = end;
+                previous = tab ? 0u : cp;
+                if (space) {
+                    if (lineHasContent) breakIndex = i + 1u;
+                } else {
+                    lineHasContent = true;
+                }
+                ++i;
+            }
+
+            float maxLinePen = 0.0f;
+            for (uint32_t g = 0u; g < count; ++g) {
+                const uint32_t cp = codepoints[g];
+                if (cp == '\n' || cp == '\r') continue;
+                const float adv = (cp == '\t') ? 4.0f * spaceAdvance : font.glyph(cp).advance;
+                maxLinePen = std::max(maxLinePen, penX[g] + adv);
+            }
+
+            metrics.lineCount = line + 1u;
+            metrics.size = {maxLinePen * scale, static_cast<float>(metrics.lineCount) * lineAdvance};
+            return metrics;
+        }
 
     }
 }

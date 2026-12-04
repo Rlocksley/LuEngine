@@ -213,7 +213,8 @@ namespace Lu{
                               const Transform2DId transform2DId, const GeometryInfoId meshInfoId,
                               const uint32_t textureId, const glm::vec4& color,
                               const glm::vec4& uvRect, const glm::vec4& params,
-                              const uint32_t clip2DId = UINT32_MAX) {
+                              const uint32_t clip2DId = UINT32_MAX,
+                              const glm::vec4& extra = glm::vec4(0.0f)) {
                 const Mesh2DPipeId pipeId = getMesh2DPipeId(pipeEntity);
                 const bool newTransparent = isTransparentPipe[pipeId];
 
@@ -241,7 +242,7 @@ namespace Lu{
                         }
                     }
                 }
-                meshes[id] = Mesh2D(color, uvRect, params, textureId, transform2DId, pipeId, meshInfoId, clip2DId);
+                meshes[id] = Mesh2D(color, uvRect, params, textureId, transform2DId, pipeId, meshInfoId, clip2DId, extra);
                 dirty.mark(id);
             }
 

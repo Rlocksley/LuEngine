@@ -15,18 +15,24 @@ namespace Module {
     struct Text2D{
         Text2D(flecs::world& world){
             world.component<Component::Text2D>();
+            world.component<Component::AutoClip2D>();
 
-            // Inherit the nearest ancestor Clip2D only when the Text2D has no explicit clip.
-            // With no Clip2D ancestor, leave the component's clip as supplied by the caller.
+            // Inherit the nearest ancestor Clip2D when the Text2D has no explicit clip, and mark with AutoClip2D
+            // so dynamic Clip2D add/remove/mode changes rebind automatically.
             world.observer<Component::Text2D, const Component::Clip2D*>()
                 .term_at(1).up().optional()
                 .event(flecs::OnAdd)
                 .event(flecs::OnSet)
                 .each([](flecs::iter& it, size_t row, Component::Text2D& text, const Component::Clip2D* ancestorClip) {
-                    if (text.clip.id() != 0 || ancestorClip == nullptr) return;
                     auto entity = it.entity(row);
+                    if (text.clip.id() != 0) {
+                        entity.remove<Component::AutoClip2D>();
+                        return;
+                    }
+                    entity.add<Component::AutoClip2D>();
+                    if (ancestorClip == nullptr || ancestorClip->mode == Component::Clip2DMode::Unclipped) return;
                     text.clip = it.src(1);
-                    entity.modified<Component::Text2D>();
+                    entity.add<Component::Text2DGpuDirty>();
                 });
 
             // Text added / changed while the parent has a Transform2D and a Transform2DGpu

@@ -1,0 +1,227 @@
+#pragma once
+
+#include "flecs.h"
+#include "UILabel.hpp"
+#include "AssetManager.hpp"
+#include "component/Transform2D.hpp"
+#include "component/Transform2DGpu.hpp"
+#include "component/Mesh2D.hpp"
+#include "component/Text2D.hpp"
+#include <algorithm>
+#include <cmath>
+
+namespace Lu {
+namespace Module {
+
+namespace UILabelDetail {
+    inline void destroyEntity(flecs::entity& e) {
+        if (e.id() != 0 && e.is_alive()) e.destruct();
+        e = flecs::entity{};
+    }
+
+    inline void destroyParts(Component::UILabelState& s) {
+        destroyEntity(s.iconTransform);   s.iconMesh = flecs::entity{};
+        destroyEntity(s.shadowTransform); s.shadowLeaf = flecs::entity{};
+        destroyEntity(s.textTransform);   s.textLeaf = flecs::entity{};
+    }
+
+    inline glm::vec4 resolveColor(flecs::world w, const Component::UILabel& lbl) {
+        if (lbl.color.a > 0.001f) return lbl.color;
+        if (const auto* theme = UI::Style::tryGetTheme(w)) return theme->textPrimary;
+        return {0.93f, 0.96f, 0.99f, 1.f};
+    }
+
+    inline glm::vec2 computeBounds(const flecs::entity font, const Component::UILabel& lbl, const bool hasIcon) {
+        const auto metrics = Core::GetAssetManager().measureText(
+            font, lbl.text, lbl.fontSize, lbl.lineSpacing, lbl.maxWidth);
+        glm::vec2 sz = metrics.size;
+        if (hasIcon) {
+            sz.x += lbl.iconSize.x + (lbl.text.empty() ? 0.f : lbl.iconSpacing);
+            sz.y = std::max(sz.y, lbl.iconSize.y);
+        }
+        return sz;
+    }
+
+    // Strictly deferred-safe: computes all transforms and metrics locally before issuing .set(...) once.
+    inline void buildParts(flecs::entity e, const Component::UILabel& lbl, Component::UILabelState& state) {
+        flecs::world w = e.world();
+        const auto* theme = UI::Style::tryGetTheme(w);
+        const flecs::entity font = UI::Style::resolveFont(w, lbl.font);
+        const flecs::entity fontPipe = UI::Style::resolveFontPipeline(w, lbl.fontPipeline);
+        const glm::vec4 resolvedCol = resolveColor(w, lbl);
+        const bool hasIcon = (lbl.iconTexture.id() != 0 || lbl.iconKind != UI::IconKind::None);
+
+        const auto metrics = Core::GetAssetManager().measureText(
+            font, lbl.text, lbl.fontSize, lbl.lineSpacing, lbl.maxWidth);
+
+        float textOffsetX = 0.f;
+        if (hasIcon) {
+            const flecs::entity mesh = UI::Style::resolveMesh(w, lbl.mesh);
+            const glm::vec4 iconCol = (lbl.iconColor.a > 0.001f) ? lbl.iconColor : resolvedCol;
+            const flecs::entity iconPipe = UI::Style::resolveSurfacePipeline(w, lbl.meshPipeline, iconCol.a);
+            if (mesh.id() != 0 && iconPipe.id() != 0) {
+                const float iconY = std::max(0.f, (metrics.lineHeight - lbl.iconSize.y) * 0.5f);
+                state.iconTransform = w.entity().set(flecs::Parent{e})
+                    .set<Component::Transform2D>({.position = {0.f, iconY}, .positionZ = 2u, .scale = lbl.iconSize})
+                    .add<Component::Transform2DGpu>();
+                const glm::vec4 iparams = (lbl.iconTexture.id() != 0)
+                    ? glm::vec4(0.f)
+                    : glm::vec4(0.f, 2.2f, 0.f, static_cast<float>(lbl.iconKind) * 4.f);
+                state.iconMesh = w.entity().set(flecs::Parent{state.iconTransform})
+                    .set(Component::Mesh2D{
+                        .mesh = mesh,
+                        .pipeline = iconPipe,
+                        .texture = lbl.iconTexture,
+                        .color = iconCol,
+                        .uvRect = lbl.iconUvRect,
+                        .params = iparams
+                    });
+                textOffsetX = lbl.iconSize.x + lbl.iconSpacing;
+            }
+        }
+
+        if (font.id() != 0 && fontPipe.id() != 0) {
+            if (lbl.dropShadow) {
+                state.shadowTransform = w.entity().set(flecs::Parent{e})
+                    .set<Component::Transform2D>({
+                        .position = {textOffsetX + lbl.shadowOffset.x, lbl.shadowOffset.y},
+                        .positionZ = 2u
+                    })
+                    .add<Component::Transform2DGpu>();
+                state.shadowLeaf = w.entity().set(flecs::Parent{state.shadowTransform})
+                    .set(Component::Text2D{
+                        .text = lbl.text,
+                        .font = font,
+                        .pipeline = fontPipe,
+                        .color = lbl.shadowColor,
+                        .size = lbl.fontSize,
+                        .lineSpacing = lbl.lineSpacing,
+                        .align = lbl.align,
+                        .maxWidth = lbl.maxWidth
+                    });
+            }
+
+            state.textTransform = w.entity().set(flecs::Parent{e})
+                .set<Component::Transform2D>({.position = {textOffsetX, 0.f}, .positionZ = 3u})
+                .add<Component::Transform2DGpu>();
+            state.textLeaf = w.entity().set(flecs::Parent{state.textTransform})
+                .set(Component::Text2D{
+                    .text = lbl.text,
+                    .font = font,
+                    .pipeline = fontPipe,
+                    .color = resolvedCol,
+                    .size = lbl.fontSize,
+                    .lineSpacing = lbl.lineSpacing,
+                    .align = lbl.align,
+                    .maxWidth = lbl.maxWidth
+                });
+        }
+
+        state.appliedText = lbl.text;
+        state.appliedColor = resolvedCol;
+        state.appliedFontSize = lbl.fontSize;
+        state.appliedMaxWidth = lbl.maxWidth;
+        state.appliedThemeVersion = theme ? theme->version : 0u;
+
+        e.set<Component::UIRect>({computeBounds(font, lbl, hasIcon)});
+    }
+} // namespace UILabelDetail
+
+struct UILabel {
+    explicit UILabel(flecs::world& world) {
+        world.component<Component::UILabel>();
+        world.component<Component::UILabelState>();
+
+        world.observer<const Component::UILabel>()
+            .with<Component::Transform2D>().filter()
+            .event(flecs::OnSet)
+            .each([](flecs::entity e, const Component::UILabel& lbl) {
+                Component::UILabelState state;
+                if (auto* prev = e.try_get_mut<Component::UILabelState>()) {
+                    UILabelDetail::destroyParts(*prev);
+                }
+                UILabelDetail::buildParts(e, lbl, state);
+                e.set<Component::UILabelState>(state);
+            });
+
+        world.observer<const Component::Transform2D>()
+            .with<Component::UILabel>().filter()
+            .without<Component::UILabelState>()
+            .event(flecs::OnAdd)
+            .each([](flecs::entity e, const Component::Transform2D&) {
+                if (const auto* lbl = e.try_get<Component::UILabel>()) {
+                    Component::UILabelState state;
+                    UILabelDetail::buildParts(e, *lbl, state);
+                    e.set<Component::UILabelState>(state);
+                }
+            });
+
+        world.observer<const Component::UILabel>()
+            .event(flecs::OnRemove)
+            .each([](flecs::entity e, const Component::UILabel&) {
+                if (auto* state = e.try_get_mut<Component::UILabelState>()) {
+                    UILabelDetail::destroyParts(*state);
+                }
+                e.remove<Component::UILabelState>();
+            });
+
+        // Zero-rebuild live mutation & theme-refresh system: mutating UILabel::text/color/fontSize/maxWidth
+        // directly updates only the cached Text2D/Mesh2D leaves and UIRect without tearing down child entities.
+        world.system<const Component::UILabel, Component::UILabelState>("UILabel Live Sync")
+            .each([](flecs::entity e, const Component::UILabel& lbl, Component::UILabelState& state) {
+                flecs::world w = e.world();
+                const auto* theme = UI::Style::tryGetTheme(w);
+                const uint32_t themeVer = theme ? theme->version : 0u;
+                const glm::vec4 resolvedCol = UILabelDetail::resolveColor(w, lbl);
+
+                const bool textChanged = (lbl.text != state.appliedText) ||
+                                         (std::fabs(lbl.fontSize - state.appliedFontSize) > 0.01f) ||
+                                         (std::fabs(lbl.maxWidth - state.appliedMaxWidth) > 0.01f);
+                const bool colorChanged = (resolvedCol != state.appliedColor) ||
+                                          (themeVer != state.appliedThemeVersion);
+                if (!textChanged && !colorChanged) return;
+
+                if (state.textLeaf.id() != 0 && state.textLeaf.is_alive()) {
+                    if (const auto* cur = state.textLeaf.try_get<Component::Text2D>()) {
+                        Component::Text2D next = *cur;
+                        next.text = lbl.text;
+                        next.color = resolvedCol;
+                        next.size = lbl.fontSize;
+                        next.maxWidth = lbl.maxWidth;
+                        state.textLeaf.set<Component::Text2D>(next);
+                    }
+                }
+                if (textChanged && state.shadowLeaf.id() != 0 && state.shadowLeaf.is_alive()) {
+                    if (const auto* cur = state.shadowLeaf.try_get<Component::Text2D>()) {
+                        Component::Text2D next = *cur;
+                        next.text = lbl.text;
+                        next.size = lbl.fontSize;
+                        next.maxWidth = lbl.maxWidth;
+                        state.shadowLeaf.set<Component::Text2D>(next);
+                    }
+                }
+                if (colorChanged && lbl.iconColor.a <= 0.001f && state.iconMesh.id() != 0 && state.iconMesh.is_alive()) {
+                    if (const auto* cur = state.iconMesh.try_get<Component::Mesh2D>()) {
+                        Component::Mesh2D next = *cur;
+                        next.color = resolvedCol;
+                        state.iconMesh.set<Component::Mesh2D>(next);
+                    }
+                }
+
+                if (textChanged) {
+                    const flecs::entity font = UI::Style::resolveFont(w, lbl.font);
+                    const bool hasIcon = (lbl.iconTexture.id() != 0 || lbl.iconKind != UI::IconKind::None);
+                    e.set<Component::UIRect>({UILabelDetail::computeBounds(font, lbl, hasIcon)});
+                }
+
+                state.appliedText = lbl.text;
+                state.appliedColor = resolvedCol;
+                state.appliedFontSize = lbl.fontSize;
+                state.appliedMaxWidth = lbl.maxWidth;
+                state.appliedThemeVersion = themeVer;
+            });
+    }
+};
+
+} // namespace Module
+} // namespace Lu

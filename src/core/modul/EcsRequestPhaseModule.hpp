@@ -33,9 +33,12 @@ struct EcsRequestPhases {
         auto worldTransform2D = world.entity("EcsWorldTransform2D")
             .add(flecs::Phase)
             .depends_on(flecs::PostFrame);
-        auto updateTransform2D = world.entity("EcsUpdateTransform2D")
+        auto effectiveClip2D = world.entity("EcsEffectiveClip2D")
             .add(flecs::Phase)
             .depends_on(worldTransform2D);
+        auto updateTransform2D = world.entity("EcsUpdateTransform2D")
+            .add(flecs::Phase)
+            .depends_on(effectiveClip2D);
         auto requestTransform2D = world.entity("EcsRequestTransform2D")
             .add(flecs::Phase)
             .depends_on(updateTransform2D);

@@ -6,6 +6,9 @@ add_library(lu_module STATIC
 Module.cpp
 ClickBox2DModule.hpp
 UIModule.hpp
+UIThemeModule.hpp
+UIPanelModule.hpp
+UILabelModule.hpp
 UIButtonModule.hpp
 UIScrollListModule.hpp
 UIScrollMatrixModule.hpp

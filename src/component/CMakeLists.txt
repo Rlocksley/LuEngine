@@ -7,6 +7,9 @@ Component.cpp
 FlyingCamera.hpp
 CharacterCamera.hpp
 ClickBox2D.hpp
+UITheme.hpp
+UIPanel.hpp
+UILabel.hpp
 UIButton.hpp
 UIScrollList.hpp
 UIScrollMatrix.hpp

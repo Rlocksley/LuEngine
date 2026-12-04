@@ -304,6 +304,15 @@ namespace Lu{
             return *this;
         }
 
+        // Registers the unit quad, 4-shader analytical SDF UI pipelines (Pass 1 crisp + Pass 2 transparent/soft/
+        // progress/edge/font), optional default font, and installs the chosen UITheme singleton.
+        App& useDefaultUI(const std::string& fontPath = "",
+                          const Component::UITheme& theme = UI::Themes::ArcaneObsidian(),
+                          const uint32_t fontPixelSize = 48u){
+            UI::registerDefaults(*world, fontPath, theme, fontPixelSize);
+            return *this;
+        }
+
         // Worker threads of the ECS (animation evaluation is multi threaded). 0 = single threaded.
         App& threads(const int count){
             world->set_threads(count);

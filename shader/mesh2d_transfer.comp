@@ -1,10 +1,11 @@
 #version 450
 
-// Mirrors C++ Lu::Core::Mesh2D (80 bytes).
+// Mirrors C++ Lu::Core::Mesh2D (96 bytes).
 struct Mesh2D{
     vec4 color;
     vec4 uvRect;          // u offset, v offset, u scale, v scale
     vec4 params;
+    vec4 extra;
     uint textureId;       // 0xFFFFFFFF = none
     uint transform2DId;
     uint pipelineId;
@@ -15,7 +16,7 @@ struct Mesh2D{
     uint pad2;
 };
 
-// Same layout as C++ Mesh2DInstance: Mesh2D (80) + id and padding (16).
+// Same layout as C++ Mesh2DInstance: Mesh2D (96) + id and padding (16).
 struct Mesh2DInstance {
     Mesh2D mesh;
     uint id;

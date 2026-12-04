@@ -159,6 +159,7 @@ namespace Lu{
             glm::vec4 uvRect;
             glm::vec4 params;
             flecs::entity_t clip;       // Clip2D entity, 0 = none
+            glm::vec4 extra{0.f, 0.f, 0.f, 0.f};
         };
 
         struct DestroyMesh2D{

@@ -63,6 +63,12 @@ namespace Lu{
             using FontEntity = flecs::entity_t;
             void createFont(const FontEntity entity, const flecs::entity_t atlasEntity, const FontConfig& config);
 
+            TextMetrics measureText(const FontEntity entity, const std::string& text,
+                                    const float size, const float lineSpacing = 1.0f,
+                                    const float maxWidth = 0.0f) const {
+                return font.measureText(entity, text, size, lineSpacing, maxWidth);
+            }
+
             using Mesh2DPipeEntity = flecs::entity_t;
             void createMesh2DPipe(const Mesh2DPipeEntity entity, const Graphics2DPipelineConfig& config);
             void createTransparentMesh2DPipe(const Mesh2DPipeEntity entity, const TransparentGraphics2DPipelineConfig& config);

@@ -19,7 +19,8 @@ layout(location = 4) out vec2 outClip;             // position in the clip recta
 layout(location = 5) out vec2 outLocal;            // 0..1 inside the (unexpanded) quad
 layout(location = 6) flat out vec2 outSize;        // size of the shape in world pixels
 layout(location = 7) flat out vec4 outParams;      // Mesh2D::params
-layout(location = 8) flat out vec4 outBorder;      // Mesh2D::uvRect, the border color of untextured shapes
+layout(location = 8) flat out vec4 outBorder;      // Mesh2D::uvRect (legacy border for untextured mesh2d_ui.frag)
+layout(location = 9) flat out vec4 outExtra;       // Mesh2D::extra (border color independent of uvRect / shader params)
 
 struct Transform2D{
     mat4 model;
@@ -36,6 +37,7 @@ struct Mesh2D{
     vec4 color;
     vec4 uvRect;          // u offset, v offset, u scale, v scale
     vec4 params;
+    vec4 extra;
     uint textureId;
     uint transform2DId;
     uint pipelineId;
@@ -91,6 +93,7 @@ void main() {
     outSize = size;
     outParams = mesh.params;
     outBorder = mesh.uvRect;
+    outExtra = mesh.extra;
     outTextureId = mesh.textureId;
     outMeshId = gl_InstanceIndex;
 

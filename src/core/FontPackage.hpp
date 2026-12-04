@@ -15,6 +15,7 @@
 #include "Clip2DPackage.hpp"
 #include "TexturePackage.hpp"
 #include "FontAtlas.hpp"
+#include "TextLayout.hpp"
 
 // FreeType is only used inside FontPackage.cpp; forward declare its library handle.
 struct FT_LibraryRec_;
@@ -74,6 +75,23 @@ namespace Lu{
             }
 
             const FontData& getFont(const FontId id) const { return fonts[id]; }
+
+            const FontData* tryGetFont(const FontEntity entity) const {
+                const auto it = entityToFontId.find(entity);
+                if (it == entityToFontId.end()) return nullptr;
+                return &fonts[it->second];
+            }
+
+            TextMetrics measureText(const FontEntity fontEntity, const std::string& text,
+                                    const float size, const float lineSpacing = 1.0f,
+                                    const float maxWidth = 0.0f) const {
+                const FontData* data = tryGetFont(fontEntity);
+                if (!data) {
+                    const float fallbackLine = size * lineSpacing * 1.2f;
+                    return TextMetrics{{static_cast<float>(text.size()) * size * 0.55f, fallbackLine}, 1u, fallbackLine};
+                }
+                return measureTextLayout(*data, text, size, lineSpacing, maxWidth);
+            }
 
             // ---- FontBuffer ranges ----
             RangeBuffer<Font>::Range allocateGlyphs(const uint32_t count){ return fontBuffer.allocate(count); }
