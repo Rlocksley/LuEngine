@@ -352,57 +352,128 @@ Each phase below is self-contained, compiles cleanly on top of all previous phas
 
 ---
 
-### Phase 6: Windows (`UIWindow`, `UIWindowManager`), Refined `UIScrollMatrix`, Refined `UIDragDrop` & Comparison `UITooltip`
+### Phase 6: AAA Tabbed Windows (`UIWindow`, `UIWindowManager`, Upgraded `UITabContainer`), Per-Tab Containers (`UIMultiLineTextField`, Refined `UIScrollMatrix`), Bulletproof Hierarchical Clipping & `UIDragDrop` Escape, and Comparison `UITooltip`
+
+> [!IMPORTANT]
+> **Lessons from Previous Phase 6 Attempt (Why These Upgrades Are Mandatory):**
+> 1. **`AutoClip2D` Stripping Bug in Core 2D:** Previously, `Mesh2DModule` and `Text2DModule` wrote the auto-inherited ancestor clip directly into `Mesh2D::clip` / `Text2D::clip`, and then treated any subsequent `OnSet` with `mesh.clip.id() != 0` as an explicit manual override that **removed `AutoClip2D`**. Consequently, the first time `UIButton` hovered and updated its color via `.set<Mesh2D>(copy)`, `AutoClip2D` was permanently stripped — causing `UIDraggable`'s `Clip2DMode::Unclipped` escape to fail and leaving dragged inventory items clipped at the Inventory window border.
+> 2. **Sibling `ClickBox2D` Fighting on Composed Entities:** Putting `UIButton` and `UIDraggable` on the same inventory slot spawned two sibling `ClickBox2D` entities at identical `WorldTransform2D::positionZ`. `ClickBox2DModule` picks a single `topClickCandidate` by `(positionZ, entityId)`, so whichever `ClickBox2D` had the higher entity ID stole 100% of clicks — making inventory items completely non-draggable whenever `UIButton`'s hit box won.
+> 3. **Box-in-Box Window/Tab Clutter:** Embedding a framed `UITabContainer` (with disconnected floating `Secondary` buttons) inside a framed `UIWindow` and a framed `UIScrollMatrix`/`UIScrollList` created triple nested borders, wasted padding, and broken live resizing.
 
 #### 1.] Implementation
-- **Movable/Resizable Windows (`UIWindow.hpp`, `UIWindowModule.hpp`):**
-  - Owned-part `UIWindowState` (`shadow`, `frame`, `blocker`, `titleBar`, `contentClip`, `content`, `resizeGrip`).
-  - Supports Pass 1 opaque or Pass 2 frosted-glass frames, `closable`, `closeOnEscape`, `collapsible`, `movable`, `resizable` (`minSize`, `maxSize`), `clampToScreen`, `visible` toggle, and generic `createContent(contentSlot, contentSize)`.
-  - **`UIWindowManager` (Singleton):** Clicking any `UIWindow` promotes its `positionZ` into `Layer::ActiveWindow` and re-stacks sibling windows cleanly with a `200` Z-stride.
-- **Refined `UIScrollMatrix` (`UIScrollMatrix.hpp`, `UIScrollMatrixModule.hpp`):**
-  - Non-destructive owned-part `UIScrollMatrixState`.
-  - Adds `UIMatrixMode::Flow` (compacts on add/remove) vs `UIMatrixMode::FixedSlots` (fixed `rows × columns` grid where removing an item leaves an empty drop-ready slot), multi-cell item spans (`glm::uvec2 span{1, 1}` + `canPlace(i, j, span)` occupancy queries), virtualization for giant grids (e.g. 576-cell quad stash), edge auto-scroll during drag, and `UIInputContext::topScrollTarget` wheel routing.
-- **Refined `UIDragDrop` (`UIDragDrop.hpp`, `UIDragDropModule.hpp`):**
-  - **`escapeClipOnDrag{true}` for `UIDragMode::Move`:** Attaches `Clip2D{.mode = Clip2DMode::Unclipped}` + raises `positionZ` to `Layer::DragLayer` on drag start, cleanly removes `Clip2D` and restores `positionZ` on revert/drop — enabling copy-free `Move` dragging directly out of clipped `UIScrollMatrix` / `UIScrollList` / `UIWindow` containers.
-  - Passes `UIMouseModifiers` into `onDragStart` and `onDrop`, triggers edge auto-scrolling near container margins, adds `onDropOutside(draggable, cursorPos)`, and renders a glowing SDF reorder insertion bar when dragging inside `UIStack`/`UIScrollList`.
-- **Comparison Tooltips (`UITooltip.hpp`, `UITooltipModule.hpp`):**
-  - Adds `createCompareContent(compareRoot)` rendered side-by-side by `UITooltipHost` when `Shift`/`Alt` is held.
-- **Flecs Safety:** `UIWindow::OnSet` spawns its subtree and defers initial content sizing/clipping sync to `UIWindow`'s system pass. `UIDragDrop` clip-escape mutations (`Clip2D(Unclipped)`) trigger Phase 1's deferred-safe `Clip2DSubtreeDirty` rebinding so dragged items unclip on the exact same frame without rebuilding widgets.
+- **Core Hierarchical Clipping Permanence (`src/core/component/Clip2D.hpp`, `src/core/modul/Clip2DModule.hpp`, `Mesh2DModule.hpp`, `Text2DModule.hpp`):**
+  - **Separate Manual Override from Auto-Resolved Clip (`Component::ResolvedClip2D { flecs::entity clip; }`):**
+    - `Mesh2D::clip` and `Text2D::clip` remain strictly **user-authored manual overrides** (`id == 0` = inherit automatically from hierarchy). `Mesh2DModule`, `Text2DModule`, and `Clip2DModule` **NEVER** overwrite `Mesh2D::clip` or `Text2D::clip`.
+    - When `mesh.clip.id() == 0` (the default for every UI widget), the leaf keeps `Component::AutoClip2D` **permanently** across all runtime `.set<Mesh2D>(...)` / `.set<Text2D>(...)` color, param, or text mutations, and stores its inherited GPU clip entity in `Component::ResolvedClip2D`.
+    - `EcsRequest::CreateMesh2D` and `EcsRequest::CreateText` send `(mesh.clip.id() != 0) ? mesh.clip.id() : resolvedClip.id()`.
+    - Adding, changing (`Intersect` / `Override` / `Unclipped`), or removing a `Clip2D` on any ancestor — or reparenting an entity under a new `flecs::Parent` — marks `Clip2DSubtreeDirty`. In `EcsEffectiveClip2D` (running before `EcsRequestVisual2D`), `Clip2DModule` propagates `EffectiveClip2D` top-down and rebinds `ResolvedClip2D` + flags `Mesh2DGpuDirty`/`Text2DGpuDirty` on every `AutoClip2D` descendant in the **exact same frame**.
+    - **Guarantee:** Setting `Clip2D{.mode = Clip2DMode::Unclipped}` on a single dragged item entity makes **every** visual part of that item (glow, body, icon, rarity border, stack count text, cooldown sweep) immediately render unclipped outside its `UIScrollMatrix`, `UITabContainer`, and `UIWindow`, while all sibling non-dragged items remain cleanly clipped by the viewport!
 
-#### 2.] Example — `examples/main27.cpp` (*World of Warcraft*-Style MMORPG HUD, Windows & Inventory Showcase)
-- **Unit Frames (Top-Left):** `UIAnchor(TopLeft)` -> `UIPanel` -> circular portrait (`Mesh2D::extra` rarity border) + `UIProgressBar(trailSmoothTime)` HP/Mana + buff `UIRadialGauge(CooldownSweep)` icons.
-- **12-Slot Action Bar (Bottom-Center):** Each slot composes `UIButton(hotkeyText)` + `UIDraggable(Ghost)` + `UIDropZone(Spell|Item)` + `UIRadialGauge(CooldownSweep)` + `UITooltip` on a single entity.
-- **Movable/Resizable `UIWindow` Bag + Paperdoll Equipment:**
-  - Bag window with `UITextInput` filter + `UIScrollMatrix(FixedSlots)` and a second tab with multi-cell `span` (`2×2`, `1×3`) items.
-  - Dragging an item in `Move` mode (`escapeClipOnDrag = true`) glides smoothly out of the clipped bag window over the movable Paperdoll `UIWindow`'s typed `UIDropZone`s (`Head`, `Chest`, `Weapon`, `Trinket`), leaving an empty drop-ready cell behind (or snapping cleanly back inside the clip on miss).
-  - Dropping an item onto empty space (`onDropOutside`) opens a `UIModal` destroy confirmation; right-clicking opens a `UIContextMenu`; holding `Shift`/`Alt` while hovering shows side-by-side comparison `UITooltip`s.
-- **Translucent Glass Tabbed Chat `UIWindow` (Bottom-Left):** Frosted Pass 2 glass window with `UITabContainer` + scrollable log + `UITextInput(onSubmit)`, clicking any window raises it above sibling windows.
+- **AAA 3-Zone Movable/Resizable Windows (`UIWindow.hpp`, `UIWindowModule.hpp`):**
+  - Uses the mandatory Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + single multi-term `OnRemove` observer.
+  - Owned-part `UIWindowState` (`shadow`, `focusAura`, `frame`, `blocker`, `titleBar`, `titleIcon`, `titleLabel`, `titleBadge`, `headerActions`, `collapseBtn`, `closeBtn`, `headerDivider`, `contentClip`, `content`, `footerDivider`, `footer`, `resizeGrip`).
+  - **Cohesive AAA Visual Anatomy (Zero Box-in-Box Clutter):**
+    - **Elevation & Focus Feedback:** Pass 2 soft directional drop shadow (`mesh2d_ui_soft.frag`) + subtle outer accent aura & brighter 1 px header accent hairline when the window is the active focused window in `UIWindowManager` (unfocused windows subtly dim their header rim so depth hierarchy is immediately legible).
+    - **Integrated Header Bar (`titleBarHeight = 38px`):** Distinct top-rounded/chamfered header strip matching `UITheme::windowFrame.shapeKind`, 1 px bottom hairline divider, optional left SDF icon (`titleIconKind`), crisp title + optional subtitle/badge pill (e.g. `"14 / 30"`), full-width drag-to-move hit region, and right-aligned ghost icon controls (`collapsible` chevron, `closable` `×`, plus optional `createHeaderActions`).
+    - **Recessed Content Area (`contentClip` + `content`):** Cleanly inset with `contentPadding` and `Clip2D(Intersect)`. Supports Pass 1 opaque (`windowFrame`) or Pass 2 frosted-glass (`panelGlass`) frames.
+    - **Optional Docked Footer Bar (`footerHeight` + `createFooter(footerSlot, footerSize)`):** Clean bottom status/action strip separated by a 1 px hairline (e.g. currency + *Sort* button in Inventory, Gear Score in Paperdoll, or `UITextInput` composer in Chat), with the SDF `GripDots` `resizeGrip` tucked cleanly into the bottom-right corner so it never overlaps scrollbars or content.
+    - **Live Resize Propagation:** Dragging `resizeGrip` (clamped to `minSize` / `maxSize` and optional `clampToScreen`) updates `frame`, `titleBar`, `contentClip`, `footer`, and `UIRect` smoothly with zero widget teardown, fires `onResize(window, newContentSize)`, and automatically resizes a direct child `UITabContainer` / `UIScrollMatrix` / `UIScrollList` / `UIMultiLineTextField` / `UIStack` carrying `fillParent`!
+  - **`UIWindowManager` (Singleton):** Clicking anywhere on a `UIWindow` (frame, title bar, or any descendant widget) promotes its `positionZ` into `Layer::ActiveWindow` and re-stacks sibling windows cleanly with `Layer::WindowStride` (`200`). Supports `closeOnEscape` and `visible` toggle.
+
+- **AAA Integrated Tab Strip & Chromeless Window Mode (`UITabContainer.hpp`, `UITabContainerModule.hpp`):**
+  - Upgrade `UITabContainer` so it looks unmistakably AAA both standalone and fused seamlessly inside a `UIWindow`:
+    - **`UITabStyle` enum:**
+      - `Attached` (AAA Folder/Window Tabs): Active tab fuses flush into the recessed content well (`TopRoundRect` / `LeftRoundRect` with its inner seam opened into the page surface, glowing 2.5 px top/leading accent edge, elevated active fill), while inactive tabs sit muted along a shared 1 px hairline rail — **zero disconnected floating-button gaps**.
+      - `Underline` (Clean Modern / Chat / Inspector Tabs): Borderless ghost headers flush along a 1 px hairline with a smoothly sliding glowing SDF accent bar and subtle hover tint — ideal for Pass 2 frosted-glass Chat windows.
+      - `Pill` (Segmented Header Tabs): Recessed pill rail with a smoothly sliding elevated pill behind the active tab.
+    - **`chromeless` / `insetContentWell` Styling:** When embedded inside a `UIWindow`, `useThemePanel = false` + `insetContentWell = true` omits the redundant outer panel border and renders a single crisp **recessed content well** (`gradient < 0`, slightly darker inner surface + 1 px hairline) directly beneath the tab strip.
+    - **Live Resize Sync:** Updating `UITabContainer::size` (e.g. from parent `UIWindow` resize) recalculates `tabBar`, `pageOrigin`, `contentSize`, `appliedPageClip`, and propagates `contentSize` to active/built tab containers via `onPageResized` / `fillParent` without destroying tab state!
+
+- **Standardized Per-Tab "Container" Suite (Plug-and-Play Tab Bodies):**
+  Every tab in `UITabContainer` receives `(flecs::entity pageSlot, glm::vec2 contentSize)` and can host **any** container with unified recessed-well styling, thin theme-styled scrollbars, and `UIInputContext::topScrollTarget` wheel occlusion:
+  1. **`UIMultiLineTextField` (`UIMultiLineTextField.hpp`, `UIMultiLineTextFieldModule.hpp` — New in Phase 6):**
+     - Uses Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + owned-part `UIMultiLineTextFieldState` (`background`, `viewport` `Clip2D(Intersect)`, `content`, `lineEntities`, `caret`, `scrollbarTrack`, `scrollbarThumb`, `scrollHit`).
+     - **Rich Read-Only Log Mode (`readOnly = true`):** Multi-entry styled scrollable log (`entries` with per-entry optional timestamp, colored channel badge/prefix, body text, automatic `FontPackage::measureText` word-wrapping, `maxEntries` ring buffer, `appendEntry(...)` zero-rebuild live append, smart `autoScrollToBottom` that pauses when the user scrolls up and resumes at the bottom). Ideal for **Tabbed Chat** (*General*, *Combat*, *Guild*), quest lore, or diagnostic logs.
+     - **Editable Multi-Line Text Mode (`readOnly = false`):** Full multi-line text editor (`Enter` inserts `\n`, `Up`/`Down`/`Left`/`Right`/`Home`/`End`, `Backspace`/`Delete`, `Ctrl+C`/`Ctrl+V`/`Ctrl+A` clipboard, click-to-place caret across wrapped lines, `placeholder`, `UIFocus` integration, smooth vertical auto-scroll tracking the caret). Ideal for **Journal / Notes / Macro Editor** tabs.
+  2. **Refined `UIScrollMatrix` (`UIScrollMatrix.hpp`, `UIScrollMatrixModule.hpp`):**
+     - Migrated to Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System, non-destructive owned-part `UIScrollMatrixState`, and `UITheme` defaults (`UITheme::slot` recessed sockets + `scrollTrack`/`scrollThumb` — zero manual pipeline boilerplate).
+     - Adds `UIMatrixMode::Flow` (compacts on add/remove) vs `UIMatrixMode::FixedSlots` (fixed `rows × columns` grid where every cell always renders a recessed empty slot socket with an active `UIDropZone`, and occupied cells hold draggable items — dragging an item out leaves a clean empty drop-ready socket behind!).
+     - Adds multi-cell item spans (`glm::uvec2 span{1, 1}` + `canPlace(row, col, span)` occupancy queries + live green/red multi-cell footprint highlight during drag), virtualization for giant grids (e.g. 576-cell quad stash), edge auto-scroll when dragging near top/bottom viewport margins, and `UIInputContext::topScrollTarget` wheel routing (preventing wheel events from leaking through overlapping windows).
+  3. **`UIScrollList` Tab Compatibility (`UIScrollListModule.hpp`):**
+     - Wire `UIScrollList` wheel handling to respect `UIInputContext::topScrollTarget` and `UITheme` scrollbar defaults so `UIScrollList`, `UIScrollMatrix`, and `UIMultiLineTextField` share identical AAA aesthetics and input hygiene across sibling tabs.
+
+- **Refined `UIDragDrop` (`UIDragDrop.hpp`, `UIDragDropModule.hpp`):**
+  - Migrated to Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + `UITheme` defaults.
+  - **Cooperative Hit-Box Sharing (Fixes Non-Draggable Composed Items):** When `UIDraggable` is attached to an entity that already owns a `UIButtonState::hit` (or sibling interactive `ClickBox2D`), `UIDragDrop` **shares** that `ClickBox2D` instead of spawning a competing same-Z `ClickBox2D`! Below `dragThreshold`, normal left-click, right-click (`UIContextMenu`), double-click, and hover (`UITooltip`) work seamlessly on `UIButton`; once cursor movement exceeds `dragThreshold`, `UIDragDrop` promotes the press to an active drag, sets `cbState.suppressHover = true`, and suppresses `UIButton`'s release `onClicked` so dropping an item never misfires a button click.
+  - **Bulletproof `escapeClipOnDrag{true}` for `UIDragMode::Move`:**
+    - On drag start: saves any pre-existing `Clip2D` on the dragged entity, attaches `Clip2D{.mode = Clip2DMode::Unclipped}`, computes relative `local.positionZ = (dragLayer > parentWorldZ) ? (dragLayer - parentWorldZ) : 0u` so the entity's **world** `positionZ` lands cleanly in `Layer::DragLayer` (`40,000`) regardless of parent window Z, and triggers `Clip2DSubtreeDirty` so every `AutoClip2D` descendant renders completely unclipped outside its `UIScrollMatrix`/`UITabContainer`/`UIWindow` on the exact same frame!
+    - On drop, cancel (`Esc`), revert, disable, or removal: cleanly removes the temporary `Clip2D` (or restores the saved one), restores `startLayer`, and triggers `Clip2DSubtreeDirty` so the item immediately re-enters its container's clip!
+  - **`EffectiveClip2D`- & Modal-Aware `UIDropZone` Hit-Testing:** Queries `const Component::EffectiveClip2D*` (respecting `eff->unclipped`) instead of raw `Clip2D*`, enforces `UIInputContext::activeModal` Z-floor, and honors top-most `UIWindow` Z-occlusion (cannot drop onto a zone occluded by a higher-Z window).
+  - Passes `UIMouseModifiers` into `onDragStart` and `onDrop`, triggers edge auto-scrolling near `UIScrollMatrix`/`UIScrollList` margins, adds `onDropOutside(draggable, cursorPos)`, and renders a glowing SDF reorder insertion bar when dragging inside `UIStack`/`UIScrollList`.
+
+- **Comparison Tooltips (`UITooltip.hpp`, `UITooltipModule.hpp`):**
+  - Adds `createCompareContent(compareRoot)` rendered as a side-by-side second card by `UITooltipHost` when `Shift`/`Alt` is held (auto-flipping left/right as a unified pair so neither card clips off-screen, integer-pixel snapped via `glm::round`).
+
+- **Flecs Safety:** All Phase 6 modules (`UIWindow`, `UIMultiLineTextField`, refined `UIScrollMatrix`, refined `UIDragDrop`) strictly follow Section 2's Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + single multi-term `OnRemove` observer, with zero read-after-write inside observers/deferred systems and zero re-entrant `OnSet` loops.
+
+#### 2.] Example — `examples/main27.cpp` (AAA *World of Warcraft*-Style MMORPG HUD, Tabbed Windows, Inventory & Chat Showcase)
+Designed with clean visual hierarchy, generous spacing, zero box-in-box clutter, responsive `UIAnchor` layout, and a live `1–4` theme switcher (`ArcaneObsidian`, `ImperialGold`, `GrimIron`, `TacticalSlate`):
+- **Unit Frame (Top-Left, `UIAnchor::TopLeft`):** Compact hero plate (`UIPanel`) with circular portrait (`Mesh2D::extra` rarity rim), `UIProgressBar` Health (damage-lag trail + segments) & Mana (shimmer), and active buff icons (`UIRadialGauge` cooldown sweeps).
+- **12-Slot Action Bar (Bottom-Center, `UIAnchor::BottomCenter`):** Each slot composes `UIButton(hotkeyText)` + `UIDraggable(Ghost)` + `UIDropZone(Spell|Item)` + `UIRadialGauge(CooldownSweep)` + `UITooltip` on a single entity (keys `1–6` trigger cooldown sweeps; dragging bag consumables onto slots binds them live).
+- **Movable/Resizable Multi-Tab Inventory `UIWindow` (Right):**
+  - Integrated header (`"INVENTORY"`, slot usage pill, collapse & close buttons), docked footer (Gold/Silver/Copper readout + *Sort* button + corner `resizeGrip`), and a chromeless **`UITabContainer(UITabStyle::Attached)`** hosting 3 distinct container tabs:
+    - **Tab 1 — *Backpack* (`UIScrollMatrix`, `FixedSlots` 5×6):** Recessed slot sockets, rarity-bordered item icons + stack badges, and a compact search `UITextInput` filter bar. Dragging any item in `Move` mode (`escapeClipOnDrag = true`) glides **completely unclipped** out of the Inventory window border across the screen onto the Paperdoll Equipment window (while all other bag items remain cleanly clipped by the scroll viewport!) and leaves an empty drop-ready socket behind — or snaps cleanly back inside the clip on miss.
+    - **Tab 2 — *Stash* (`UIScrollMatrix`, `FixedSlots` 6×8 with multi-cell `span` items):** `2×2` Plate Cuirass, `1×3` Greatsword, `2×1` Warbelt with green/red multi-cell footprint drop preview and smooth edge auto-scroll.
+    - **Tab 3 — *Quests* (`UIScrollList`):** Clean scrollable active-quest list demonstrating seamless `UIScrollList` composition inside the same tabbed window shell.
+- **Movable Paperdoll Equipment `UIWindow` (Center-Left):**
+  - Central hero crest & live stat summary (`Item Level`, `Armor`, `Attack Power`, `Crit %` updated dynamically when gear changes) flanked by typed `UIDropZone` slots (`Head`, `Chest`, `Weapon`, `Offhand`, `Ring`, `Trinket`).
+  - Supports bidirectional drag-and-drop with Inventory (green accept glow / red incompatible-slot reject feedback), right-click `UIContextMenu` (*Equip / Unequip / Link in Chat / Destroy*), `Shift`/`Alt` side-by-side **Comparison `UITooltip`** comparing hovered bag items against currently equipped gear, and dropping outside any window (`onDropOutside`) opens a `UIModal` destroy confirmation!
+- **Translucent Frosted-Glass Tabbed Chat & Notes `UIWindow` (Bottom-Left):**
+  - Pass 2 frosted-glass window with **`UITabContainer(UITabStyle::Underline)`** showcasing **`UIMultiLineTextField`** in both modes:
+    - **Tab 1 — *General*** & **Tab 2 — *Combat Log***: Read-only rich `UIMultiLineTextField` logs with colored channel tags, timestamps, word-wrap, and live equip/ability/loot event output.
+    - **Tab 3 — *Notes***: Editable `UIMultiLineTextField` scratchpad with multi-line typing, arrow-key navigation, clipboard copy/paste, and scrolling.
+  - Docked footer `UITextInput` composer (`onSubmit` appends directly to the active chat channel).
+- **Window Stacking & Live Resize Verification:** Clicking any `UIWindow` promotes it cleanly via `UIWindowManager`; dragging any corner `resizeGrip` reflows the window's `UITabContainer` and inner `UIScrollMatrix`/`UIScrollList`/`UIMultiLineTextField` live with zero flicker or state loss.
 - Verification: `examples/main21.cpp` also builds and runs cleanly without regressions.
 
 ---
 
 ### Phase 7: Spatial Pan/Zoom `UICanvas`, `UIGraphEdge`, Virtualized `UIScrollList`, `UITable` & Lockable Nested `UITooltip`
 
+> [!IMPORTANT]
+> **Architectural Guardrails Carried Forward from Phase 6:**
+> 1. **Single-Source-of-Truth Input State (No One-Way Flag Latches):** Never OR a persistent context flag with itself (e.g. `ctx.suppressHover = cbState.suppressHover || ctx.suppressHover`, which permanently latched hover/tooltips off after the first drag in Phase 6). Every transient capture/suppression flag (`suppressHover`, `UICanvas` pan capture, `UITooltip` lock stack) must have one authoritative owner and explicit reset paths on release, cancel, disable, and entity removal.
+> 2. **Cooperative `ClickBox2D` Layering (No Same-Z Sibling Fighting):** Backdrop pan/scroll hit-boxes (`UICanvas`, `UIScrollList`, `UITable`) must never fight interactive child widgets (`UIButton`, `UIDraggable`, `UIDropZone`). Use `passThroughHover = true, blockPointer = false, isScrollTarget = true` for scroll targets, and place `UICanvas`'s pan hit-box at lower `positionZ` than `nodeLayer` so clicking nodes or dragging socketable Jewels works cleanly while dragging empty canvas (or middle-mouse anywhere) pans smoothly.
+> 3. **Permanent `AutoClip2D` + `ResolvedClip2D` & `UIFillParent`:** All Phase 7 widgets keep `Mesh2D::clip == 0` / `Text2D::clip == 0` so `ResolvedClip2D` rebinding works across runtime mutations, query `EffectiveClip2D*` (respecting `unclipped`), and honor `Component::UIFillParent` so `UICanvas`, `UIScrollList`, and `UITable` resize live inside `UIWindow` + `UITabContainer` without losing pan/zoom/scroll/selection state.
+> 4. **AAA Editable & Interactive Completeness:** Never ship half-wired interactive controls (e.g. Phase 6's Notes `UIMultiLineTextField` required pixel-accurate `measureText` click-to-caret, wrapped-line `Up`/`Down` navigation, and auto-scroll-to-caret to meet AAA standards). Every Phase 7 control must feel complete under mouse, wheel, and keyboard input.
+
 #### 1.] Implementation
 - **Pan & Zoom Spatial Viewport (`UICanvas.hpp`, `UICanvasModule.hpp`):**
-  - Owned-part `UICanvasState` (`background`, `viewport` `Clip2D(Intersect)`, `world` `Transform2D` with `position = pan` & `scale = {zoom, zoom}`, `edgeLayer`, `nodeLayer`, `hit`).
-  - Smooth drag-pan & wheel zoom-to-cursor (`minZoom`, `maxZoom`, `zoomStep`, `smoothTime`, `contentBounds`), optional SDF grid backdrop (`showGrid`, `gridSpacing`, `gridColor`), `focusOn(canvasPos, targetZoom)`, `screenToCanvas`/`canvasToScreen`, and `Component::UILodVisibility { float minZoom; }` to hide fine labels when zoomed far out.
+  - Uses Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + single multi-term `OnRemove` observer.
+  - Owned-part `UICanvasState` (`background`, `gridMesh`, `viewport` `Clip2D(Intersect)`, `world` `Transform2D` with `position = pan` & `scale = {zoom, zoom}`, `edgeLayer`, `nodeLayer`, `panHit`).
+  - Smooth drag-pan (left-drag on empty canvas or middle-drag anywhere, never fighting higher-Z child `UIButton`/`UIDraggable` nodes) & wheel zoom-to-cursor routed strictly via `UIInputContext::topScrollTarget` (`minZoom`, `maxZoom`, `zoomStep`, `smoothTime`, `contentBounds`).
+  - Optional procedural SDF grid backdrop (`showGrid`, `gridSpacing`, `gridColor`), `focusOn(canvasPos, targetZoom)` smooth camera fly-to, `screenToCanvas`/`canvasToScreen`, `UIFillParent` live resize, and `Component::UILodVisibility { float minZoom; }` that hides/shows fine labels cleanly without destroying or rebuilding entities.
 - **Analytical SDF Graph Connectors (`UIGraphEdge.hpp`, `UIGraphEdgeModule.hpp`):**
+  - Uses Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + owned-part `UIGraphEdgeState`.
   - Connects any two entities (`from`, `to`, `fromOffset`, `toOffset`) with `UIEdgeCurve` (`Straight`, `QuadraticBezier`, `OrthogonalH`, `OrthogonalV`), `curveBend`, `thickness`, `UIEdgeVisualState` (`Locked` dashed, `Available`, `Allocated`, `Highlighted` animated pulse + outer glow via `mesh2d_ui_edge.frag`), and optional `arrowHead`.
-  - Computes the tight bounding quad and tracks `from`/`to` movement automatically in its system pass.
-- **Refined `UIScrollList` (`UIScrollList.hpp`, `UIScrollListModule.hpp`):**
-  - Non-destructive owned-part `UIScrollListState`.
-  - Adds `Vertical`/`Horizontal` orientation, variable item sizes (`itemHeights` or child `UILayoutItem::size`, keeping uniform `itemHeight` as O(1) fast path), **virtualization (`bool virtualized`)** spawning/recycling only `[firstVisible - buffer, lastVisible + buffer]` slots for 50,000+ rows, `scrollToIndex(uint32_t)`, `autoScrollToBottom`, and `UIInputContext::topScrollTarget` wheel routing.
+  - Computes the tight bounding quad and tracks `from`/`to` movement automatically in its `OnUpdate` system pass (never assuming `from`/`to` `WorldTransform2D`s exist inside `OnSet`); visual state changes mutate only cached `Mesh2D` params/color/extra with zero rebuilds.
+- **Refined & Virtualized `UIScrollList` (`UIScrollList.hpp`, `UIScrollListModule.hpp`):**
+  - Complete migration to Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + non-destructive owned-part `UIScrollListState` (eliminating the remaining legacy `OnSet` + `e.children(destruct)`).
+  - Adds `Vertical`/`Horizontal` orientation, variable item sizes (`itemHeights` or child `UILayoutItem::size`, keeping uniform `itemHeight` as O(1) fast path), **virtualization (`bool virtualized`)** spawning/recycling only `[firstVisible - buffer, lastVisible + buffer]` slots for 50,000+ rows (strictly O(visible rows) GPU `Mesh2D`/`Transform2D`/`Glyph` budget), `scrollToIndex(uint32_t)`, `autoScrollToBottom`, `UIFillParent` live resize, and `UIInputContext::topScrollTarget` wheel routing.
 - **Sortable Data Table (`UITable.hpp`, `UITableModule.hpp`):**
-  - Composes `UIPanel` + `UIStack(Horizontal)` sortable column header `UIButton`s (with SDF `SortAsc`/`SortDesc` chevrons) + virtualized `UIScrollList` of generic-cell rows (`columns[c].createCell(slot, row, cellSize)`), alternating row tints, `selectable`, `selectedRow`, `onSortRequested`, `onRowSelected`, `onRowDoubleClicked`.
+  - Uses Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + owned-part `UITableState` + `UIFillParent` live resize (seamless inside `UIWindow` and `UITabContainer` with zero box-in-box clutter).
+  - Composes a sticky `UIStack(Horizontal)` sortable column header bar (`UIButton`s with SDF `SortAsc`/`SortDesc` chevrons outside the body `Clip2D`) + virtualized `UIScrollList` of generic-cell rows (`columns[c].createCell(slot, row, cellSize)`), alternating row tints, `selectable`, `selectedRow`, `onSortRequested`, `onRowSelected`, `onRowDoubleClicked`.
 - **Lockable Nested Tooltips (`UITooltip.hpp`, `UITooltipModule.hpp`):**
-  - Adds `lockAfterSeconds` (with top SDF lock-progress bar) and middle-click pinning so hovering keywords/icons *inside* a locked tooltip spawns a stacked child tooltip at `+200` Z (*Civ VI* / *CK3* nested inspection).
-- **Flecs Safety:** `UIGraphEdge` computes bounding quads in its update system (never assuming `from`/`to` `Transform2D`s are committed inside `OnSet`). Virtualized `UIScrollList`/`UITable` recycle slots inside their system pass with zero read-after-write hazards.
+  - Extends `UITooltipHost` with a `std::vector<LockedTooltipLayer>` stack stepping by `UI::Layer::TooltipStride` (`+200` Z per depth), all `Clip2DMode::Unclipped` and integer-pixel snapped (`glm::round`).
+  - Adds `lockAfterSeconds` (with animated top SDF lock-progress bar) and middle-click pinning so hovering keywords/icons *inside* a locked tooltip spawns a stacked child tooltip (*Civ VI* / *CK3* nested inspection).
+  - Clean dismissal: moving outside the union of active tooltip cards & triggers, pressing `Escape`, or clicking outside unwinds the stack cleanly without ever latching hover suppression.
+- **Flecs Safety:** `UIGraphEdge` computes bounding quads in its update system (never reading `from`/`to` transforms inside `OnSet`). Virtualized `UIScrollList`/`UITable` recycle slots inside their system pass with zero read-after-write hazards and zero leaked child entities.
 
 #### 2.] Example — `examples/main28.cpp` (*Path of Exile* Skill Tree & *Civilization VI* Strategy Empire Showcase)
+Designed with the same AAA visual polish, responsive `UIAnchor` layout, chromeless window/tab integration, and live `1–4` theme switcher established in `main27.cpp`:
 - Top mode switcher (`UISegmentedControl`) toggling seamlessly between two complete genre showcases:
-  1. ***Path of Exile* Passive Skill Tree:** Full-screen `UICanvas` (`minZoom = 0.25f`, `maxZoom = 2.0f`, `showGrid = true`) with **1,300+ circular/hex `UIButton` nodes** (`UILodVisibility` labels), **1,500+ `UIGraphEdge` connectors** (`Straight` & `QuadraticBezier` with locked dashes and animated allocated energy pulses), socketable Jewel `UIDropZone`s, live `UITextInput` search highlighter (`pulseSpeed > 0` + `canvas.focusOn`), and bottom `LiquidOrb` Life/Mana globes.
-  2. ***Civilization VI* Strategy HUD & Tech Tree:** Top `ImperialGold` yield bar with **lockable nested `UITooltip`s** (`lockAfterSeconds = 0.75f` / middle-click), right-side horizontal & variable-height `UIScrollList` city production queue, Empire Reports `UIWindow` containing a **10,000-row virtualized sortable `UITable`**, an orthogonal `UIGraphEdge(OrthogonalH, arrowHead = true)` Tech Tree in `UICanvas`, and bottom-right circular Next-Turn wheel + `UIToastStack` badges.
+  1. ***Path of Exile* Passive Skill Tree:** Full-screen `UICanvas` (`minZoom = 0.25f`, `maxZoom = 2.0f`, `showGrid = true`) with **1,300+ circular/hex `UIButton` nodes** (`UILodVisibility` labels), **1,500+ `UIGraphEdge` connectors** (`Straight` & `QuadraticBezier` with locked dashes and animated allocated energy pulses), socketable Jewel `UIDropZone`s (proving `UIDragDrop` + `escapeClipOnDrag` + `UICanvas` pan coexistence), live `UITextInput` search highlighter (`pulseSpeed > 0` + `canvas.focusOn`), and bottom `LiquidOrb` Life/Mana globes.
+  2. ***Civilization VI* Strategy HUD & Tech Tree:** Top `ImperialGold` yield bar with **lockable nested `UITooltip`s** (`lockAfterSeconds = 0.75f` / middle-click), right-side horizontal & variable-height `UIScrollList` city production queue, movable/resizable Empire Reports `UIWindow` containing a **10,000-row virtualized sortable `UITable`** (with live `UIFillParent` resize), an orthogonal `UIGraphEdge(OrthogonalH, arrowHead = true)` Tech Tree in `UICanvas`, and bottom-right circular Next-Turn wheel + `UIToastStack` badges.
 
 ---
 
@@ -413,21 +484,23 @@ Each phase below is self-contained, compiles cleanly on top of all previous phas
   - Add dirty-tracked sorting fast path so `Transparent2DPackage` skips CPU back-to-front sorting on frames with zero transparent Z/topology mutations.
 - **Budget & Batch Profiling:**
   - Audit `Transparent2DPackage` draw-batch counts, virtualized `UIScrollList`/`UIScrollMatrix`/`UITable` entity/slot reuse, and 1,500+ node `UICanvas` zoom/pan frame times against `MAX_MESHES_2D` (`16,384`), `MAX_TRANSFORMS_2D` (`16,384`), `MAX_CLIPS_2D` (`16,384`), and `MAX_FONT_GLYPHS` (`32,768`).
-- **Automated ECS Regression Suite:**
+- **Automated ECS Regression Suite (Locking In Every Real Bug Caught in Phases 1–7):**
   - Add headless ECS verification checks covering:
-    1. Flecs deferred-observer safety (rapid widget creation, `OnSet` reconfiguration, and destruction with zero crashes and zero leaked child entities).
-    2. `ClickBox2D` top-most Z occlusion, `blockPointer`/`passThroughHover`, and `ClickShape` (`Rect`/`Circle`/`Hexagon`).
-    3. `Clip2DMode` (`Intersect`/`Override`/`Unclipped`) propagation and runtime `AutoClip2D` subtree rebinding.
-    4. `UIFocus` cycling, `UIStack` auto-reflow, `UIDragDrop` `escapeClipOnDrag` + revert, and `UITable`/`UIScrollList`/`UIScrollMatrix` virtualization entity-count bounds.
+    1. **Flecs 4.1 Deferred-Observer Safety:** Rapid widget creation, `OnSet` reconfiguration, and destruction across all UI modules with zero crashes and zero leaked child entities.
+    2. **`AutoClip2D` + `ResolvedClip2D` Permanence:** Mutate `Mesh2D`/`Text2D` via `.set(...)` repeatedly inside a clipped container, then attach `Clip2DMode::Unclipped` and reparent -> assert `AutoClip2D` is never stripped and `ResolvedClip2D::clip` rebinds to `0` (and back on removal) in the same frame.
+    3. **`suppressHover` Non-Latching & Cooperative `UIDragDrop`:** Compose `UIButton` + `UIDraggable` on one entity -> assert single shared `ClickBox2D` (`UIButtonState::hit`), run full drag start -> move -> drop/cancel/remove -> assert `ClickBox2DState::suppressHover == false`, `UIInputContext::suppressHover == false`, `topHoverEntity` resumes immediately, and `escapeClipOnDrag` restores prior `Clip2D` & `positionZ`.
+    4. **`ClickBox2D` Occlusion & `EffectiveClip2D`:** Verify top-most Z occlusion, `blockPointer`/`passThroughHover`, `ClickShape` (`Rect`/`Circle`/`Hexagon`), `activeModal` Z-floor, and `topScrollTarget` wheel routing across overlapping `UIWindow`s.
+    5. **Tabbed Windows, Live Resize & Editable Text:** Verify `UIWindowManager` Z-stacking, `UIFillParent` resize propagation through `UIWindow` -> `UITabContainer` -> `UIScrollMatrix`/`UIScrollList`/`UIMultiLineTextField`/`UITable`, hidden inactive-tab clip occlusion, and `UIMultiLineTextField` wrapped-line click-to-caret + `Up`/`Down` navigation.
+    6. **Phase 7 Spatial, Virtualization & Nested Tooltips:** Verify `UIFocus` cycling, `UIStack` auto-reflow, `UICanvas` pan/zoom + `UILodVisibility`, locked nested `UITooltip` stack unwind, and strictly bounded entity counts for virtualized `UIScrollList`/`UIScrollMatrix`/`UITable` on 50,000+ rows.
 
 #### 2.] Example — `examples/main29.cpp` (Live Stress Benchmark & Regression Verification Dashboard)
 - Interactive stress-test harness displaying live frame time, ECS tick time, and active `Mesh2D`/`Transform2D`/`Clip2D`/`Glyph` budget bars (`UIProgressBar`) with one-click presets:
   - *50,000-Row Virtualized `UITable`*
   - *576-Cell Quad Stash `UIScrollMatrix`*
   - *1,500-Node / 1,800-Edge `UICanvas` Pan/Zoom*
-  - *12 Overlapping Frosted-Glass `UIWindow`s*
+  - *12 Overlapping Frosted-Glass Tabbed `UIWindow`s (Live Resize + Drag-Drop)*
   - *Rapid Widget Create/Rebuild/Destroy Churn*
-- Supports a `--verify` CLI flag (or in-app "Run Regression Suite" button) that executes all automated ECS regression checks and prints a pass/fail summary.
+- Supports a `--verify` CLI flag (or in-app "Run Regression Suite" button) that executes all 6 automated ECS regression test groups and prints a pass/fail summary.
 
 ---
 
@@ -460,7 +533,8 @@ src/component/ & src/module/ (Ordered by Phase)
   Phase 4: UIPopup (UIPopup/UIContextMenu/UIModal), UITooltip, UIDropdown (UIDropdown/UIStepper/UISegmentedControl),
            UITabContainer, UICollapsible
   Phase 5: UIGauge (UIProgressBar/UIRadialGauge), UIToastStack
-  Phase 6: UIWindow (UIWindow/UIWindowManager), UIScrollMatrix (refined), UIDragDrop (refined), UITooltip (compare)
+  Phase 6: Clip2D (ResolvedClip2D permanence), UIWindow (UIWindow/UIWindowManager), UITabContainer (AAA styles/resize),
+           UIMultiLineTextField, UIScrollMatrix (refined), UIDragDrop (refined), UITooltip (compare)
   Phase 7: UICanvas, UIGraphEdge, UIScrollList (refined), UITable, UITooltip (locking/nested)
   Phase 8: Transparent2DPackage optimization + automated regression suite
 ```
@@ -475,7 +549,7 @@ src/component/ & src/module/ (Ordered by Phase)
    - `UIWindow` (click-to-raise Z-order, draggable title bar, resize)
 3. **Layout, Anchoring & Motion:**
    - `UIAnchor`, `UITween`
-   - `UIStack`, `UICollapsible`, `UITabContainer`, `UIScrollList`, `UIScrollMatrix`, `UITable`, `UICanvas`
+   - `UIStack`, `UICollapsible`, `UITabContainer`, `UIScrollList`, `UIScrollMatrix`, `UIMultiLineTextField`, `UITable`, `UICanvas`
 4. **Interactive Widgets:**
    - `UIPanel`, `UILabel`, `UIButton`, `UIToggle`, `UISlider`, `UIGauge`, `UITextInput`, `UIDropdown`, `UIKeybindCapture`, `UIGraphEdge`
 5. **Cross-Widget Interactions & Floating Feedback:**
@@ -493,9 +567,9 @@ Before any Phase or `UI*` component/module is considered complete, it must satis
 1. **Flecs 4.1 Lifecycle & Zero-Flicker Safety:** Uses the Dirty-Tag Observer Pair + `.immediate().run(...)` `PreUpdate` Build System + single multi-term `OnRemove` observer; zero read-after-write inside observers/deferred systems; post-spawn layout deferred to `OnUpdate`; zero re-entrant `OnSet` loops.
 2. **Entity-Tree Cleanliness:** Owns only the child handles recorded in `Component::UI*State`; never calls blind `e.children(destruct)`; cleans up cleanly on `OnRemove` / entity destruction.
 3. **Theme + Override Duality:** Works out-of-the-box with zero pipeline/asset boilerplate via `UITheme` (auto-routing opaque vs translucent surfaces to Pass 1 vs Pass 2), while honoring explicit per-widget overrides.
-4. **Clipping & Escape Compliance:** Works inside nested `UIScrollList`, `UIScrollMatrix`, `UIWindow`, and `UICanvas` via `Clip2DMode::Intersect`, and cleanly breaks out via `Clip2DMode::Override` / `Unclipped` for `Move`-dragged items, popups, dropdowns, and tooltips.
-5. **Zero-Rebuild Hot Path:** Hover, press, drag, clip escape, scroll, value change, and animation never tear down or recreate child entities.
-6. **AAA Visual Polish:** Crisp anti-aliased SDF edges and analytical UV-footprint + 4-tap RGSS SDF text at all sizes/zooms (including 8–14 px small text), proportional small-text drop shadows, bevel rim & soft shadow/glow support, single-draw textured+bordered icons (`Mesh2D::extra`), sRGB dithering, exact Pass 2 glassmorphism, and smooth exponential transitions.
-7. **Input Hygiene:** Respects `UIInputContext::activeModal`, top-most Z occlusion, `enabled = false`, popup anchor/submenu outside-click guards (`ignoreAnchorOutsideClick` / `isPointInsideExtra`), and sets `pointerOverUI` / `keyboardCapturedByUI` accurately so 3D cameras and gameplay never conflict with UI.
+4. **Clipping & Escape Compliance:** Works inside nested `UIScrollList`, `UIScrollMatrix`, `UIWindow`, and `UICanvas` via `Clip2DMode::Intersect`, never overwrites user `Mesh2D::clip`/`Text2D::clip` (preserving `AutoClip2D` + `ResolvedClip2D` permanence across `.set(...)` mutations), and cleanly breaks out via `Clip2DMode::Override` / `Unclipped` for `Move`-dragged items, popups, dropdowns, and tooltips.
+5. **Zero-Rebuild Hot Path:** Hover, press, drag, clip escape, scroll, value change, live resize (`UIFillParent`), and animation never tear down or recreate child entities.
+6. **AAA Visual Polish:** Crisp anti-aliased SDF edges and analytical UV-footprint + 4-tap RGSS SDF text at all sizes/zooms (including 8–14 px small text), proportional small-text drop shadows, bevel rim & soft shadow/glow support, single-draw textured+bordered icons (`Mesh2D::extra`), sRGB dithering, exact Pass 2 glassmorphism, zero box-in-box window/tab clutter, and smooth exponential transitions.
+7. **Input Hygiene & Zero Flag Latches:** Respects `UIInputContext::activeModal`, top-most Z occlusion, `topScrollTarget`, `enabled = false`, cooperative `ClickBox2D` sharing (no same-Z sibling fighting), popup anchor/submenu outside-click guards (`ignoreAnchorOutsideClick` / `isPointInsideExtra`), full click-to-caret/keyboard ergonomics on text inputs, and single-source-of-truth transient flags (`suppressHover`, `pointerOverUI`, `keyboardCapturedByUI`) that never latch.
 8. **Generic Composition (for Containers):** Accepts arbitrary entities/components via slot callbacks (`createItem` / `items` / `createContent`) or direct `UILayoutItem` children with zero assumptions about child widget types.
 9. **Phase Example & Budget Discipline:** Every phase ships with its runnable `examples/mainXX.cpp` covering all features introduced/extended in that phase, keeps all prior examples working, and keeps virtualized GPU counts bounded regardless of dataset size.
