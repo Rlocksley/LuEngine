@@ -12,6 +12,7 @@ UIAnchor.hpp
 UIFocus.hpp
 UITween.hpp
 UIPopup.hpp
+UIWindow.hpp
 UITooltip.hpp
 UIDropdown.hpp
 UITabContainer.hpp
@@ -26,6 +27,7 @@ UIGauge.hpp
 UIKeybindCapture.hpp
 UIScrollList.hpp
 UIScrollMatrix.hpp
+UIMultiLineTextField.hpp
 UIDragDrop.hpp
 UITextInput.hpp
 UIToastStack.hpp

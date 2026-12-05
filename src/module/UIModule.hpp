@@ -5,6 +5,7 @@
 #include "UIFocusModule.hpp"
 #include "UITweenModule.hpp"
 #include "UIPopupModule.hpp"
+#include "UIWindowModule.hpp"
 #include "UITabContainerModule.hpp"
 #include "UICollapsibleModule.hpp"
 #include "UIStackModule.hpp"
@@ -18,6 +19,7 @@
 #include "UIKeybindCaptureModule.hpp"
 #include "UIScrollListModule.hpp"
 #include "UIScrollMatrixModule.hpp"
+#include "UIMultiLineTextFieldModule.hpp"
 #include "UIDragDropModule.hpp"
 #include "UITextInputModule.hpp"
 #include "UITooltipModule.hpp"
@@ -36,11 +38,13 @@ struct UIModule {
 
         // 2. Containers & Overlays FIRST (so .immediate().run() PreUpdate builds settle before leaf widgets)
         world.import<UIPopup>();
+        world.import<UIWindow>();
         world.import<UITabContainer>();
         world.import<UICollapsible>();
         world.import<UIStack>();
         world.import<UIScrollList>();
         world.import<UIScrollMatrix>();
+        world.import<UIMultiLineTextField>();
 
         // 3. Composite & Leaf Interactive Widgets (UIDropdown before UIButton so trigger/stepper buttons build same frame)
         world.import<UIPanel>();

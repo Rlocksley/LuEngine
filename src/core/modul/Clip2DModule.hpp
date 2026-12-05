@@ -44,20 +44,17 @@ namespace Lu::Module {
 
         // Rebinds descendant AutoClip2D Mesh2D/Text2D leaves without rebuilding widgets,
         // stopping at any deeper Clip2D boundary that owns its own subtree.
+        // Writes strictly to ResolvedClip2D so user-side Mesh2D::clip / Text2D::clip stays 0
+        // and AutoClip2D is never stripped by subsequent .set<Mesh2D>() / .set<Text2D>() updates.
         // Only called from systems (after deferred observer commands have flushed).
         inline void rebindSubtreeAutoClips(flecs::entity node, flecs::entity resolvedClip, const bool checkSelf = true) {
             if (checkSelf && node.has<Component::AutoClip2D>()) {
-                if (auto* m = node.try_get_mut<Component::Mesh2D>()) {
-                    if (m->clip != resolvedClip) {
-                        m->clip = resolvedClip;
-                        node.add<Component::Mesh2DGpuDirty>();
-                    }
-                }
-                if (auto* t = node.try_get_mut<Component::Text2D>()) {
-                    if (t->clip != resolvedClip) {
-                        t->clip = resolvedClip;
-                        node.add<Component::Text2DGpuDirty>();
-                    }
+                const auto* cur = node.try_get<Component::ResolvedClip2D>();
+                const flecs::entity prevClip = cur ? cur->clip : flecs::entity{};
+                if (!cur || prevClip != resolvedClip) {
+                    node.set<Component::ResolvedClip2D>({resolvedClip});
+                    if (node.has<Component::Mesh2D>()) node.add<Component::Mesh2DGpuDirty>();
+                    if (node.has<Component::Text2D>()) node.add<Component::Text2DGpuDirty>();
                 }
             }
             node.children([&](flecs::entity child) {
@@ -72,6 +69,7 @@ namespace Lu::Module {
             world.component<Component::Clip2D>();
             world.component<Component::EffectiveClip2D>();
             world.component<Component::AutoClip2D>();
+            world.component<Component::ResolvedClip2D>();
             world.component<Component::Clip2DSubtreeDirty>();
 
             // Deferred-safe observer: never walks children or reads newly added components here.
@@ -94,6 +92,14 @@ namespace Lu::Module {
                 .each([](flecs::entity e, const Component::Clip2D&) {
                     e.remove<Component::EffectiveClip2D>();
                     GetChannel().send(EcsRequest::DestroyClip2D{e.id()});
+                    e.add<Component::Clip2DSubtreeDirty>();
+                });
+
+            // Reparenting a 2D subtree into a different clipped container rebinds its AutoClip2D leaves cleanly.
+            world.observer<const flecs::Parent>()
+                .with<Component::Transform2D>().filter()
+                .event(flecs::OnSet)
+                .each([](flecs::entity e, const flecs::Parent&) {
                     e.add<Component::Clip2DSubtreeDirty>();
                 });
 

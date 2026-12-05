@@ -16,23 +16,28 @@ namespace Module {
         Text2D(flecs::world& world){
             world.component<Component::Text2D>();
             world.component<Component::AutoClip2D>();
+            world.component<Component::ResolvedClip2D>();
 
-            // Inherit the nearest ancestor Clip2D when the Text2D has no explicit clip, and mark with AutoClip2D
-            // so dynamic Clip2D add/remove/mode changes rebind automatically.
-            world.observer<Component::Text2D, const Component::Clip2D*>()
+            // Inherit the nearest ancestor Clip2D when the Text2D has no explicit manual clip, and mark with
+            // AutoClip2D + ResolvedClip2D. Never overwrite text.clip so subsequent .set<Text2D>(copy) text/color
+            // mutations keep text.clip == 0 and never strip AutoClip2D.
+            world.observer<const Component::Text2D, const Component::Clip2D*>()
                 .term_at(1).up().optional()
                 .event(flecs::OnAdd)
                 .event(flecs::OnSet)
-                .each([](flecs::iter& it, size_t row, Component::Text2D& text, const Component::Clip2D* ancestorClip) {
+                .each([](flecs::iter& it, size_t row, const Component::Text2D& text, const Component::Clip2D* ancestorClip) {
                     auto entity = it.entity(row);
                     if (text.clip.id() != 0) {
                         entity.remove<Component::AutoClip2D>();
+                        entity.remove<Component::ResolvedClip2D>();
                         return;
                     }
                     entity.add<Component::AutoClip2D>();
-                    if (ancestorClip == nullptr || ancestorClip->mode == Component::Clip2DMode::Unclipped) return;
-                    text.clip = it.src(1);
-                    entity.add<Component::Text2DGpuDirty>();
+                    const flecs::entity resolved =
+                        (ancestorClip == nullptr || ancestorClip->mode == Component::Clip2DMode::Unclipped)
+                            ? flecs::entity{}
+                            : it.src(1);
+                    entity.set<Component::ResolvedClip2D>({resolved});
                 });
 
             // Text added / changed while the parent has a Transform2D and a Transform2DGpu
@@ -74,9 +79,15 @@ namespace Module {
                             
                             if (parent.is_valid() && parent.has<Component::Transform2D>() && parent.has<Component::Transform2DGpu>() &&
                                 text.font && text.pipeline) {
+                                flecs::entity_t clipId = text.clip.id();
+                                if (clipId == 0) {
+                                    if (const auto* rc = entity.try_get<Component::ResolvedClip2D>()) {
+                                        clipId = rc->clip.id();
+                                    }
+                                }
                                 requests.push_back(EcsRequest::CreateText{
                                     parent.id(), entity.id(), text.font.id(), text.pipeline.id(),
-                                    text.text, text.color, text.size, text.lineSpacing, text.align, text.maxWidth, text.clip.id()});
+                                    text.text, text.color, text.size, text.lineSpacing, text.align, text.maxWidth, clipId});
                             }
                             entity.remove<Component::Text2DGpuDirty>();
                         }

@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "UIDragDrop.hpp"
+#include "UIButton.hpp"
+#include "UIWindow.hpp"
 #include "ClickBox2D.hpp"
 #include "component/Clip2D.hpp"
 #include "component/Transform2D.hpp"
@@ -43,6 +45,12 @@ inline const Component::WorldTransform2D* findAncestorWorldTransform2D(flecs::en
     return nullptr;
 }
 
+inline uint32_t computeLocalZForWorldLayer(flecs::entity e, const uint32_t targetWorldZ) {
+    const auto* pw = findAncestorWorldTransform2D(e);
+    const uint32_t parentZ = pw ? pw->positionZ : 0u;
+    return (targetWorldZ > parentZ) ? (targetWorldZ - parentZ) : 0u;
+}
+
 inline bool isDescendantOrSelf(flecs::entity candidate, flecs::entity ancestor) {
     for (flecs::entity cur = candidate; cur.is_valid(); cur = cur.parent()) {
         if (cur == ancestor) return true;
@@ -63,6 +71,58 @@ inline glm::vec2 clampMoveBounds(glm::vec2 pos, const glm::vec4& bounds) {
     return pos;
 }
 
+// Cooperative hit-box sharing: if the draggable entity already owns a UIButtonState::hit,
+// share that ClickBox2D instead of spawning a competing same-Z ClickBox2D.
+inline flecs::entity resolveDraggableHit(flecs::world w, flecs::entity e,
+                                         const Component::UIDraggable& d,
+                                         Component::UIDraggableState& state) {
+    if (const auto* bs = e.try_get<Component::UIButtonState>(); bs && bs->hit.id() != 0 && bs->hit.is_alive()) {
+        if (state.hit.id() != 0) destroyEntity(state.hit);
+        return bs->hit;
+    }
+    const glm::vec2 targetHitSize = effectiveHitSize(d);
+    if (state.hit.id() == 0 || !state.hit.is_alive()) {
+        state.hit = w.entity().set(flecs::Parent{e})
+            .set<Component::ClickBox2D>({.position = d.hitOffset, .size = targetHitSize, .enabled = d.enabled});
+    } else if (const auto* curHit = state.hit.try_get<Component::ClickBox2D>()) {
+        if (curHit->position != d.hitOffset || curHit->size != targetHitSize || curHit->enabled != d.enabled) {
+            auto updated = *curHit;
+            updated.position = d.hitOffset;
+            updated.size = targetHitSize;
+            updated.enabled = d.enabled;
+            state.hit.set<Component::ClickBox2D>(updated);
+        }
+    }
+    return state.hit;
+}
+
+inline void applyClipEscape(flecs::entity e, const Component::UIDraggable& d, Component::UIDraggableState& state) {
+    if (!d.escapeClipOnDrag || state.escapedClip || !e.is_alive()) return;
+    if (const auto* existing = e.try_get<Component::Clip2D>()) {
+        state.hadPriorClip = true;
+        state.priorClip = *existing;
+    } else {
+        state.hadPriorClip = false;
+    }
+    e.set<Component::Clip2D>({.mode = Component::Clip2DMode::Unclipped});
+    e.add<Component::Clip2DSubtreeDirty>();
+    state.escapedClip = true;
+}
+
+inline void restoreClipEscape(flecs::entity e, Component::UIDraggableState& state) {
+    if (!state.escapedClip) return;
+    if (e.is_alive()) {
+        if (state.hadPriorClip) {
+            e.set<Component::Clip2D>(state.priorClip);
+        } else if (e.has<Component::Clip2D>()) {
+            e.remove<Component::Clip2D>();
+        }
+        e.add<Component::Clip2DSubtreeDirty>();
+    }
+    state.escapedClip = false;
+    state.hadPriorClip = false;
+}
+
 inline void destroyDraggableParts(Component::UIDraggableState& state) {
     destroyEntity(state.visualBack);
     state.visualBackMesh = flecs::entity{};
@@ -78,22 +138,22 @@ inline void buildDraggableParts(flecs::entity e, const Component::UIDraggable& d
 
     if (d.mesh2.id() != 0 && d.meshPipeline2.id() != 0) {
         state.visualBack = w.entity().set(flecs::Parent{e})
-            .set<Component::Transform2D>({.position={-12.f, -12.f}, .positionZ=0, .scale=d.size + glm::vec2(24.f)})
+            .set<Component::Transform2D>({.position = {-12.f, -12.f}, .positionZ = 0, .scale = d.size + glm::vec2(24.f)})
             .add<Component::Transform2DGpu>();
         state.visualBackMesh = w.entity().set(flecs::Parent{state.visualBack}).set(Component::Mesh2D{
-            .mesh=d.mesh2, .pipeline=d.meshPipeline2,
-            .color=d.mesh2Color, .params=d.mesh2Param
+            .mesh = d.mesh2, .pipeline = d.meshPipeline2,
+            .color = d.mesh2Color, .params = d.mesh2Param
         });
         state.appliedMesh2Color = d.mesh2Color;
     }
 
     if (d.mesh.id() != 0 && d.meshPipeline.id() != 0) {
         state.visualBody = w.entity().set(flecs::Parent{e})
-            .set<Component::Transform2D>({.positionZ=1, .scale=d.size})
+            .set<Component::Transform2D>({.positionZ = 1, .scale = d.size})
             .add<Component::Transform2DGpu>();
         state.visualBodyMesh = w.entity().set(flecs::Parent{state.visualBody}).set(Component::Mesh2D{
-            .mesh=d.mesh, .pipeline=d.meshPipeline, .texture=d.texture,
-            .color=d.color, .uvRect=d.uvRect, .params=d.meshParams
+            .mesh = d.mesh, .pipeline = d.meshPipeline, .texture = d.texture,
+            .color = d.color, .uvRect = d.uvRect, .params = d.meshParams
         });
         state.appliedColor = d.color;
     }
@@ -102,14 +162,17 @@ inline void buildDraggableParts(flecs::entity e, const Component::UIDraggable& d
         state.textTransform = w.entity().set(flecs::Parent{e})
             .set(d.textTransform).add<Component::Transform2DGpu>();
         w.entity().set(flecs::Parent{state.textTransform}).set(Component::Text2D{
-            .text=d.text, .font=d.font, .pipeline=d.fontPipeline,
-            .color=d.textColor, .size=d.fontSize,
-            .lineSpacing=d.lineSpacing, .align=d.align, .maxWidth=d.maxWidth
+            .text = d.text, .font = d.font, .pipeline = d.fontPipeline,
+            .color = d.textColor, .size = d.fontSize,
+            .lineSpacing = d.lineSpacing, .align = d.align, .maxWidth = d.maxWidth
         });
     }
 
-    state.hit = w.entity().set(flecs::Parent{e})
-        .set<Component::ClickBox2D>({.position=d.hitOffset, .size=effectiveHitSize(d), .enabled=d.enabled});
+    // Only spawn own ClickBox2D when not composed with UIButton (otherwise share UIButtonState::hit)
+    if (!e.has<Component::UIButton>()) {
+        state.hit = w.entity().set(flecs::Parent{e})
+            .set<Component::ClickBox2D>({.position = d.hitOffset, .size = effectiveHitSize(d), .enabled = d.enabled});
+    }
 }
 
 inline void destroyDropZoneParts(Component::UIDropZoneState& state) {
@@ -126,22 +189,22 @@ inline void buildDropZoneParts(flecs::entity e, const Component::UIDropZone& z, 
 
     if (z.mesh2.id() != 0 && z.meshPipeline2.id() != 0) {
         state.visualBack = w.entity().set(flecs::Parent{e})
-            .set<Component::Transform2D>({.position={-12.f, -12.f}, .positionZ=0, .scale=z.size + glm::vec2(24.f)})
+            .set<Component::Transform2D>({.position = {-12.f, -12.f}, .positionZ = 0, .scale = z.size + glm::vec2(24.f)})
             .add<Component::Transform2DGpu>();
         state.visualBackMesh = w.entity().set(flecs::Parent{state.visualBack}).set(Component::Mesh2D{
-            .mesh=z.mesh2, .pipeline=z.meshPipeline2,
-            .color=z.mesh2Color, .params=z.mesh2Param
+            .mesh = z.mesh2, .pipeline = z.meshPipeline2,
+            .color = z.mesh2Color, .params = z.mesh2Param
         });
         state.appliedMesh2Color = z.mesh2Color;
     }
 
     if (z.mesh.id() != 0 && z.meshPipeline.id() != 0) {
         state.visualBody = w.entity().set(flecs::Parent{e})
-            .set<Component::Transform2D>({.positionZ=1, .scale=z.size})
+            .set<Component::Transform2D>({.positionZ = 1, .scale = z.size})
             .add<Component::Transform2DGpu>();
         state.visualBodyMesh = w.entity().set(flecs::Parent{state.visualBody}).set(Component::Mesh2D{
-            .mesh=z.mesh, .pipeline=z.meshPipeline, .texture=z.texture,
-            .color=z.color, .uvRect=z.uvRect, .params=z.meshParams
+            .mesh = z.mesh, .pipeline = z.meshPipeline, .texture = z.texture,
+            .color = z.color, .uvRect = z.uvRect, .params = z.meshParams
         });
         state.appliedColor = z.color;
         state.appliedParams = z.meshParams;
@@ -151,9 +214,9 @@ inline void buildDropZoneParts(flecs::entity e, const Component::UIDropZone& z, 
         state.textTransform = w.entity().set(flecs::Parent{e})
             .set(z.textTransform).add<Component::Transform2DGpu>();
         w.entity().set(flecs::Parent{state.textTransform}).set(Component::Text2D{
-            .text=z.text, .font=z.font, .pipeline=z.fontPipeline,
-            .color=z.textColor, .size=z.fontSize,
-            .lineSpacing=z.lineSpacing, .align=z.align, .maxWidth=z.maxWidth
+            .text = z.text, .font = z.font, .pipeline = z.fontPipeline,
+            .color = z.textColor, .size = z.fontSize,
+            .lineSpacing = z.lineSpacing, .align = z.align, .maxWidth = z.maxWidth
         });
     }
 }
@@ -198,12 +261,13 @@ inline flecs::entity spawnGhost(flecs::world& w, flecs::entity source,
                                 const Component::WorldTransform2D& world2D, glm::vec2 initialPos) {
     auto ghost = w.entity()
         .set<Component::Transform2D>({
-            .position=initialPos,
-            .positionZ=d.dragLayer,
-            .rotation=world2D.rotation,
-            .scale=world2D.scale * d.ghostScale
+            .position = initialPos,
+            .positionZ = d.dragLayer,
+            .rotation = world2D.rotation,
+            .scale = world2D.scale * d.ghostScale
         })
-        .add<Component::Transform2DGpu>();
+        .add<Component::Transform2DGpu>()
+        .set<Component::Clip2D>({.mode = Component::Clip2DMode::Unclipped});
 
     if (d.createGhost) {
         d.createGhost(ghost, source, d.size);
@@ -218,21 +282,21 @@ inline flecs::entity spawnGhost(flecs::world& w, flecs::entity source,
             glm::vec4 c2 = (d.dragMesh2Color.a >= 0.f) ? d.dragMesh2Color : d.mesh2Color;
             c2.a *= d.ghostAlpha;
             auto back = w.entity().set(flecs::Parent{ghost})
-                .set<Component::Transform2D>({.position={-12.f, -12.f}, .positionZ=0, .scale=d.size + glm::vec2(24.f)})
+                .set<Component::Transform2D>({.position = {-12.f, -12.f}, .positionZ = 0, .scale = d.size + glm::vec2(24.f)})
                 .add<Component::Transform2DGpu>();
             w.entity().set(flecs::Parent{back}).set(Component::Mesh2D{
-                .mesh=d.mesh2, .pipeline=d.meshPipeline2, .color=c2, .params=d.mesh2Param
+                .mesh = d.mesh2, .pipeline = d.meshPipeline2, .color = c2, .params = d.mesh2Param
             });
         }
         if (d.mesh.id() != 0 && meshPipe.id() != 0) {
             glm::vec4 bodyColor = (d.dragColor.a >= 0.f) ? d.dragColor : d.color;
             bodyColor.a *= d.ghostAlpha;
             auto body = w.entity().set(flecs::Parent{ghost})
-                .set<Component::Transform2D>({.positionZ=1, .scale=d.size})
+                .set<Component::Transform2D>({.positionZ = 1, .scale = d.size})
                 .add<Component::Transform2DGpu>();
             w.entity().set(flecs::Parent{body}).set(Component::Mesh2D{
-                .mesh=d.mesh, .pipeline=meshPipe, .texture=d.texture,
-                .color=bodyColor, .uvRect=d.uvRect, .params=d.meshParams
+                .mesh = d.mesh, .pipeline = meshPipe, .texture = d.texture,
+                .color = bodyColor, .uvRect = d.uvRect, .params = d.meshParams
             });
         }
         if (!d.text.empty() && d.font.id() != 0 && fontPipe.id() != 0) {
@@ -241,15 +305,14 @@ inline flecs::entity spawnGhost(flecs::world& w, flecs::entity source,
             auto txtT = w.entity().set(flecs::Parent{ghost})
                 .set(d.textTransform).add<Component::Transform2DGpu>();
             w.entity().set(flecs::Parent{txtT}).set(Component::Text2D{
-                .text=d.text, .font=d.font, .pipeline=fontPipe,
-                .color=txtColor, .size=d.fontSize,
-                .lineSpacing=d.lineSpacing, .align=d.align, .maxWidth=d.maxWidth
+                .text = d.text, .font = d.font, .pipeline = fontPipe,
+                .color = txtColor, .size = d.fontSize,
+                .lineSpacing = d.lineSpacing, .align = d.align, .maxWidth = d.maxWidth
             });
         }
         return ghost;
     }
 
-    // Fallback when UIDraggable wraps an existing widget (e.g. UIButton) or custom visual children.
     cloneVisualSubtree(w, source, ghost, d.ghostAlpha, d.ghostMeshPipeline, d.ghostFontPipeline, state.hit);
     return ghost;
 }
@@ -269,19 +332,23 @@ inline void syncDropZoneVisual(const Component::UIDropZone& z, Component::UIDrop
         if (targetColor != state.appliedColor || targetParams != state.appliedParams) {
             state.appliedColor = targetColor;
             state.appliedParams = targetParams;
-            auto mesh = state.visualBodyMesh.get<Component::Mesh2D>();
-            mesh.color = targetColor;
-            mesh.params = targetParams;
-            state.visualBodyMesh.set<Component::Mesh2D>(mesh);
+            if (const auto* cur = state.visualBodyMesh.try_get<Component::Mesh2D>()) {
+                auto mesh = *cur;
+                mesh.color = targetColor;
+                mesh.params = targetParams;
+                state.visualBodyMesh.set<Component::Mesh2D>(mesh);
+            }
         }
     }
     if (state.visualBackMesh.id() != 0 && state.visualBackMesh.is_alive()) {
         const glm::vec4 targetBack = (z.hovered && z.accepted) ? z.hoverMesh2Color : z.mesh2Color;
         if (targetBack != state.appliedMesh2Color) {
             state.appliedMesh2Color = targetBack;
-            auto mesh = state.visualBackMesh.get<Component::Mesh2D>();
-            mesh.color = targetBack;
-            state.visualBackMesh.set<Component::Mesh2D>(mesh);
+            if (const auto* cur = state.visualBackMesh.try_get<Component::Mesh2D>()) {
+                auto mesh = *cur;
+                mesh.color = targetBack;
+                state.visualBackMesh.set<Component::Mesh2D>(mesh);
+            }
         }
     }
 }
@@ -293,18 +360,22 @@ inline void syncDraggableVisual(const Component::UIDraggable& d, Component::UIDr
         else if ((d.hovered || d.pressed) && d.hoverColor.a >= 0.f) targetColor = d.hoverColor;
         if (targetColor != state.appliedColor) {
             state.appliedColor = targetColor;
-            auto mesh = state.visualBodyMesh.get<Component::Mesh2D>();
-            mesh.color = targetColor;
-            state.visualBodyMesh.set<Component::Mesh2D>(mesh);
+            if (const auto* cur = state.visualBodyMesh.try_get<Component::Mesh2D>()) {
+                auto mesh = *cur;
+                mesh.color = targetColor;
+                state.visualBodyMesh.set<Component::Mesh2D>(mesh);
+            }
         }
     }
     if (state.visualBackMesh.id() != 0 && state.visualBackMesh.is_alive()) {
         const glm::vec4 targetBack = (d.dragging && d.dragMesh2Color.a >= 0.f) ? d.dragMesh2Color : d.mesh2Color;
         if (targetBack != state.appliedMesh2Color) {
             state.appliedMesh2Color = targetBack;
-            auto mesh = state.visualBackMesh.get<Component::Mesh2D>();
-            mesh.color = targetBack;
-            state.visualBackMesh.set<Component::Mesh2D>(mesh);
+            if (const auto* cur = state.visualBackMesh.try_get<Component::Mesh2D>()) {
+                auto mesh = *cur;
+                mesh.color = targetBack;
+                state.visualBackMesh.set<Component::Mesh2D>(mesh);
+            }
         }
     }
 }
@@ -334,98 +405,112 @@ inline void resetContextOnDraggableRemoval(flecs::entity e) {
         if (auto* cb = tryGetMut<Component::ClickBox2DState>(w)) {
             cb->suppressHover = false;
         }
+        if (auto* ui = tryGetMut<Component::UIInputContext>(w)) {
+            ui->suppressHover = false;
+        }
     }
 }
 
 } // namespace Detail
 
 // Drag and drop module for 2D entities (UIDraggable + UIDropZone).
-// Imports ClickBox2D and runs in flecs::PostUpdate after "Update ClickBox2D" so press/release/hover
-// states are processed in the same frame with zero lag.
+// Imports ClickBox2D and runs in flecs::PostUpdate after "Update ClickBox2D".
 struct UIDragDrop {
     explicit UIDragDrop(flecs::world& world) {
         world.component<Component::UIDraggable>();
         world.component<Component::UIDraggableState>();
+        world.component<Component::UIDraggableDirty>();
         world.component<Component::UIDropZone>();
         world.component<Component::UIDropZoneState>();
+        world.component<Component::UIDropZoneDirty>();
         world.component<Component::UIDragDropContext>().add(flecs::Singleton);
         world.set<Component::UIDragDropContext>({});
 
         world.import<ClickBox2D>();
 
-        // ---- UIDraggable lifecycle -----------------------------------------------------------------
-        world.observer<const Component::UIDraggable>()
-            .with<Component::Transform2D>().filter()
-            .event(flecs::OnSet)
-            .each([](flecs::entity e, const Component::UIDraggable& d) {
-                Component::UIDraggableState state;
-                if (auto* prev = Detail::tryGetMut<Component::UIDraggableState>(e)) {
-                    state.originPosition = prev->originPosition;
-                    state.hasOrigin = prev->hasOrigin;
-                    state.startPosition = prev->startPosition;
-                    state.startLayer = prev->startLayer;
-                    Detail::destroyDraggableParts(*prev);
-                }
-                if (!state.hasOrigin) {
-                    state.originPosition = e.get<Component::Transform2D>().position;
-                    state.hasOrigin = true;
-                }
-                Detail::buildDraggableParts(e, d, state);
-                e.set<Component::UIDraggableState>(state);
-            });
+        // ---- UIDraggable lifecycle (Dirty-Tag + immediate PreUpdate build) -------------------------
+        world.observer<const Component::UIDraggable>().with<Component::Transform2D>().filter().event(flecs::OnSet)
+            .each([](flecs::entity e, const Component::UIDraggable&) { e.add<Component::UIDraggableDirty>(); });
+        world.observer().with<Component::UIDraggable>().filter().with<Component::Transform2D>().event(flecs::OnAdd)
+            .each([](flecs::entity e) { e.add<Component::UIDraggableDirty>(); });
 
-        world.observer<const Component::Transform2D>()
-            .with<Component::UIDraggable>().filter()
-            .without<Component::UIDraggableState>()
-            .event(flecs::OnAdd)
-            .each([](flecs::entity e, const Component::Transform2D& t) {
-                if (const auto* d = e.try_get<Component::UIDraggable>()) {
+        world.system<const Component::UIDraggable, const Component::Transform2D>("Build UIDraggable")
+            .with<Component::UIDraggableDirty>()
+            .kind(flecs::PreUpdate)
+            .immediate()
+            .run([](flecs::iter& it) {
+                struct Pending { flecs::entity e; Component::UIDraggable d; Component::Transform2D tr; };
+                std::vector<Pending> batch;
+                while (it.next()) {
+                    auto ds  = it.field<const Component::UIDraggable>(0);
+                    auto trs = it.field<const Component::Transform2D>(1);
+                    for (size_t i = 0; i < it.count(); ++i) batch.push_back({it.entity(i), ds[i], trs[i]});
+                }
+                for (auto& item : batch) {
+                    if (!item.e.is_alive()) continue;
                     Component::UIDraggableState state;
-                    state.originPosition = t.position;
-                    state.hasOrigin = true;
-                    Detail::buildDraggableParts(e, *d, state);
-                    e.set<Component::UIDraggableState>(state);
+                    if (auto* prev = item.e.try_get_mut<Component::UIDraggableState>()) {
+                        state.originPosition = prev->originPosition;
+                        state.hasOrigin      = prev->hasOrigin;
+                        state.startPosition  = prev->startPosition;
+                        state.startLayer     = prev->startLayer;
+                        state.escapedClip    = prev->escapedClip;
+                        state.hadPriorClip   = prev->hadPriorClip;
+                        state.priorClip      = prev->priorClip;
+                        Detail::destroyDraggableParts(*prev);
+                    }
+                    if (!state.hasOrigin) {
+                        state.originPosition = item.tr.position;
+                        state.hasOrigin = true;
+                    }
+                    Detail::buildDraggableParts(item.e, item.d, state);
+                    item.e.set<Component::UIDraggableState>(state);
+                    item.e.remove<Component::UIDraggableDirty>();
                 }
             });
 
-        world.observer<const Component::UIDraggable>()
-            .event(flecs::OnRemove)
-            .each([](flecs::entity e, const Component::UIDraggable&) {
+        world.observer<const Component::Transform2D, const Component::UIDraggable>().event(flecs::OnRemove)
+            .each([](flecs::entity e, const Component::Transform2D&, const Component::UIDraggable&) {
                 Detail::resetContextOnDraggableRemoval(e);
                 if (auto* state = Detail::tryGetMut<Component::UIDraggableState>(e)) {
+                    Detail::restoreClipEscape(e, *state);
                     Detail::destroyDraggableParts(*state);
                 }
                 e.remove<Component::UIDraggableState>();
+                e.remove<Component::UIDraggableDirty>();
             });
 
-        // ---- UIDropZone lifecycle ------------------------------------------------------------------
-        world.observer<const Component::UIDropZone>()
-            .with<Component::Transform2D>().filter()
-            .event(flecs::OnSet)
-            .each([](flecs::entity e, const Component::UIDropZone& z) {
-                Component::UIDropZoneState state;
-                if (auto* prev = Detail::tryGetMut<Component::UIDropZoneState>(e)) {
-                    Detail::destroyDropZoneParts(*prev);
+        // ---- UIDropZone lifecycle (Dirty-Tag + immediate PreUpdate build) --------------------------
+        world.observer<const Component::UIDropZone>().with<Component::Transform2D>().filter().event(flecs::OnSet)
+            .each([](flecs::entity e, const Component::UIDropZone&) { e.add<Component::UIDropZoneDirty>(); });
+        world.observer().with<Component::UIDropZone>().filter().with<Component::Transform2D>().event(flecs::OnAdd)
+            .each([](flecs::entity e) { e.add<Component::UIDropZoneDirty>(); });
+
+        world.system<const Component::UIDropZone, const Component::Transform2D>("Build UIDropZone")
+            .with<Component::UIDropZoneDirty>()
+            .kind(flecs::PreUpdate)
+            .immediate()
+            .run([](flecs::iter& it) {
+                struct Pending { flecs::entity e; Component::UIDropZone z; };
+                std::vector<Pending> batch;
+                while (it.next()) {
+                    auto zs = it.field<const Component::UIDropZone>(0);
+                    for (size_t i = 0; i < it.count(); ++i) batch.push_back({it.entity(i), zs[i]});
                 }
-                Detail::buildDropZoneParts(e, z, state);
-                e.set<Component::UIDropZoneState>(state);
-            });
-
-        world.observer<const Component::Transform2D>()
-            .with<Component::UIDropZone>().filter()
-            .without<Component::UIDropZoneState>()
-            .event(flecs::OnAdd)
-            .each([](flecs::entity e, const Component::Transform2D&) {
-                if (const auto* z = e.try_get<Component::UIDropZone>()) {
+                for (auto& item : batch) {
+                    if (!item.e.is_alive()) continue;
                     Component::UIDropZoneState state;
-                    Detail::buildDropZoneParts(e, *z, state);
-                    e.set<Component::UIDropZoneState>(state);
+                    if (auto* prev = item.e.try_get_mut<Component::UIDropZoneState>()) {
+                        Detail::destroyDropZoneParts(*prev);
+                    }
+                    Detail::buildDropZoneParts(item.e, item.z, state);
+                    item.e.set<Component::UIDropZoneState>(state);
+                    item.e.remove<Component::UIDropZoneDirty>();
                 }
             });
 
-        world.observer<const Component::UIDropZone>()
-            .event(flecs::OnRemove)
-            .each([](flecs::entity e, const Component::UIDropZone&) {
+        world.observer<const Component::Transform2D, const Component::UIDropZone>().event(flecs::OnRemove)
+            .each([](flecs::entity e, const Component::Transform2D&, const Component::UIDropZone&) {
                 flecs::world ew = e.world();
                 if (auto* ctx = Detail::tryGetMut<Component::UIDragDropContext>(ew)) {
                     if (ctx->hoveredZone == e) ctx->hoveredZone = flecs::entity{};
@@ -434,6 +519,7 @@ struct UIDragDrop {
                     Detail::destroyDropZoneParts(*state);
                 }
                 e.remove<Component::UIDropZoneState>();
+                e.remove<Component::UIDropZoneDirty>();
             });
 
         // ---- Queries -------------------------------------------------------------------------------
@@ -443,12 +529,18 @@ struct UIDragDrop {
             Component::UIDraggableState>()
             .build();
 
+        // Uses EffectiveClip2D* (not raw Clip2D*) so nested Intersect / Override / Unclipped work accurately.
         auto zoneQuery = world.query_builder<
             const Component::WorldTransform2D,
             Component::UIDropZone,
             Component::UIDropZoneState,
-            const Component::Clip2D*>()
+            const Component::EffectiveClip2D*>()
             .term_at(3).up().optional()
+            .build();
+
+        auto windowQuery = world.query_builder<
+            const Component::WorldTransform2D,
+            const Component::UIWindow>()
             .build();
 
         auto clickBoxQuery = world.query<Component::ClickBox2D>();
@@ -456,12 +548,20 @@ struct UIDragDrop {
         // ---- Main update system (runs in PostUpdate right after "Update ClickBox2D") ---------------
         world.system<const Component::InputState, Component::UIDragDropContext, Component::ClickBox2DState>("UIDragDrop update")
             .kind(flecs::PostUpdate)
-            .each([dragQuery, zoneQuery, clickBoxQuery](flecs::iter& it, size_t,
+            .each([dragQuery, zoneQuery, windowQuery, clickBoxQuery](flecs::iter& it, size_t,
                    const Component::InputState& input,
                    Component::UIDragDropContext& ctx,
                    Component::ClickBox2DState& cbState) {
                 flecs::world w = it.world();
                 const glm::vec2 mouse = input.getCursorPosition();
+                const auto* uiCtx = w.try_get<Component::UIInputContext>();
+
+                uint32_t modalMinZ = 0u;
+                if (uiCtx && uiCtx->activeModal.id() != 0 && uiCtx->activeModal.is_alive()) {
+                    if (const auto* mt = uiCtx->activeModal.try_get<Component::WorldTransform2D>()) {
+                        modalMinZ = mt->positionZ;
+                    }
+                }
 
                 if (!input.isMouseButtonDown(MouseButton::mouseLeft)) {
                     ctx.cancelledUntilRelease = false;
@@ -485,6 +585,7 @@ struct UIDragDrop {
                             auto* dm = Detail::tryGetMut<Component::UIDraggable>(ctx.activeDraggable);
                             auto* sm = Detail::tryGetMut<Component::UIDraggableState>(ctx.activeDraggable);
                             if (dm) dm->dragging = false;
+                            if (sm) Detail::restoreClipEscape(ctx.activeDraggable, *sm);
                             if (dm && sm && dm->mode == Component::UIDragMode::Move && dm->raiseOnDrag) {
                                 if (auto* t = ctx.activeDraggable.try_get<Component::Transform2D>()) {
                                     auto updated = *t;
@@ -497,10 +598,11 @@ struct UIDragDrop {
                         ctx.activeDraggable = flecs::entity{};
                         ctx.dragging = false;
                         cbState.suppressHover = false;
+                        if (auto* ui = Detail::tryGetMut<Component::UIInputContext>(w)) ui->suppressHover = false;
                     }
                 }
 
-                // 2. Sync hit-boxes, hover states, and look for top-most pressed candidate if idle.
+                // 2. Sync hit-boxes (cooperatively sharing UIButtonState::hit when composed), hover states, and press candidate.
                 std::vector<flecs::entity> hoverEnterCallbacks;
                 std::vector<flecs::entity> hoverExitCallbacks;
 
@@ -509,21 +611,8 @@ struct UIDragDrop {
 
                 dragQuery.each([&](flecs::entity e, const Component::WorldTransform2D& world2D,
                                    Component::UIDraggable& d, Component::UIDraggableState& state) {
-                    const glm::vec2 targetHitSize = Detail::effectiveHitSize(d);
-                    if (state.hit.id() == 0 || !state.hit.is_alive()) {
-                        state.hit = w.entity().set(flecs::Parent{e})
-                            .set<Component::ClickBox2D>({.position=d.hitOffset, .size=targetHitSize, .enabled=d.enabled});
-                    } else if (const auto* curHit = state.hit.try_get<Component::ClickBox2D>()) {
-                        if (curHit->position != d.hitOffset || curHit->size != targetHitSize || curHit->enabled != d.enabled) {
-                            auto updated = *curHit;
-                            updated.position = d.hitOffset;
-                            updated.size = targetHitSize;
-                            updated.enabled = d.enabled;
-                            state.hit.set<Component::ClickBox2D>(updated);
-                        }
-                    }
-
-                    const auto* hit = state.hit.try_get<Component::ClickBox2D>();
+                    const flecs::entity hitEnt = Detail::resolveDraggableHit(w, e, d, state);
+                    const auto* hit = hitEnt.is_alive() ? hitEnt.try_get<Component::ClickBox2D>() : nullptr;
                     const bool isHovered = !ctx.dragging && d.enabled && hit && hit->hovered;
                     const bool isPressed = d.enabled && hit && hit->pressed;
 
@@ -533,7 +622,7 @@ struct UIDragDrop {
                     d.pressed = isPressed;
 
                     if (ctx.activeDraggable.id() == 0 && !ctx.cancelledUntilRelease &&
-                        d.enabled && hit && state.hit.has<Component::ClickBox2DClicked>()) {
+                        d.enabled && hit && hitEnt.has<Component::ClickBox2DClicked>()) {
                         if (bestPressCandidate.id() == 0 || world2D.positionZ > bestPressZ ||
                             (world2D.positionZ == bestPressZ && e.id() > bestPressCandidate.id())) {
                             bestPressCandidate = e;
@@ -569,8 +658,8 @@ struct UIDragDrop {
                         } else {
                             auto* d = Detail::tryGetMut<Component::UIDraggable>(pe);
                             auto* state = Detail::tryGetMut<Component::UIDraggableState>(pe);
-                            const auto* hit = (state && state->hit.is_alive())
-                                ? state->hit.try_get<Component::ClickBox2D>() : nullptr;
+                            const flecs::entity hitEnt = (d && state) ? Detail::resolveDraggableHit(w, pe, *d, *state) : flecs::entity{};
+                            const auto* hit = hitEnt.is_alive() ? hitEnt.try_get<Component::ClickBox2D>() : nullptr;
                             if (!d || !state || !d->enabled || !hit || !hit->pressed) {
                                 ctx.pendingDraggable = flecs::entity{};
                             } else if (glm::distance(mouse, ctx.pressCursor) >= std::max(0.f, d->dragThreshold)) {
@@ -578,10 +667,10 @@ struct UIDragDrop {
                                 ctx.pendingDraggable = flecs::entity{};
                                 ctx.dragging = true;
                                 cbState.suppressHover = true;
+                                if (auto* ui = Detail::tryGetMut<Component::UIInputContext>(w)) ui->suppressHover = true;
                                 d->dragging = true;
                                 d->hovered = false;
 
-                                // Clear any ClickBox2D hovers entered on this frame before UIButton/etc. OnUpdate runs.
                                 clickBoxQuery.each([](flecs::entity ce, Component::ClickBox2D& box) {
                                     ce.remove<Component::ClickBox2DHoveredEnter>();
                                     ce.remove<Component::ClickBox2DHovered>();
@@ -597,10 +686,14 @@ struct UIDragDrop {
                                 state->startLayer = t.positionZ;
 
                                 if (d->mode == Component::UIDragMode::Move) {
-                                    if (d->raiseOnDrag && t.positionZ != d->dragLayer) {
-                                        auto updated = t;
-                                        updated.positionZ = d->dragLayer;
-                                        pe.set<Component::Transform2D>(updated);
+                                    Detail::applyClipEscape(pe, *d, *state);
+                                    if (d->raiseOnDrag) {
+                                        const uint32_t localZ = Detail::computeLocalZForWorldLayer(pe, d->dragLayer);
+                                        if (t.positionZ != localZ) {
+                                            auto updated = t;
+                                            updated.positionZ = localZ;
+                                            pe.set<Component::Transform2D>(updated);
+                                        }
                                     }
                                 } else {
                                     ctx.ghost = Detail::spawnGhost(w, pe, *d, *state, world2D, mouse - ctx.grabOffset);
@@ -615,7 +708,9 @@ struct UIDragDrop {
                 struct DropCallbacks {
                     flecs::entity zone;
                     flecs::entity draggable;
+                    glm::vec2 cursorPos{0.f, 0.f};
                     bool accepted{false};
+                    bool cancelled{false};
                     bool ended{false};
                 } dropInfo;
 
@@ -628,8 +723,8 @@ struct UIDragDrop {
                     flecs::entity ae = ctx.activeDraggable;
                     auto* d = Detail::tryGetMut<Component::UIDraggable>(ae);
                     auto* state = Detail::tryGetMut<Component::UIDraggableState>(ae);
-                    const auto* hit = (state && state->hit.is_alive())
-                        ? state->hit.try_get<Component::ClickBox2D>() : nullptr;
+                    const flecs::entity hitEnt = (d && state) ? Detail::resolveDraggableHit(w, ae, *d, *state) : flecs::entity{};
+                    const auto* hit = hitEnt.is_alive() ? hitEnt.try_get<Component::ClickBox2D>() : nullptr;
 
                     const bool escPressed = input.wasKeyPressedThisFrame(KeyCode::keyEsc);
                     const bool mouseReleased = input.wasMouseButtonReleasedThisFrame(MouseButton::mouseLeft) ||
@@ -643,7 +738,9 @@ struct UIDragDrop {
                             const glm::vec2 targetPos = Detail::clampMoveBounds(cursorInParent - ctx.grabOffset, d->bounds);
 
                             const auto& t = ae.get<Component::Transform2D>();
-                            const uint32_t targetZ = d->raiseOnDrag ? d->dragLayer : t.positionZ;
+                            const uint32_t targetZ = d->raiseOnDrag
+                                ? Detail::computeLocalZForWorldLayer(ae, d->dragLayer)
+                                : t.positionZ;
                             if (t.position != targetPos || t.positionZ != targetZ) {
                                 auto updated = t;
                                 updated.position = targetPos;
@@ -666,20 +763,42 @@ struct UIDragDrop {
                             fireMoveCallback = true;
                         }
 
-                        // Find top-most hovered UIDropZone.
+                        // Find top-most blocking UIWindow under cursor to prevent dropping through overlapping windows.
+                        flecs::entity topWinUnderCursor;
+                        uint32_t topWinZ = 0u;
+                        windowQuery.each([&](flecs::entity we, const Component::WorldTransform2D& ww, const Component::UIWindow& win) {
+                            if (!win.visible) return;
+                            const float wh = win.collapsed ? win.titleBarHeight : win.size.y;
+                            const glm::vec2 local = glm::vec2(glm::inverse(ww.getMatrix()) * glm::vec4(mouse, 0.f, 1.f));
+                            if (local.x >= 0.f && local.y >= 0.f && local.x <= win.size.x && local.y <= wh) {
+                                if (topWinUnderCursor.id() == 0 || ww.positionZ > topWinZ) {
+                                    topWinUnderCursor = we;
+                                    topWinZ = ww.positionZ;
+                                }
+                            }
+                        });
+
+                        // Find top-most hovered UIDropZone (EffectiveClip2D + modal + window occlusion aware).
                         flecs::entity bestZone;
                         uint32_t bestZoneZ = 0;
                         bool bestZoneAccepted = false;
 
                         zoneQuery.each([&](flecs::entity ze, const Component::WorldTransform2D& zWorld,
                                            Component::UIDropZone& z, Component::UIDropZoneState&,
-                                           const Component::Clip2D* clip) {
+                                           const Component::EffectiveClip2D* eff) {
                             if (!z.enabled || z.size.x <= 0.f || z.size.y <= 0.f) return;
+                            if (modalMinZ > 0u && zWorld.positionZ < modalMinZ) return;
                             if (Detail::isDescendantOrSelf(ze, ae)) return;
 
-                            const bool insideClip = clip == nullptr ||
-                                (mouse.x >= clip->position.x && mouse.y >= clip->position.y &&
-                                 mouse.x <= clip->position.x + clip->size.x && mouse.y <= clip->position.y + clip->size.y);
+                            // Occluded by a higher-Z UIWindow that does not own this drop zone
+                            if (topWinUnderCursor.id() != 0 && topWinZ > zWorld.positionZ &&
+                                !Detail::isDescendantOrSelf(ze, topWinUnderCursor)) {
+                                return;
+                            }
+
+                            const bool insideClip = (eff == nullptr || eff->unclipped) ||
+                                (mouse.x >= eff->position.x && mouse.y >= eff->position.y &&
+                                 mouse.x <= eff->position.x + eff->size.x && mouse.y <= eff->position.y + eff->size.y);
                             if (!insideClip) return;
 
                             const glm::vec2 local = glm::vec2(glm::inverse(zWorld.getMatrix()) *
@@ -739,6 +858,7 @@ struct UIDragDrop {
                         ctx.hoveredZone = flecs::entity{};
 
                         if (d->mode == Component::UIDragMode::Move) {
+                            Detail::restoreClipEscape(ae, *state);
                             const auto& t = ae.get<Component::Transform2D>();
                             auto updated = t;
                             bool transformDirty = false;
@@ -764,39 +884,37 @@ struct UIDragDrop {
                         ctx.activeDraggable = flecs::entity{};
                         ctx.dragging = false;
                         cbState.suppressHover = false;
+                        if (auto* ui = Detail::tryGetMut<Component::UIInputContext>(w)) ui->suppressHover = false;
 
                         dropInfo.draggable = ae;
                         dropInfo.zone = hz;
+                        dropInfo.cursorPos = mouse;
                         dropInfo.accepted = canDrop;
+                        dropInfo.cancelled = escPressed;
                         dropInfo.ended = true;
                     }
                 }
 
                 // 5. Sync visual feedback for all UIDraggables and UIDropZones before callbacks
-                // (so callbacks can override colors / rebuild without getting overwritten afterward).
                 dragQuery.each([](flecs::entity, const Component::WorldTransform2D&,
                                   Component::UIDraggable& d, Component::UIDraggableState& state) {
                     Detail::syncDraggableVisual(d, state);
                 });
                 zoneQuery.each([](flecs::entity, const Component::WorldTransform2D&,
                                   Component::UIDropZone& z, Component::UIDropZoneState& state,
-                                  const Component::Clip2D*) {
+                                  const Component::EffectiveClip2D*) {
                     Detail::syncDropZoneVisual(z, state);
                 });
 
                 // 6. Dispatch user callbacks safely outside query locks.
                 for (flecs::entity e : hoverEnterCallbacks) {
                     if (e.is_alive()) {
-                        if (const auto* d = e.try_get<Component::UIDraggable>(); d && d->onHoverEnter) {
-                            d->onHoverEnter(e);
-                        }
+                        if (const auto* d = e.try_get<Component::UIDraggable>(); d && d->onHoverEnter) d->onHoverEnter(e);
                     }
                 }
                 for (flecs::entity e : hoverExitCallbacks) {
                     if (e.is_alive()) {
-                        if (const auto* d = e.try_get<Component::UIDraggable>(); d && d->onHoverExit) {
-                            d->onHoverExit(e);
-                        }
+                        if (const auto* d = e.try_get<Component::UIDraggable>(); d && d->onHoverExit) d->onHoverExit(e);
                     }
                 }
                 if (dragStartedEntity.id() != 0 && dragStartedEntity.is_alive()) {
@@ -809,32 +927,48 @@ struct UIDragDrop {
                         d->onDragMove(ctx.activeDraggable, mouse);
                     }
                 }
-                if (zoneExitEntity.id() != 0 && zoneExitEntity.is_alive() && ctx.activeDraggable.is_alive()) {
+                if (zoneExitEntity.id() != 0 && zoneExitEntity.is_alive()) {
                     if (const auto* z = zoneExitEntity.try_get<Component::UIDropZone>(); z && z->onDragExit) {
                         z->onDragExit(zoneExitEntity, ctx.activeDraggable);
                     }
                 }
-                if (zoneEnterEntity.id() != 0 && zoneEnterEntity.is_alive() && ctx.activeDraggable.is_alive()) {
+                if (zoneEnterEntity.id() != 0 && zoneEnterEntity.is_alive()) {
                     if (const auto* z = zoneEnterEntity.try_get<Component::UIDropZone>(); z && z->onDragEnter) {
                         z->onDragEnter(zoneEnterEntity, ctx.activeDraggable);
                     }
                 }
-                if (zoneOverEntity.id() != 0 && zoneOverEntity.is_alive() && ctx.activeDraggable.is_alive()) {
+                if (zoneOverEntity.id() != 0 && zoneOverEntity.is_alive()) {
                     if (const auto* z = zoneOverEntity.try_get<Component::UIDropZone>(); z && z->onDragOver) {
                         z->onDragOver(zoneOverEntity, ctx.activeDraggable);
                     }
                 }
                 if (dropInfo.ended) {
-                    if (dropInfo.accepted && dropInfo.zone.id() != 0 && dropInfo.zone.is_alive()) {
-                        if (const auto* z = dropInfo.zone.try_get<Component::UIDropZone>(); z && z->onDrop) {
-                            z->onDrop(dropInfo.zone, dropInfo.draggable);
+                    if (dropInfo.accepted) {
+                        if (dropInfo.zone.is_alive()) {
+                            if (const auto* z = dropInfo.zone.try_get<Component::UIDropZone>(); z && z->onDrop) {
+                                z->onDrop(dropInfo.zone, dropInfo.draggable);
+                            }
+                        }
+                        if (dropInfo.draggable.is_alive()) {
+                            if (const auto* d = dropInfo.draggable.try_get<Component::UIDraggable>(); d && d->onDropped) {
+                                d->onDropped(dropInfo.draggable, dropInfo.zone);
+                            }
+                        }
+                    } else {
+                        if (!dropInfo.cancelled && dropInfo.zone.id() == 0 && dropInfo.draggable.is_alive()) {
+                            if (const auto* d = dropInfo.draggable.try_get<Component::UIDraggable>(); d && d->onDropOutside) {
+                                d->onDropOutside(dropInfo.draggable, dropInfo.cursorPos);
+                            }
+                        }
+                        if (dropInfo.draggable.is_alive()) {
+                            if (const auto* d = dropInfo.draggable.try_get<Component::UIDraggable>(); d && d->onDragCancel) {
+                                d->onDragCancel(dropInfo.draggable);
+                            }
                         }
                     }
-                    if (dropInfo.draggable.id() != 0 && dropInfo.draggable.is_alive()) {
-                        if (const auto* d = dropInfo.draggable.try_get<Component::UIDraggable>()) {
-                            if (dropInfo.accepted && d->onDropped) d->onDropped(dropInfo.draggable, dropInfo.zone);
-                            else if (!dropInfo.accepted && d->onDragCancel) d->onDragCancel(dropInfo.draggable);
-                            if (d->onDragEnd) d->onDragEnd(dropInfo.draggable);
+                    if (dropInfo.draggable.is_alive()) {
+                        if (const auto* d = dropInfo.draggable.try_get<Component::UIDraggable>(); d && d->onDragEnd) {
+                            d->onDragEnd(dropInfo.draggable);
                         }
                     }
                 }

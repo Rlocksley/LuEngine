@@ -1,6 +1,8 @@
 #pragma once
 
+#include "UITheme.hpp"
 #include "component/Transform2D.hpp"
+#include "component/Clip2D.hpp"
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -9,8 +11,8 @@ namespace Lu {
     namespace Component {
 
         // How a UIDraggable behaves while dragged:
-        //   Move   moves the entity's own Transform2D::position (great for cards, windows, nodes; supports bounds & revertOnMiss)
-        //   Ghost  keeps the source entity in place and spawns a floating unclipped ghost at dragLayer (great for slots / scrolled lists)
+        //   Move   moves the entity's own Transform2D::position (supports escapeClipOnDrag, bounds & revertOnMiss)
+        //   Ghost  keeps the source entity in place and spawns a floating unclipped ghost at dragLayer
         enum class UIDragMode : uint8_t { Move, Ghost };
 
         // Where a Move-mode UIDraggable with revertOnMiss snaps back on a missed drop:
@@ -19,16 +21,8 @@ namespace Lu {
         enum class UIRevertMode : uint8_t { DragStart, Origin };
 
         // Makes any 2D entity (with Transform2D + Transform2DGpu) draggable.
-        // Same strategy as UIButton / UIScrollList / UIScrollMatrix:
-        //   - Set `mesh` (+ `meshPipeline`, optional `mesh2`, `text`) for a self-contained draggable widget, OR
-        //   - Leave `mesh` empty to attach drag-and-drop onto an existing UIButton or custom visual hierarchy
-        //     (the module only manages its own owned child entities in UIDraggableState).
-        //
-        //      draggable (Transform2D, Transform2DGpu, UIDraggable)
-        //       |- [optional] back visual  (Mesh2D at z = 0)
-        //       |- [optional] body visual  (Mesh2D at z = 1)
-        //       |- [optional] text         (Transform2D -> Text2D)
-        //       `- hit                     (ClickBox2D: respects ancestor Clip2D)
+        // Composes non-destructively with UIButton / UITooltip / UIRadialGauge on the same entity:
+        // shares UIButtonState::hit when present so there is never a competing sibling ClickBox2D.
         struct UIDraggable {
             // Optional visuals (matching UIButton). Leave `mesh` unset to wrap existing visuals.
             flecs::entity mesh;
@@ -64,17 +58,18 @@ namespace Lu {
             UIDragMode mode{UIDragMode::Move};
             uint32_t group{1u};                          // bitmask matched against UIDropZone::acceptMask
             float dragThreshold{4.f};                    // screen pixels before drag starts (0 = immediate)
-            uint32_t dragLayer{1000u};                   // Transform2D::positionZ while dragging (Move + raiseOnDrag, or Ghost)
-            bool raiseOnDrag{true};                      // Move mode: raise positionZ to dragLayer while dragged
+            uint32_t dragLayer{UI::Layer::DragLayer};    // target world positionZ while dragging
+            bool raiseOnDrag{true};                      // Move mode: raise world positionZ to dragLayer while dragged
+            bool escapeClipOnDrag{true};                 // Move mode: attach Clip2D(Unclipped) on drag start, restore on end
             bool revertOnMiss{false};                    // Move mode: snap back if not dropped on an accepting UIDropZone
-            UIRevertMode revertMode{UIRevertMode::DragStart}; // Move mode: snap back target on missed drop
-            glm::vec4 bounds{0.f, 0.f, 0.f, 0.f};        // Move mode: {minX, minY, maxX, maxY} in parent local space (ignored on axis if max <= min)
+            UIRevertMode revertMode{UIRevertMode::DragStart};
+            glm::vec4 bounds{0.f, 0.f, 0.f, 0.f};        // Move mode: {minX, minY, maxX, maxY} in parent local space
 
             // Ghost customization (used when mode == UIDragMode::Ghost).
-            float ghostAlpha{1.f};                       // alpha multiplier for the floating ghost
-            glm::vec2 ghostScale{1.f, 1.f};              // scale multiplier for the floating ghost
-            flecs::entity ghostMeshPipeline;             // optional non-clipping pipeline override for the ghost
-            flecs::entity ghostFontPipeline;             // optional non-clipping font pipeline override for the ghost
+            float ghostAlpha{0.88f};
+            glm::vec2 ghostScale{1.f, 1.f};
+            flecs::entity ghostMeshPipeline;
+            flecs::entity ghostFontPipeline;
             std::function<void(flecs::entity ghost, flecs::entity source, glm::vec2 size)> createGhost{};
 
             // Runtime state (maintained by Module::UIDragDrop).
@@ -88,6 +83,7 @@ namespace Lu {
             std::function<void(flecs::entity e)> onDragStart{};
             std::function<void(flecs::entity e, glm::vec2 cursorPos)> onDragMove{};
             std::function<void(flecs::entity e, flecs::entity dropZone)> onDropped{};
+            std::function<void(flecs::entity e, glm::vec2 cursorPos)> onDropOutside{};
             std::function<void(flecs::entity e)> onDragCancel{};
             std::function<void(flecs::entity e)> onDragEnd{};
         };
@@ -105,14 +101,17 @@ namespace Lu {
             bool hasOrigin{false};
             glm::vec2 startPosition{0.f, 0.f};
             uint32_t startLayer{0u};
+            bool escapedClip{false};
+            bool hadPriorClip{false};
+            Clip2D priorClip{};
             glm::vec4 appliedColor{0.f, 0.f, 0.f, -1.f};
             glm::vec4 appliedMesh2Color{0.f, 0.f, 0.f, -1.f};
         };
 
+        struct UIDraggableDirty {};
+
         // Target zone that receives UIDraggable drops. Put on any entity with Transform2D (+ Transform2DGpu).
-        // Leave `mesh` unset for a hit-only drop region, or set `mesh` / `meshPipeline` for automatic idle / accept / reject visuals.
         struct UIDropZone {
-            // Optional visuals (matching UIButton).
             flecs::entity mesh;
             flecs::entity meshPipeline;
             flecs::entity mesh2;
@@ -154,7 +153,6 @@ namespace Lu {
             std::function<void(flecs::entity zone, flecs::entity draggable)> onDrop{};
         };
 
-        // Written by Module::UIDragDrop: owned visual entities for a UIDropZone.
         struct UIDropZoneState {
             flecs::entity visualBack;
             flecs::entity visualBackMesh;
@@ -167,6 +165,8 @@ namespace Lu {
             glm::vec4 appliedMesh2Color{0.f, 0.f, 0.f, -1.f};
         };
 
+        struct UIDropZoneDirty {};
+
         // Singleton tracking the currently active (or threshold-pending) drag operation across the world.
         struct UIDragDropContext {
             flecs::entity pendingDraggable;
@@ -174,7 +174,7 @@ namespace Lu {
             flecs::entity hoveredZone;
             flecs::entity ghost;
             glm::vec2 pressCursor{0.f, 0.f};
-            glm::vec2 grabOffset{0.f, 0.f};             // parent-local (Move) or world-pixel (Ghost)
+            glm::vec2 grabOffset{0.f, 0.f};
             bool dragging{false};
             bool cancelledUntilRelease{false};
         };

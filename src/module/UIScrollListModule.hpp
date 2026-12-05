@@ -4,6 +4,8 @@
 #include <cmath>
 
 #include "UIScrollList.hpp"
+#include "UIWindow.hpp"
+#include "UITheme.hpp"
 #include "ClickBox2D.hpp"
 #include "component/Clip2D.hpp"
 #include "component/Transform2D.hpp"
@@ -39,16 +41,30 @@ struct UIScrollList {
 
                 Component::UIScrollListState state;
                 state.appliedScroll = scroll;
+                state.appliedSize = list.size;
+
+                const auto* th = UI::Style::tryGetTheme(w);
+                const flecs::entity mesh = UI::Style::resolveMesh(w, list.mesh);
+                const flecs::entity pipe = (list.meshPipeline.id() != 0)
+                    ? list.meshPipeline
+                    : UI::Style::resolveSurfacePipeline(w, {}, 0.5f);
 
                 // Optional background.
-                if (list.mesh.id() != 0 && list.meshPipeline.id() != 0 && list.backgroundColor.a > 0.f) {
+                if (mesh.id() != 0 && pipe.id() != 0 && list.backgroundColor.a > 0.f) {
                     auto background = w.entity().set(flecs::Parent{e})
                         .set<Component::Transform2D>({.positionZ=0, .scale=list.size})
                         .add<Component::Transform2DGpu>();
                     w.entity().set(flecs::Parent{background}).set(Component::Mesh2D{
-                        .mesh=list.mesh, .pipeline=list.meshPipeline,
+                        .mesh=mesh, .pipeline=pipe,
                         .color=list.backgroundColor, .params=list.backgroundParams});
                 }
+
+                // Scroll target ClickBox2D for topScrollTarget wheel routing
+                state.scrollHit = w.entity().set(flecs::Parent{e})
+                    .set<Component::ClickBox2D>({
+                        .size=list.size, .enabled=list.enabled,
+                        .blockPointer=false, .passThroughHover=true, .isScrollTarget=true
+                    });
 
                 // Clip rectangle in world pixels. It is kept up to date by the "UIScrollList update" system.
                 glm::vec2 clipPosition = transform.position;
@@ -77,14 +93,20 @@ struct UIScrollList {
                     }
                 }
 
-                if (showBar && list.mesh.id() != 0 && list.meshPipeline.id() != 0) {
+                if (showBar && mesh.id() != 0 && pipe.id() != 0) {
+                    const bool useThemeBar = (list.meshPipeline.id() == 0 && th != nullptr);
+                    const glm::vec4 trackCol = useThemeBar ? th->scrollTrack.fill : list.trackColor;
+                    const glm::vec4 thumbCol = useThemeBar ? th->scrollThumb.idle.fill : list.thumbColor;
+                    const glm::vec4 trackP   = useThemeBar ? glm::vec4{barWidth * 0.5f, 0.f, 0.f, 0.f} : list.trackParams;
+                    const glm::vec4 thumbP   = useThemeBar ? glm::vec4{barWidth * 0.5f, 0.f, 0.f, 0.f} : list.thumbParams;
+
                     const float x = list.size.x - barWidth;
-                    auto track = w.entity().set(flecs::Parent{e})
+                    state.track = w.entity().set(flecs::Parent{e})
                         .set<Component::Transform2D>({.position={x, 0.f}, .positionZ=40, .scale={barWidth, list.size.y}})
                         .add<Component::Transform2DGpu>();
-                    w.entity().set(flecs::Parent{track}).set(Component::Mesh2D{
-                        .mesh=list.mesh, .pipeline=list.meshPipeline,
-                        .color=list.trackColor, .params=list.trackParams});
+                    w.entity().set(flecs::Parent{state.track}).set(Component::Mesh2D{
+                        .mesh=mesh, .pipeline=pipe,
+                        .color=trackCol, .params=trackP});
 
                     state.thumbHeight = std::clamp(list.size.y * list.size.y / list.contentHeight(),
                                                    list.minThumbHeight, list.size.y);
@@ -92,13 +114,13 @@ struct UIScrollList {
                     state.thumb = w.entity().set(flecs::Parent{e})
                         .set<Component::Transform2D>({.position={x, travel * scroll / maxScroll}, .positionZ=41})
                         .add<Component::Transform2DGpu>();
-                    auto visual = w.entity().set(flecs::Parent{state.thumb})
+                    state.thumbVisual = w.entity().set(flecs::Parent{state.thumb})
                         .set<Component::Transform2D>({.scale={barWidth, state.thumbHeight}})
                         .add<Component::Transform2DGpu>();
-                    state.thumbMesh = w.entity().set(flecs::Parent{visual}).set(Component::Mesh2D{
-                        .mesh=list.mesh, .pipeline=list.meshPipeline,
-                        .color=list.thumbColor, .params=list.thumbParams});
-                    state.appliedThumbColor = list.thumbColor;
+                    state.thumbMesh = w.entity().set(flecs::Parent{state.thumbVisual}).set(Component::Mesh2D{
+                        .mesh=mesh, .pipeline=pipe,
+                        .color=thumbCol, .params=thumbP});
+                    state.appliedThumbColor = thumbCol;
                     state.thumbHit = w.entity().set(flecs::Parent{state.thumb})
                         .set<Component::ClickBox2D>({.size={barWidth, state.thumbHeight}, .enabled=list.enabled});
                 }
@@ -113,17 +135,37 @@ struct UIScrollList {
             .each([](flecs::iter& it, size_t row, const Component::WorldTransform2D& world2D, Component::UIScrollList& list,
                      Component::UIScrollListState& state, const Component::InputState& input) {
                 const flecs::entity e = it.entity(row);
+                const auto* uiCtx = e.world().try_get<Component::UIInputContext>();
+                if (const auto* fill = e.try_get<Component::UIFillParent>()) {
+                    if (flecs::entity p = e.parent(); p.is_valid()) {
+                        if (const auto* pr = p.try_get<Component::UIRect>()) {
+                            const glm::vec2 target = glm::max(pr->size - fill->inset * 2.f, glm::vec2(60.f, 40.f));
+                            if (target != list.size) {
+                                list.size = target;
+                                state.appliedSize = target;
+                                if (state.scrollHit.is_alive()) {
+                                    if (auto* cb = state.scrollHit.try_get_mut<Component::ClickBox2D>()) cb->size = target;
+                                }
+                            }
+                        }
+                    }
+                }
                 const float maxScroll = list.maxScroll();
                 float scroll = list.scroll;
 
                 if (list.enabled) {
-                    // Mouse wheel while the cursor is over the list rectangle.
+                    // Mouse wheel while the cursor is over the list rectangle (respects topScrollTarget occlusion).
                     const float wheel = input.scroll.deltaScroll.y;
                     if (wheel != 0.f) {
-                        const glm::vec2 local = glm::vec2(glm::inverse(world2D.getMatrix()) *
-                            glm::vec4(input.getCursorPosition(), 0.f, 1.f));
-                        if (local.x >= 0.f && local.y >= 0.f && local.x <= list.size.x && local.y <= list.size.y)
-                            scroll -= wheel * list.wheelSpeed;
+                        const bool isTopTarget = (uiCtx && uiCtx->topScrollTarget.id() != 0)
+                            ? (uiCtx->topScrollTarget == state.scrollHit)
+                            : true;
+                        if (isTopTarget) {
+                            const glm::vec2 local = glm::vec2(glm::inverse(world2D.getMatrix()) *
+                                glm::vec4(input.getCursorPosition(), 0.f, 1.f));
+                            if (local.x >= 0.f && local.y >= 0.f && local.x <= list.size.x && local.y <= list.size.y)
+                                scroll -= wheel * list.wheelSpeed;
+                        }
                     }
 
                     // Thumb dragging: ClickBox2D of the thumb is pressed, the cursor moves the content proportionally.

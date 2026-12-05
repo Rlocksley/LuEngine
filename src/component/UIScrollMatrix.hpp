@@ -11,41 +11,30 @@
 namespace Lu {
     namespace Component {
 
-        // A vertically scrollable matrix with `columns` elements per row (World of Warcraft style inventory).
-        // Same strategy as UIScrollList / UIButton: put the component on an entity that has a Transform2D
-        // (+ Transform2DGpu); the module (Module::UIScrollMatrix, src/module/ScrollMatrixModule.hpp) builds the children:
-        //
-        //      matrix (Transform2D, UIScrollMatrix)
-        //       |- background   (optional Mesh2D)
-        //       |- viewport     (Clip2D: everything below is clipped to the matrix rectangle)
-        //       |   `- content  (Transform2D, moves with `scroll`)
-        //       |       |- slot (0,0) (Transform2D + Transform2DGpu)   <- createItem(slot, 0, 0, itemSize)
-        //       |       |- slot (0,1) ...
-        //       |       |- slot (1,0) ...
-        //       |- track / thumb (optional scrollbar, the thumb has a ClickBox2D and can be dragged)
-        //
-        // Elements are stored row-major: element (i, j) is the j-th element (column) of the i-th row and has the flat
-        // index i * columns + j. Like the UIScrollList the matrix is GENERAL: it does not know what its elements are.
-        // For every cell the module creates an empty "slot" entity and calls `createItem(slot, i, j, itemSize)`; the
-        // callback puts any UI component on the slot (UIButton, a UIScrollList, your own component, Mesh2D / Text2D ...).
-        //
-        //      .createItem = [&](flecs::entity slot, uint32_t i, uint32_t j, glm::vec2 itemSize) {
-        //          slot.set(Component::UIButton{ ..., .size = itemSize });
-        //      }
-        // For a matrix where each element has its own description, leave createItem empty and use addItem(i, j, callback):
-        //      Component::UIScrollMatrix inv{ .size = {260.f, 300.f}, .columns = 4, .itemSize = {52.f, 52.f} };
-        //      inv.addItem(0, 0, [](flecs::entity slot, uint32_t i, uint32_t j, glm::vec2 size) { slot.set(MyItem{...}); });
-        //      world.entity("inventory").set(inv);
-        //
-        // Adding / removing an element at (i, j) shifts all later elements (row-major order), like inserting into the
-        // UIScrollList does: the module rebuilds the slots, so the elements flow into the following cells. The
-        // last row may be incomplete.
-        //
-        // Because the slots are below a Clip2D entity, every Mesh2D / Text2D of the elements inherits the clip rectangle.
-        // Use pipelines that support clipping (shader/mesh2d_clip.*, shader/mesh2d_ui.*, shader/font_clip.*).
+        // Matrix layout mode:
+        //   Flow       - compact row-major list (inserting/removing shifts subsequent items)
+        //   FixedSlots - fixed rows x columns grid where empty cells remain drop-ready sockets
+        enum class UIMatrixMode : uint8_t {
+            Flow = 0,
+            FixedSlots = 1
+        };
+
+        // Optional occupancy record for multi-cell spanned items (e.g. 2x2 armor, 1x3 greatsword).
+        struct UIMatrixSpanItem {
+            uint32_t row{0u};
+            uint32_t col{0u};
+            glm::uvec2 span{1u, 1u};
+            uint64_t id{0u};
+        };
+
+        // A vertically scrollable matrix with `columns` elements per row (World of Warcraft / PoE style inventory).
+        // Non-destructive owned-part hierarchy, UITheme defaults, Flow vs FixedSlots, multi-cell spans,
+        // edge auto-scroll during drag, and UIInputContext::topScrollTarget wheel routing.
         struct UIScrollMatrix {
             glm::vec2 size{260.f, 320.f};   // viewport in pixels (local to the matrix's Transform2D)
+            UIMatrixMode mode{UIMatrixMode::Flow};
             uint32_t columns{4};            // m: elements per row
+            uint32_t rows{0};               // used when mode == FixedSlots (0 = derived from elementCount)
             uint32_t itemCount{0};          // number of elements when createItem is used (n * m for a full matrix)
             glm::vec2 itemSize{52.f, 52.f}; // size of one element
             glm::vec2 spacing{6.f, 6.f};    // x: between columns, y: between rows
@@ -55,8 +44,11 @@ namespace Lu {
             float scroll{0.f};              // pixels; read / write it any time (it is clamped every frame)
             float wheelSpeed{48.f};         // pixels per mouse wheel notch
             float scrollSmoothTime{0.18f};  // seconds to settle after wheel/code scrolling; 0 disables smoothing
+            bool edgeAutoScrollOnDrag{true};
+            float edgeScrollMargin{28.f};
+            float edgeScrollSpeed{220.f};
 
-            // Optional visuals. All parts use `mesh` (a unit square: Mesh2D::...) and `meshPipeline`.
+            // Optional visuals. Leave mesh / meshPipeline unset to auto-resolve from UITheme.
             flecs::entity mesh;
             flecs::entity meshPipeline;
             glm::vec4 backgroundColor{0.f, 0.f, 0.f, 0.f};    // alpha 0 = no background
@@ -77,20 +69,59 @@ namespace Lu {
             // Called for every element while the matrix is (re)built. Use this for a uniform/index-driven matrix.
             ItemCallback createItem{};
             // Optional explicit elements in row-major order. When non-empty, these callbacks are used instead of
-            // createItem and determine the element count. An empty entry falls back to createItem.
+            // createItem and determine the element count (or slot overrides in FixedSlots mode).
             std::vector<ItemCallback> items{};
 
+            // Multi-cell span occupancy helpers (for FixedSlots grids with 2x2 / 1x3 items).
+            std::vector<UIMatrixSpanItem> spanOccupancy{};
+
             uint32_t columnCount() const { return std::max<uint32_t>(columns, 1u); }
-            uint32_t elementCount() const { return items.empty() ? itemCount : static_cast<uint32_t>(items.size()); }
-            uint32_t rowCount() const { const uint32_t c = columnCount(); return (elementCount() + c - 1u) / c; }
-            // Flat (row-major) index of cell (i, j). j is clamped to the last column.
+            uint32_t elementCount() const {
+                if (mode == UIMatrixMode::FixedSlots && rows > 0u) {
+                    return rows * columnCount();
+                }
+                return items.empty() ? itemCount : static_cast<uint32_t>(items.size());
+            }
+            uint32_t rowCount() const {
+                if (mode == UIMatrixMode::FixedSlots && rows > 0u) return rows;
+                const uint32_t c = columnCount();
+                return (elementCount() + c - 1u) / c;
+            }
             uint32_t flatIndex(uint32_t i, uint32_t j) const { return i * columnCount() + std::min(j, columnCount() - 1u); }
-            // Row / column of a flat index.
             std::pair<uint32_t, uint32_t> cellOf(uint32_t flat) const { return {flat / columnCount(), flat % columnCount()}; }
 
-            // Inserts an element at (i, j); every later element moves one cell forward. Cells past the end append.
+            glm::vec2 cellOrigin(uint32_t i, uint32_t j) const {
+                return {
+                    static_cast<float>(j) * (itemSize.x + spacing.x),
+                    static_cast<float>(i) * (itemSize.y + spacing.y)
+                };
+            }
+
+            glm::vec2 spanPixelSize(glm::uvec2 span) const {
+                const uint32_t sw = std::max<uint32_t>(span.x, 1u);
+                const uint32_t sh = std::max<uint32_t>(span.y, 1u);
+                return {
+                    static_cast<float>(sw) * itemSize.x + static_cast<float>(sw - 1u) * spacing.x,
+                    static_cast<float>(sh) * itemSize.y + static_cast<float>(sh - 1u) * spacing.y
+                };
+            }
+
+            bool canPlace(uint32_t r, uint32_t c, glm::uvec2 span, uint64_t ignoreId = 0u) const {
+                const uint32_t sw = std::max<uint32_t>(span.x, 1u);
+                const uint32_t sh = std::max<uint32_t>(span.y, 1u);
+                if (c + sw > columnCount() || r + sh > rowCount()) return false;
+                for (const auto& occ : spanOccupancy) {
+                    if (ignoreId != 0u && occ.id == ignoreId) continue;
+                    const uint32_t ow = std::max<uint32_t>(occ.span.x, 1u);
+                    const uint32_t oh = std::max<uint32_t>(occ.span.y, 1u);
+                    const bool overlapX = (c < occ.col + ow) && (c + sw > occ.col);
+                    const bool overlapY = (r < occ.row + oh) && (r + sh > occ.row);
+                    if (overlapX && overlapY) return false;
+                }
+                return true;
+            }
+
             UIScrollMatrix& addItem(uint32_t i, uint32_t j, ItemCallback describe) {
-                // Preserve existing factory-created cells as empty overrides when switching to indexed items.
                 if (items.empty() && itemCount != 0) items.resize(itemCount);
                 const auto insertAt = items.begin() + std::min<size_t>(flatIndex(i, j), items.size());
                 items.insert(insertAt, std::move(describe));
@@ -98,48 +129,53 @@ namespace Lu {
                 return *this;
             }
 
-            // Removes the element at (i, j); every later element moves one cell back. Out-of-range cells are ignored.
             UIScrollMatrix& removeItem(uint32_t i, uint32_t j) {
                 const uint32_t count = elementCount();
                 if (j >= columnCount()) return *this;
                 const uint32_t flat = flatIndex(i, j);
                 if (flat >= count) return *this;
 
-                // Materialize factory cells so erasing one doesn't discard the factory for all the others.
                 if (items.empty()) items.resize(count);
                 items.erase(items.begin() + flat);
                 itemCount = static_cast<uint32_t>(items.size());
                 return *this;
             }
 
-            // Called when `scroll` changed (wheel, thumb dragging or code).
             std::function<void(flecs::entity matrix, float scroll)> onScroll{};
 
-            // Width needed by `columns` elements without scrollbar.
             float contentWidth() const {
                 const float m = static_cast<float>(columnCount());
                 return 2.f * padding + m * itemSize.x + (m - 1.f) * spacing.x;
             }
             float contentHeight() const {
-                const uint32_t rows = rowCount();
-                const float n = static_cast<float>(rows);
-                return 2.f * padding + (rows ? n * itemSize.y + (n - 1.f) * spacing.y : 0.f);
+                const uint32_t r = rowCount();
+                const float n = static_cast<float>(r);
+                return 2.f * padding + (r ? n * itemSize.y + (n - 1.f) * spacing.y : 0.f);
             }
             float maxScroll() const { return std::max(0.f, contentHeight() - size.y); }
         };
 
-        // Written by the module (like the children of a UIButton): entities of the built hierarchy.
+        // Non-destructive owned-part handles tracked by Module::UIScrollMatrix.
         struct UIScrollMatrixState {
+            flecs::entity background;
             flecs::entity viewport;     // has the Clip2D
             flecs::entity content;      // moved by -scroll
+            flecs::entity scrollHit;    // ClickBox2D(isScrollTarget = true)
+            flecs::entity track;
             flecs::entity thumb;        // unscaled transform entity, parent of the thumb ClickBox2D
+            flecs::entity thumbVisual;
             flecs::entity thumbHit;     // ClickBox2D entity
             flecs::entity thumbMesh;    // leaf with the thumb Mesh2D
+            std::vector<flecs::entity> slots{};
+
             float thumbHeight{0.f};
             float appliedScroll{0.f};
+            glm::vec2 appliedSize{0.f, 0.f};
             glm::vec4 appliedThumbColor{0.f};
             Clip2D appliedClip{};
             bool dragging{false};
         };
+
+        struct UIScrollMatrixDirty {};
     }
 }

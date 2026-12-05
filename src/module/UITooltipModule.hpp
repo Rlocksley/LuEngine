@@ -28,7 +28,20 @@ namespace UITooltipDetail {
         return flecs::entity{};
     }
 
+    inline void hideCompare(Component::UITooltipHost& host) {
+        if (host.compareRoot.id() != 0 && host.compareRoot.is_alive()) {
+            host.compareRoot.destruct();
+        }
+        host.compareRoot = flecs::entity{};
+        host.compareShadowT = flecs::entity{};
+        host.compareBodyT = flecs::entity{};
+        host.compareAccentBarT = flecs::entity{};
+        host.compareContent = flecs::entity{};
+        host.compareVisible = false;
+    }
+
     inline void hideTooltip(Component::UITooltipHost& host) {
+        hideCompare(host);
         if (host.root.id() != 0 && host.root.is_alive()) {
             host.root.destruct();
         }
@@ -43,6 +56,79 @@ namespace UITooltipDetail {
         host.content = flecs::entity{};
         host.activeTarget = flecs::entity{};
         host.isCustomContent = false;
+    }
+
+    inline glm::vec2 computeComparePos(const glm::vec2 primaryPos, const glm::vec2 primarySz, const glm::vec2 cmpSz) {
+        const glm::vec2 vp = UIAnchorDetail::getViewportSize();
+        const float gap = 8.f;
+        float x = primaryPos.x - cmpSz.x - gap;
+        if (x < 8.f) x = primaryPos.x + primarySz.x + gap;
+        x = std::clamp(x, 8.f, std::max(8.f, vp.x - cmpSz.x - 8.f));
+        const float y = std::clamp(primaryPos.y, 8.f, std::max(8.f, vp.y - cmpSz.y - 8.f));
+        return glm::round(glm::vec2{x, y});
+    }
+
+    inline void spawnCompare(flecs::world w, Component::UITooltipHost& host,
+                             const Component::UITooltip& tip, const glm::vec2 primaryPos) {
+        hideCompare(host);
+        if (!tip.createCompareContent) return;
+
+        const auto* th = UI::Style::tryGetTheme(w);
+        const flecs::entity quad = UI::Style::resolveMesh(w, {});
+        const Component::UISurface surf = th ? th->tooltip : Component::UISurface{};
+        const flecs::entity bodyPipe = UI::Style::resolveSurfacePipeline(w, {}, surf.fill.a);
+        const flecs::entity softPipe = UI::Style::resolveSoftPipeline(w, {});
+        const glm::vec4 accent = (tip.compareAccentColor.a > 0.001f)
+            ? tip.compareAccentColor
+            : (th ? th->warning : UI::srgb(0.92f, 0.72f, 0.24f, 1.f));
+
+        const glm::vec2 cmpSz = (tip.compareSize.x > 0.f && tip.compareSize.y > 0.f)
+            ? tip.compareSize : glm::vec2(240.f, 110.f);
+        host.compareCardSize = cmpSz;
+        host.compareVisible = true;
+        const glm::vec2 pos = computeComparePos(primaryPos, host.cardSize, cmpSz);
+
+        host.compareRoot = w.entity("UITooltipCompareRoot")
+            .set<Component::Transform2D>({.position = pos, .positionZ = UI::Layer::Tooltip + 10u})
+            .add<Component::Transform2DGpu>();
+
+        auto cmpClip = w.entity().set(flecs::Parent{host.compareRoot})
+            .set<Component::Clip2D>({.mode = Component::Clip2DMode::Unclipped});
+
+        if (quad.id() != 0 && softPipe.id() != 0) {
+            const float m = std::max(surf.glowMargin, 12.f);
+            Component::UISurface sh = surf;
+            sh.glowMargin = m;
+            sh.glowSoftness = 12.f;
+            if (sh.glow.a < 0.25f) sh.glow = UI::srgb(0.01f, 0.02f, 0.05f, 0.65f);
+            host.compareShadowT = w.entity().set(flecs::Parent{cmpClip})
+                .set<Component::Transform2D>({.position = glm::vec2(-m), .positionZ = 0u, .scale = cmpSz + glm::vec2(2.f * m)})
+                .add<Component::Transform2DGpu>();
+            w.entity().set(flecs::Parent{host.compareShadowT})
+                .set(Component::Mesh2D{
+                    .mesh = quad, .pipeline = softPipe, .color = sh.glow,
+                    .params = UI::Style::encodeSoftParams(sh), .extra = UI::Style::encodeSoftExtra(sh, 4.f)
+                });
+        }
+        if (quad.id() != 0 && bodyPipe.id() != 0) {
+            host.compareBodyT = w.entity().set(flecs::Parent{cmpClip})
+                .set<Component::Transform2D>({.positionZ = 1u, .scale = cmpSz})
+                .add<Component::Transform2DGpu>();
+            w.entity().set(flecs::Parent{host.compareBodyT})
+                .set(Component::Mesh2D{
+                    .mesh = quad, .pipeline = bodyPipe, .color = surf.fill,
+                    .params = UI::Style::encodeSurfaceParams(surf), .extra = accent
+                });
+            host.compareAccentBarT = w.entity().set(flecs::Parent{cmpClip})
+                .set<Component::Transform2D>({.position = {4.f, 1.f}, .positionZ = 2u, .scale = {std::max(0.f, cmpSz.x - 8.f), 2.5f}})
+                .add<Component::Transform2DGpu>();
+            w.entity().set(flecs::Parent{host.compareAccentBarT})
+                .set(Component::Mesh2D{.mesh = quad, .pipeline = bodyPipe, .color = accent});
+        }
+        host.compareContent = w.entity().set(flecs::Parent{cmpClip})
+            .set<Component::Transform2D>({.position = tip.padding, .positionZ = 3u})
+            .add<Component::Transform2DGpu>();
+        tip.createCompareContent(host.compareContent);
     }
 
     inline glm::vec2 computeClampedPos(const glm::vec2 cursor, const glm::vec2 cardSize) {
@@ -266,10 +352,43 @@ struct UITooltip {
                 }
 
                 // Follow cursor with screen-edge clamping
+                glm::vec2 nextPos = UITooltipDetail::computeClampedPos(cursor, host.cardSize);
                 if (host.root.is_alive()) {
-                    const glm::vec2 nextPos = UITooltipDetail::computeClampedPos(cursor, host.cardSize);
                     if (auto* t = host.root.try_get_mut<Component::Transform2D>()) {
                         t->position = nextPos;
+                    }
+                }
+
+                // Side-by-side comparison card when Shift or Alt is held
+                const bool wantCompare = static_cast<bool>(tip->createCompareContent) &&
+                                         (ctx.modifiers.shift || ctx.modifiers.alt);
+                if (wantCompare && !host.compareVisible) {
+                    UITooltipDetail::spawnCompare(w, host, *tip, nextPos);
+                } else if (!wantCompare && host.compareVisible) {
+                    UITooltipDetail::hideCompare(host);
+                } else if (host.compareVisible && host.compareRoot.is_alive()) {
+                    if (host.compareContent.is_alive()) {
+                        if (const auto* cr = host.compareContent.try_get<Component::UIRect>()) {
+                            if (cr->size.x > 0.f && cr->size.y > 0.f) {
+                                const glm::vec2 targetSz = cr->size + tip->padding * 2.f;
+                                if (std::fabs(targetSz.x - host.compareCardSize.x) > 1.f ||
+                                    std::fabs(targetSz.y - host.compareCardSize.y) > 1.f) {
+                                    host.compareCardSize = targetSz;
+                                    if (host.compareBodyT.is_alive()) {
+                                        if (auto* t = host.compareBodyT.try_get_mut<Component::Transform2D>()) t->scale = targetSz;
+                                    }
+                                    if (host.compareShadowT.is_alive()) {
+                                        if (auto* t = host.compareShadowT.try_get_mut<Component::Transform2D>()) t->scale = targetSz + glm::vec2(24.f);
+                                    }
+                                    if (host.compareAccentBarT.is_alive()) {
+                                        if (auto* t = host.compareAccentBarT.try_get_mut<Component::Transform2D>()) t->scale.x = std::max(0.f, targetSz.x - 8.f);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (auto* ct = host.compareRoot.try_get_mut<Component::Transform2D>()) {
+                        ct->position = UITooltipDetail::computeComparePos(nextPos, host.cardSize, host.compareCardSize);
                     }
                 }
             });

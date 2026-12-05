@@ -11,6 +11,7 @@ UIAnchorModule.hpp
 UIFocusModule.hpp
 UITweenModule.hpp
 UIPopupModule.hpp
+UIWindowModule.hpp
 UITooltipModule.hpp
 UIDropdownModule.hpp
 UITabContainerModule.hpp
@@ -25,6 +26,7 @@ UIGaugeModule.hpp
 UIKeybindCaptureModule.hpp
 UIScrollListModule.hpp
 UIScrollMatrixModule.hpp
+UIMultiLineTextFieldModule.hpp
 UIDragDropModule.hpp
 UITextInputModule.hpp
 UIToastStackModule.hpp

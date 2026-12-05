@@ -16,23 +16,28 @@ namespace Module {
         Mesh2D(flecs::world& world){
             world.component<Component::Mesh2D>();
             world.component<Component::AutoClip2D>();
+            world.component<Component::ResolvedClip2D>();
 
-            // Inherit the nearest ancestor Clip2D when the Mesh2D has no explicit clip, and mark with AutoClip2D
-            // so dynamic Clip2D add/remove/mode changes (e.g. Move-drag Unclipped escape) rebind automatically.
-            world.observer<Component::Mesh2D, const Component::Clip2D*>()
+            // Inherit the nearest ancestor Clip2D when the Mesh2D has no explicit manual clip, and mark with
+            // AutoClip2D + ResolvedClip2D. Never overwrite mesh.clip so subsequent .set<Mesh2D>(copy) color/param
+            // mutations keep mesh.clip == 0 and never strip AutoClip2D.
+            world.observer<const Component::Mesh2D, const Component::Clip2D*>()
                 .term_at(1).up().optional()
                 .event(flecs::OnAdd)
                 .event(flecs::OnSet)
-                .each([](flecs::iter& it, size_t row, Component::Mesh2D& mesh, const Component::Clip2D* ancestorClip) {
+                .each([](flecs::iter& it, size_t row, const Component::Mesh2D& mesh, const Component::Clip2D* ancestorClip) {
                     auto entity = it.entity(row);
                     if (mesh.clip.id() != 0) {
                         entity.remove<Component::AutoClip2D>();
+                        entity.remove<Component::ResolvedClip2D>();
                         return;
                     }
                     entity.add<Component::AutoClip2D>();
-                    if (ancestorClip == nullptr || ancestorClip->mode == Component::Clip2DMode::Unclipped) return;
-                    mesh.clip = it.src(1);
-                    entity.add<Component::Mesh2DGpuDirty>();
+                    const flecs::entity resolved =
+                        (ancestorClip == nullptr || ancestorClip->mode == Component::Clip2DMode::Unclipped)
+                            ? flecs::entity{}
+                            : it.src(1);
+                    entity.set<Component::ResolvedClip2D>({resolved});
                 });
 
             // Mesh2D added / changed while the parent has a Transform2D and a Transform2DGpu
@@ -74,9 +79,15 @@ namespace Module {
                          
                             if (parent.is_valid() && parent.has<Component::Transform2D>() && parent.has<Component::Transform2DGpu>() &&
                                 mesh.mesh.id() != 0 && mesh.pipeline.id() != 0) {
+                                flecs::entity_t clipId = mesh.clip.id();
+                                if (clipId == 0) {
+                                    if (const auto* rc = entity.try_get<Component::ResolvedClip2D>()) {
+                                        clipId = rc->clip.id();
+                                    }
+                                }
                                 requests.push_back(EcsRequest::CreateMesh2D{
                                     parent.id(), entity.id(), mesh.mesh.id(), mesh.pipeline.id(), mesh.texture.id(),
-                                    mesh.color, mesh.uvRect, mesh.params, mesh.clip.id(), mesh.extra});
+                                    mesh.color, mesh.uvRect, mesh.params, clipId, mesh.extra});
                             }
                             entity.remove<Component::Mesh2DGpuDirty>();
                         }

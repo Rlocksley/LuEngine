@@ -28,10 +28,12 @@ struct UITooltip {
     // Rich generic content callback (replaces simple text when set)
     std::function<void(flecs::entity root)> createContent{};
     // Phase 6: side-by-side comparison card when Shift/Alt is held
+    glm::vec2 compareSize{240.f, 110.f};
+    glm::vec4 compareAccentColor{0.f, 0.f, 0.f, 0.f}; // alpha 0 = UITheme::warning
     std::function<void(flecs::entity compareRoot)> createCompareContent{};
 };
 
-// Singleton host managing the active floating tooltip subtree.
+// Singleton host managing the active floating tooltip subtree (and optional comparison card).
 struct UITooltipHost {
     flecs::entity hoveredTarget{};
     flecs::entity activeTarget{};
@@ -48,6 +50,15 @@ struct UITooltipHost {
     flecs::entity content{};
     glm::vec2 cardSize{240.f, 80.f};
     bool isCustomContent{false};
+
+    // Comparison card (spawned alongside primary card when Shift/Alt is held)
+    flecs::entity compareRoot{};
+    flecs::entity compareShadowT{};
+    flecs::entity compareBodyT{};
+    flecs::entity compareAccentBarT{};
+    flecs::entity compareContent{};
+    glm::vec2 compareCardSize{240.f, 110.f};
+    bool compareVisible{false};
 };
 
 } // namespace Component

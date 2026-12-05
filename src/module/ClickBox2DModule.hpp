@@ -61,8 +61,9 @@ struct ClickBox2D {
             .each([boxQuery](const Component::InputState& input,
                              Component::ClickBox2DState& cbState,
                              Component::UIInputContext& ctx) {
-                // Keep legacy ClickBox2DState and UIInputContext in sync
-                const bool suppressHover = cbState.suppressHover || ctx.suppressHover;
+                // Keep legacy ClickBox2DState and UIInputContext in sync (cbState.suppressHover is authoritative;
+                // never OR with ctx.suppressHover or it latches permanently to true after the first drag!).
+                const bool suppressHover = cbState.suppressHover;
                 ctx.suppressHover = suppressHover;
 
                 if (cbState.captured.id() != 0 &&

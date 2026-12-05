@@ -35,6 +35,13 @@ namespace Lu{
         // Tag on Mesh2D / Text2D leaves that inherit their nearest ancestor Clip2D automatically.
         struct AutoClip2D{};
 
+        // Engine-managed auto-inherited GPU clip entity for AutoClip2D leaves.
+        // Keeps Mesh2D::clip / Text2D::clip strictly for explicit user overrides so runtime
+        // .set<Mesh2D>(...) / .set<Text2D>(...) mutations never strip AutoClip2D.
+        struct ResolvedClip2D{
+            flecs::entity clip{};
+        };
+
         // Tag queued on a Clip2D root when Clip2D is added, changed, or removed so a post-flush system
         // rebinds AutoClip2D descendants safely without reading deferred hierarchy inside observers.
         struct Clip2DSubtreeDirty{};

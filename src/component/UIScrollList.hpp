@@ -110,11 +110,15 @@ namespace Lu {
         struct UIScrollListState {
             flecs::entity viewport;     // has the Clip2D
             flecs::entity content;      // moved by -scroll
+            flecs::entity scrollHit;    // ClickBox2D(isScrollTarget = true)
+            flecs::entity track;
             flecs::entity thumb;        // unscaled transform entity, parent of the thumb ClickBox2D
+            flecs::entity thumbVisual;
             flecs::entity thumbHit;     // ClickBox2D entity
             flecs::entity thumbMesh;    // leaf with the thumb Mesh2D
             float thumbHeight{0.f};
             float appliedScroll{0.f};
+            glm::vec2 appliedSize{0.f, 0.f};
             glm::vec4 appliedThumbColor{0.f};
             Clip2D appliedClip{};
             bool dragging{false};
