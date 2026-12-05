@@ -21,11 +21,13 @@ UILabelModule.hpp
 UIButtonModule.hpp
 UIToggleModule.hpp
 UISliderModule.hpp
+UIGaugeModule.hpp
 UIKeybindCaptureModule.hpp
 UIScrollListModule.hpp
 UIScrollMatrixModule.hpp
 UIDragDropModule.hpp
 UITextInputModule.hpp
+UIToastStackModule.hpp
 )
 
 target_include_directories(lu_module PUBLIC ../core ../component)

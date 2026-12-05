@@ -14,12 +14,14 @@
 #include "UIButtonModule.hpp"
 #include "UIToggleModule.hpp"
 #include "UISliderModule.hpp"
+#include "UIGaugeModule.hpp"
 #include "UIKeybindCaptureModule.hpp"
 #include "UIScrollListModule.hpp"
 #include "UIScrollMatrixModule.hpp"
 #include "UIDragDropModule.hpp"
 #include "UITextInputModule.hpp"
 #include "UITooltipModule.hpp"
+#include "UIToastStackModule.hpp"
 
 namespace Lu {
 namespace Module {
@@ -47,12 +49,14 @@ struct UIModule {
         world.import<UIButton>();
         world.import<UIToggle>();
         world.import<UISlider>();
+        world.import<UIGauge>();
         world.import<UIKeybindCapture>();
         world.import<UITextInput>();
 
         // 4. Cross-Widget Interactions & Floating Feedback
         world.import<UIDragDrop>();
         world.import<UITooltip>();
+        world.import<UIToastStack>();
     }
 };
 

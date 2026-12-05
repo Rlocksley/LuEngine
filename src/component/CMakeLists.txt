@@ -22,11 +22,13 @@ UILabel.hpp
 UIButton.hpp
 UIToggle.hpp
 UISlider.hpp
+UIGauge.hpp
 UIKeybindCapture.hpp
 UIScrollList.hpp
 UIScrollMatrix.hpp
 UIDragDrop.hpp
 UITextInput.hpp
+UIToastStack.hpp
 )
 
 target_include_directories(lu_component PUBLIC ../core)
