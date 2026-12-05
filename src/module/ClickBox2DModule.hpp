@@ -147,10 +147,23 @@ struct ClickBox2D {
                     }
                 });
 
-                // If a higher-Z blocking panel sits above the scroll target, block scrolling through it.
+                // If a higher-Z blocking panel outside the scroll container's hierarchy sits above it,
+                // block scrolling through it (but allow scrolling when hovering children inside the container).
                 if (topScroll.id() != 0 && topBlocking.id() != 0 &&
                     topBlocking != topScroll && topBlockingZ > topScrollZ) {
-                    topScroll = flecs::entity{};
+                    const flecs::entity scrollOwner = topScroll.parent();
+                    bool blockingInsideScroll = false;
+                    if (scrollOwner.is_valid()) {
+                        for (flecs::entity cur = topBlocking; cur.is_valid(); cur = cur.parent()) {
+                            if (cur == scrollOwner) {
+                                blockingInsideScroll = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!blockingInsideScroll) {
+                        topScroll = flecs::entity{};
+                    }
                 }
 
                 // Top-most click candidate is topHover (or topBlocking if no non-passthrough hover)

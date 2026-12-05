@@ -20,6 +20,8 @@
 #include "UIScrollListModule.hpp"
 #include "UIScrollMatrixModule.hpp"
 #include "UIMultiLineTextFieldModule.hpp"
+#include "UICanvasModule.hpp"
+#include "UIGraphEdgeModule.hpp"
 #include "UIDragDropModule.hpp"
 #include "UITextInputModule.hpp"
 #include "UITooltipModule.hpp"
@@ -45,6 +47,7 @@ struct UIModule {
         world.import<UIScrollList>();
         world.import<UIScrollMatrix>();
         world.import<UIMultiLineTextField>();
+        world.import<UICanvas>();
 
         // 3. Composite & Leaf Interactive Widgets (UIDropdown before UIButton so trigger/stepper buttons build same frame)
         world.import<UIPanel>();
@@ -56,6 +59,7 @@ struct UIModule {
         world.import<UIGauge>();
         world.import<UIKeybindCapture>();
         world.import<UITextInput>();
+        world.import<UIGraphEdge>();
 
         // 4. Cross-Widget Interactions & Floating Feedback
         world.import<UIDragDrop>();

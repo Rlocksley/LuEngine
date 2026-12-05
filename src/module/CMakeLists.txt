@@ -30,6 +30,8 @@ UIMultiLineTextFieldModule.hpp
 UIDragDropModule.hpp
 UITextInputModule.hpp
 UIToastStackModule.hpp
+UICanvasModule.hpp
+UIGraphEdgeModule.hpp
 )
 
 target_include_directories(lu_module PUBLIC ../core ../component)

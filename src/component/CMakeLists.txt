@@ -31,6 +31,9 @@ UIMultiLineTextField.hpp
 UIDragDrop.hpp
 UITextInput.hpp
 UIToastStack.hpp
+UIGraphTopology.hpp
+UICanvas.hpp
+UIGraphEdge.hpp
 )
 
 target_include_directories(lu_component PUBLIC ../core)

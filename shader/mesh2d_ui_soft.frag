@@ -6,15 +6,15 @@
 // Uniform mapping (Component::Mesh2D):
 //   color   glow / shadow color (linear RGBA)
 //   params:
-//     x  corner radius / chamfer size in pixels
-//     y  margin in pixels (how much smaller the caster is than the quad)
-//     z  softness (blur radius in pixels)
-//     w  shapeKind * 4.0   (0=RoundRect, 20=Chamfer, 21=Hex, 22=Diamond)
+//     x  corner radius / chamfer size in pixels (or pan.x when kind == 24)
+//     y  margin in pixels (how much smaller the caster is than the quad) (or pan.y when kind == 24)
+//     z  softness (blur radius in pixels) (or zoom when kind == 24)
+//     w  shapeKind * 4.0   (0=RoundRect, 20=Chamfer, 21=Hex, 22=Diamond, 24=ProceduralCanvasGrid)
 //   extra:
-//     x  pulseSpeed (> 0 enables camera.time sinusoidal breathing pulse)
-//     y  shadowOffsetY (directional Y shift in pixels, e.g. +3.0 for drop shadows)
-//     z  pulseMin (minimum pulse multiplier, default 0.55 when 0)
-//     w  unused
+//     x  pulseSpeed (> 0 enables camera.time sinusoidal breathing pulse) (or gridSpacing when kind == 24)
+//     y  shadowOffsetY (directional Y shift in pixels, e.g. +3.0 for drop shadows) (or majorEvery when kind == 24)
+//     z  pulseMin (minimum pulse multiplier, default 0.55 when 0) (or gridStyle: 0=Cartesian, 1=Dotted, 2=Constellation)
+//     w  unused (or originAxesAlpha when kind == 24)
 
 layout(location = 0) in vec4 inColor;
 layout(location = 1) in vec2 inUv;
@@ -74,6 +74,69 @@ void main() {
     float margin = inParams.y;
     float soft = max(inParams.z, 1.0);
     int kind = int(floor((inParams.w + 2.0) / 4.0));
+
+    // Kind 24: Procedural Anti-Aliased Pan/Zoom Canvas Grid / Constellation Backdrop
+    if (kind == 24) {
+        vec2 pan = inParams.xy;
+        float zoom = max(inParams.z, 1e-4);
+        float spacing = max(inExtra.x, 8.0);
+        float majorEvery = max(inExtra.y, 2.0);
+        int gridStyle = int(floor(inExtra.z + 0.5));
+        float axesAlpha = clamp(inExtra.w, 0.0, 1.0);
+
+        vec2 screenP = inLocal * inSize;
+        vec2 canvasP = (screenP - pan) / zoom;
+
+        // Screen-space pixel width in canvas units
+        float pxInCanvas = 1.0 / zoom;
+        float minorAlphaFade = smoothstep(8.0, 22.0, spacing * zoom);
+
+        float gridMask = 0.0;
+        if (gridStyle == 1) {
+            // Dotted grid (crisp SDF dots at intersections)
+            vec2 cell = canvasP / spacing;
+            vec2 distMinor = abs(fract(cell + 0.5) - 0.5) * spacing * zoom;
+            float dotMinor = 1.0 - smoothstep(0.9, 1.8, length(distMinor));
+
+            float majorSpacing = spacing * majorEvery;
+            vec2 cellMaj = canvasP / majorSpacing;
+            vec2 distMajor = abs(fract(cellMaj + 0.5) - 0.5) * majorSpacing * zoom;
+            float dotMajor = 1.0 - smoothstep(1.6, 2.6, length(distMajor));
+
+            gridMask = max(dotMinor * 0.45 * minorAlphaFade, dotMajor * 0.95);
+        } else {
+            // Cartesian minor + major grid lines
+            vec2 distMinor = abs(fract(canvasP / spacing + 0.5) - 0.5) * spacing * zoom;
+            float lineMinor = 1.0 - smoothstep(0.45, 1.25, min(distMinor.x, distMinor.y));
+
+            float majorSpacing = spacing * majorEvery;
+            vec2 distMajor = abs(fract(canvasP / majorSpacing + 0.5) - 0.5) * majorSpacing * zoom;
+            float lineMajor = 1.0 - smoothstep(0.65, 1.55, min(distMajor.x, distMajor.y));
+
+            gridMask = max(lineMinor * 0.35 * minorAlphaFade, lineMajor * 0.85);
+
+            if (gridStyle == 2) {
+                // Constellation: add subtle concentric radial rings around canvas origin (0,0)
+                float r = length(canvasP);
+                float ringStep = majorSpacing * 1.25;
+                float ringDist = abs(fract(r / ringStep + 0.5) - 0.5) * ringStep * zoom;
+                float ringLine = (1.0 - smoothstep(0.65, 1.65, ringDist)) * smoothstep(20.0, 60.0, r * zoom);
+                gridMask = max(gridMask * 0.65, ringLine * 0.95);
+            }
+        }
+
+        // Subtle origin axes crosshairs (X=0, Y=0)
+        float axisMask = 0.0;
+        if (axesAlpha > 0.001) {
+            vec2 axisDist = abs(canvasP) * zoom;
+            axisMask = (1.0 - smoothstep(0.75, 1.75, min(axisDist.x, axisDist.y))) * axesAlpha;
+        }
+
+        float combined = clamp(max(gridMask * inColor.a, axisMask), 0.0, 1.0) * clipAlpha;
+        if (combined < 0.004) discard;
+        outColor = vec4(inColor.rgb, combined);
+        return;
+    }
 
     float pulseSpeed = inExtra.x;
     float offsetY = inExtra.y;
