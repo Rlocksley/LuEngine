@@ -163,6 +163,9 @@ All UI visuals render on one unit-square geometry (`Mesh2D::Quad`, `Shape2D::Rec
    - Registered in Pass 2. Supports **Linear Bar** (animated diagonal sheen, leading spark, vertical segment dividers), **Radial Ring Gauge** (angular sweep with rounded endcaps), **Liquid Orb / Globe** (dual-sine animated meniscus, fresnel rim, glossy top highlight), and **Radial Clock-Sweep Cooldown Overlay** (clockwise dark sector + glowing leading arm).
 4. **`mesh2d_ui_edge.frag` — SDF Graph Connectors & Splines (Skill Trees & Tech Trees):**
    - Registered in Pass 2. Renders inside a tight bounding quad per edge: **Straight Segment**, **Quadratic Bézier Arc**, and **Orthogonal Elbow** (`OrthogonalH`/`V`), supporting **Locked** (dimmed/SDF-dashed), **Available**, and **Allocated/Highlighted** (bright core + soft outer aura + `camera.time` animated energy pulse + optional directional arrowhead).
+5. **`font_clip.frag` & `font_basic.frag` — Analytical UV-Footprint SDF + 4-Tap RGSS Small-Text Rendering:**
+   - **Lesson from Phase 4 (`main25.cpp`):** Using `fwidth(value)` on the sampled SDF alpha with a single bilinear tap breaks on minified small text (e.g. `12px` text from a `48px` FreeType SDF atlas = `4×` minification): `fwidth(value)` is 2×–2.83× too wide and collapses along thin-stroke medial axes inside 2×2 pixel quads, while a single bilinear tap skips 2 of every 4 texels — producing shifting dark speckles/dropout whenever floating tooltips or widgets move across screen coordinates.
+   - **Mandatory SDF Text Rule:** Compute `texelsPerPixel` analytically from `dFdx(inTexCoord)` / `dFdy(inTexCoord)` scaled by `textureSize(...)` (strictly affine across the glyph quad, immune to medial-axis collapse), and when `texelsPerPixel > 1.35`, evaluate **4-tap Rotated-Grid Supersampling (RGSS)** across the pixel footprint so thin strokes at 8–14 px never drop out or shimmer. Complement this in `UILabel` by scaling drop-shadow offset & alpha proportionally for `fontSize < 16 px`, and snap floating `UITooltip` positions to integer pixels (`glm::round`).
 
 ### 3.4 Theme & Style System: One API, Infinite AAA Art Directions
 
@@ -308,13 +311,13 @@ Each phase below is self-contained, compiles cleanly on top of all previous phas
 
 #### 1.] Implementation
 - **Popups, Context Menus & Modals (`UIPopup.hpp`, `UIPopupModule.hpp`):**
-  - **`UIPopup`:** `Layer::Popup` (`35,000+`), `Clip2DMode::Unclipped`, screen-point or target-entity anchoring with automatic screen-edge flip/clamp, `dismissOnOutsideClick`, `dismissOnEscape`, generic `createContent(slot)`.
-  - **`UIContextMenu`:** Built on `UIPopup` + `UIStack` (`label`, `icon`, `shortcutHint`, `enabled`, `isSeparator`, `onSelect`, nested cascading `subItems`), plus helper `Lu::UI::openContextMenu(world, cursorPos, items)`.
+  - **`UIPopup`:** `Layer::Popup` (`35,000+`), `Clip2DMode::Unclipped`, screen-point or target-entity anchoring with automatic screen-edge flip/clamp, `dismissOnOutsideClick`, `ignoreAnchorOutsideClick` (crucial when `UIPopup Update` runs before `UIButton click`: prevents clicking an anchor trigger such as a `UIDropdown` header from dismissing the popup and immediately re-opening it on the same frame with a 1-frame flicker), `isPointInsideExtra` (lets cascading submenus extend the parent popup's valid hit region so clicking a submenu item never prematurely dismisses the parent menu), `dismissOnEscape`, generic `createContent(slot)`.
+  - **`UIContextMenu`:** Built on `UIPopup` + `UIStack` (`label`, `icon`, `shortcutHint`, `enabled`, `isSeparator`, `onSelect`, nested cascading `subItems`), plus helper `Lu::UI::openContextMenu(world, cursorPos, items)`. Submenus compute explicit side-by-side placement (`autoFlip = false` on the child `UIPopup`: open right touching the trigger row's right edge when space exists, else flip left; align the first row flush with the trigger row if it fits below, otherwise align the last row flush with the trigger row), propagate `onClosed` up the menu tree on selection, and close immediately on hover-out via `UIContextMenu Submenu Hover` checking both `activeSubTrigger` and recursive `isPointInContextMenuTree(...)`.
   - **`UIModal`:** Full-screen Pass 2 translucent scrim (`Layer::Modal`, `z = 50000`, `blockPointer = true`, sets `UIInputContext::activeModal`) cleanly dimming all lower-Z opaque panels and text + centered `UIPanel` + title + generic `createContent(slot)` + action buttons + `dismissOnEscape` + auto-revert countdown (`countdownSeconds`, `onTimeout`).
 - **Tooltips — Core & Rich Generic Content (`UITooltip.hpp`, `UITooltipModule.hpp`):**
-  - Attach `Component::UITooltip` to any entity with/owning a `ClickBox2D`: simple mode (`title`, `subtitle`, `body`, `accentColor`, auto-sized via `measureText`) and rich generic mode (`createContent(root)`), `delay`, hosted by `UITooltipHost` singleton in `Layer::Tooltip` (`45,000+`) with `Clip2DMode::Unclipped` and screen-edge flip/clamp.
+  - Attach `Component::UITooltip` to any entity with/owning a `ClickBox2D`: simple mode (`title`, `subtitle`, `body`, `accentColor`, auto-sized via `measureText`) and rich generic mode (`createContent(root)`), `delay`, hosted by `UITooltipHost` singleton in `Layer::Tooltip` (`45,000+`) with `Clip2DMode::Unclipped` and integer-pixel-snapped (`glm::round`) screen-edge flip/clamp.
 - **Selection Controls (`UIDropdown.hpp`, `UIDropdownModule.hpp`):**
-  - **`UIDropdown`:** Trigger `UIButton` (selected label + flipping SDF chevron) + unclipped `UIPopup` containing a `UIScrollList` of option rows (`options` or generic `createOption`), `maxPopupHeight`, optional `searchable` `UITextInput` filter header, `autoFlipUp`, `onSelected`.
+  - **`UIDropdown`:** Trigger `UIButton` (selected label + flipping SDF chevron) + unclipped `UIPopup` (`ignoreAnchorOutsideClick = true` so clicking the trigger row when open cleanly toggles it closed) containing a list of option rows (`options` or generic `createOption`), `maxPopupHeight`, optional `searchable` `UITextInput` filter header, `autoFlipUp`, `onSelected`.
   - **`UIStepper`:** Left/Right SDF chevron buttons + centered value label + `wrapAround`.
   - **`UISegmentedControl`:** Joined half-rounded/square SDF buttons with smoothly sliding SDF selection pill (`Radio` semantics).
 - **Tabbed & Collapsible Containers (`UITabContainer.hpp`, `UITabContainerModule.hpp`, `UICollapsible.hpp`, `UICollapsibleModule.hpp`):**
@@ -324,9 +327,9 @@ Each phase below is self-contained, compiles cleanly on top of all previous phas
 
 #### 2.] Example — `examples/main25.cpp` (Complete AAA Settings Menu Showcase)
 - Full AAA Settings Menu shell (`UITabContainer` with `tabPlacement = Left`: *Graphics*, *Audio*, *Controls*, *Gameplay*, *Interface*).
-- Each tab hosts scrollable `UICollapsible` groups containing `UIStack` rows of `UILabel` + `UIDropdown` (searchable resolution/audio-device picker), `UIStepper` (quality presets), `UISegmentedControl` (window mode), `UISlider` (FOV/volume/gamma), `UIToggle` (`Switch`/`Checkbox`), `UIKeybindCapture`, and `UITextInput` — every control wired with hover `UITooltip`s (both simple and rich generic cards).
-- Right-clicking any setting row opens a `UIContextMenu` (*Reset Setting*, *Copy Value*, cascading *Preset* submenu).
-- Includes a live 4-theme switcher (`ArcaneObsidian` / `ImperialGold` / `GrimIron` / `TacticalSlate`) and a footer with `Reset Defaults`, `Revert`, and `Apply` — clicking `Apply` spawns a `UIModal` over the live translucent Pass 2 scrim with a 15-second auto-revert countdown timer.
+- Each tab hosts `UICollapsible` groups containing `UIStack` rows of `UILabel` + `UIDropdown` (searchable resolution/audio-device picker), `UIStepper` (quality presets), `UISegmentedControl` (window mode), `UISlider` (FOV/volume/HUD scale), `UIToggle` (`Switch`/`Checkbox`), `UIKeybindCapture`, and `UITextInput` — every control wired with hover `UITooltip`s (both simple and rich generic `createContent` cards).
+- Backed by a live `SettingsModel` (`defaults` / `committed` / `current` snapshots + entity handles for all 18 controls) so `Revert`, `Apply -> Revert Now`, `Apply -> 15s countdown timeout`, `Escape`, and Context Menu actions (*Reset Active Tab*, cascading *Quick Presets* submenu) genuinely restore or update every live widget via zero-rebuild component mutations, while `Apply -> Keep Changes` commits the snapshot.
+- Includes a live 4-theme switcher (`ArcaneObsidian` / `ImperialGold` / `GrimIron` / `TacticalSlate`).
 
 ---
 
@@ -447,7 +450,8 @@ shader/ (Phase 1)
   mesh2d_ui_soft.frag             (shadows, glows, camera.time breathing pulse)
   mesh2d_ui_progress.frag         (linear bars, segments, radial rings, liquid orbs, cooldown sweeps)
   mesh2d_ui_edge.frag             (straight, quadratic Bezier, orthogonal SDF graph edges)
-  font_clip.vert / font_clip.frag (existing clipped SDF text)
+  font_clip.vert / font_clip.frag (clipped analytical UV-footprint SDF text + 4-tap RGSS small-text supersampling)
+  font_basic.vert / font_basic.frag (unclipped analytical UV-footprint SDF text + 4-tap RGSS small-text supersampling)
 
 src/component/ & src/module/ (Ordered by Phase)
   Phase 1: UITheme, UIPanel, UILabel
@@ -491,7 +495,7 @@ Before any Phase or `UI*` component/module is considered complete, it must satis
 3. **Theme + Override Duality:** Works out-of-the-box with zero pipeline/asset boilerplate via `UITheme` (auto-routing opaque vs translucent surfaces to Pass 1 vs Pass 2), while honoring explicit per-widget overrides.
 4. **Clipping & Escape Compliance:** Works inside nested `UIScrollList`, `UIScrollMatrix`, `UIWindow`, and `UICanvas` via `Clip2DMode::Intersect`, and cleanly breaks out via `Clip2DMode::Override` / `Unclipped` for `Move`-dragged items, popups, dropdowns, and tooltips.
 5. **Zero-Rebuild Hot Path:** Hover, press, drag, clip escape, scroll, value change, and animation never tear down or recreate child entities.
-6. **AAA Visual Polish:** Crisp anti-aliased SDF edges at all scales/zooms, bevel rim & soft shadow/glow support, single-draw textured+bordered icons (`Mesh2D::extra`), sRGB dithering, exact Pass 2 glassmorphism, and smooth exponential transitions.
-7. **Input Hygiene:** Respects `UIInputContext::activeModal`, top-most Z occlusion, `enabled = false`, and sets `pointerOverUI` / `keyboardCapturedByUI` accurately so 3D cameras and gameplay never conflict with UI.
+6. **AAA Visual Polish:** Crisp anti-aliased SDF edges and analytical UV-footprint + 4-tap RGSS SDF text at all sizes/zooms (including 8–14 px small text), proportional small-text drop shadows, bevel rim & soft shadow/glow support, single-draw textured+bordered icons (`Mesh2D::extra`), sRGB dithering, exact Pass 2 glassmorphism, and smooth exponential transitions.
+7. **Input Hygiene:** Respects `UIInputContext::activeModal`, top-most Z occlusion, `enabled = false`, popup anchor/submenu outside-click guards (`ignoreAnchorOutsideClick` / `isPointInsideExtra`), and sets `pointerOverUI` / `keyboardCapturedByUI` accurately so 3D cameras and gameplay never conflict with UI.
 8. **Generic Composition (for Containers):** Accepts arbitrary entities/components via slot callbacks (`createItem` / `items` / `createContent`) or direct `UILayoutItem` children with zero assumptions about child widget types.
 9. **Phase Example & Budget Discipline:** Every phase ships with its runnable `examples/mainXX.cpp` covering all features introduced/extended in that phase, keeps all prior examples working, and keeps virtualized GPU counts bounded regardless of dataset size.
