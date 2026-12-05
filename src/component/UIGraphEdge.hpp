@@ -42,6 +42,10 @@ struct UIGraphEdge {
 
     UIEdgeVisualState visualState{UIEdgeVisualState::Locked};
     bool arrowHead{false};
+    float startInset{0.f};                  // optional extra trim from `from` along curve tangent (local units)
+    float endInset{0.f};                    // optional extra trim from `to` along incoming tangent (local units)
+    bool autoTrimArrowToBounds{true};       // when arrowHead == true, automatically trims tip to `to`'s UIRect outer rim
+    float arrowRimGap{3.f};                 // small visual gap between arrowhead tip and target node border
 
     // Optional overrides (defaults are resolved automatically from UITheme + visualState)
     glm::vec4 customColor{0.f, 0.f, 0.f, 0.f}; // alpha > 0 overrides state color

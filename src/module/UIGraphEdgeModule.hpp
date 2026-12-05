@@ -90,7 +90,9 @@ namespace UIGraphEdgeDetail {
                                      const bool autoCenter,
                                      const glm::vec2 fallbackLocal,
                                      const glm::mat4& invEdgeWorld,
-                                     glm::vec2& outLocal) {
+                                     glm::vec2& outLocal,
+                                     glm::vec2& outHalfSizeLocal) {
+        outHalfSizeLocal = {0.f, 0.f};
         if (endpoint.id() == 0) {
             outLocal = fallbackLocal;
             return true;
@@ -98,18 +100,40 @@ namespace UIGraphEdgeDetail {
         if (!endpoint.is_alive()) return false;
 
         glm::vec2 localPt = offset;
-        if (autoCenter && offset.x == 0.f && offset.y == 0.f) {
-            if (const auto* r = endpoint.try_get<Component::UIRect>()) {
-                localPt = r->size * 0.5f;
+        glm::vec2 rectSize{0.f, 0.f};
+        if (const auto* r = endpoint.try_get<Component::UIRect>()) {
+            rectSize = r->size;
+            if (autoCenter && offset.x == 0.f && offset.y == 0.f) {
+                localPt = rectSize * 0.5f;
             }
         }
 
         if (const auto* ew = endpoint.try_get<Component::WorldTransform2D>()) {
-            const glm::vec2 worldPt = glm::vec2(ew->getMatrix() * glm::vec4(localPt, 0.f, 1.f));
-            outLocal = glm::vec2(invEdgeWorld * glm::vec4(worldPt, 0.f, 1.f));
+            const glm::mat4 toEdgeLocal = invEdgeWorld * ew->getMatrix();
+            outLocal = glm::vec2(toEdgeLocal * glm::vec4(localPt, 0.f, 1.f));
+            if (rectSize.x > 0.f && rectSize.y > 0.f) {
+                const glm::vec2 dx = glm::vec2(toEdgeLocal * glm::vec4(rectSize.x * 0.5f, 0.f, 0.f, 0.f));
+                const glm::vec2 dy = glm::vec2(toEdgeLocal * glm::vec4(0.f, rectSize.y * 0.5f, 0.f, 0.f));
+                outHalfSizeLocal = {glm::length(dx), glm::length(dy)};
+            }
             return true;
         }
         return false;
+    }
+
+    // Computes distance from box/ellipse center along unit direction `dir` to its outer boundary.
+    inline float directionalHalfExtent(const glm::vec2 halfSize, const glm::vec2 dir, const bool isRect) {
+        if (halfSize.x <= 0.f || halfSize.y <= 0.f) return 0.f;
+        const glm::vec2 ad = glm::abs(dir);
+        if (isRect) {
+            const float tx = (ad.x > 1e-4f) ? (halfSize.x / ad.x) : 1e6f;
+            const float ty = (ad.y > 1e-4f) ? (halfSize.y / ad.y) : 1e6f;
+            return std::min(tx, ty);
+        }
+        // Smooth ellipse/circle extent (fits Circle and Hexagon nodes cleanly)
+        const glm::vec2 q = ad / glm::max(halfSize, glm::vec2(1e-4f));
+        const float denom = glm::length(q);
+        return (denom > 1e-4f) ? (1.f / denom) : std::min(halfSize.x, halfSize.y);
     }
 
     inline void buildParts(flecs::entity e, const Component::UIGraphEdge&) {
@@ -223,8 +247,9 @@ struct UIGraphEdge {
 
                 const glm::mat4 invEdgeWorld = glm::inverse(edgeWorld.getMatrix());
                 glm::vec2 pA{0.f}, pB{0.f};
-                if (!UIGraphEdgeDetail::resolveEndpointLocal(cfg.from, cfg.fromOffset, cfg.autoCenterEndpoints, cfg.fromPos, invEdgeWorld, pA) ||
-                    !UIGraphEdgeDetail::resolveEndpointLocal(cfg.to, cfg.toOffset, cfg.autoCenterEndpoints, cfg.toPos, invEdgeWorld, pB)) {
+                glm::vec2 halfA{0.f}, halfB{0.f};
+                if (!UIGraphEdgeDetail::resolveEndpointLocal(cfg.from, cfg.fromOffset, cfg.autoCenterEndpoints, cfg.fromPos, invEdgeWorld, pA, halfA) ||
+                    !UIGraphEdgeDetail::resolveEndpointLocal(cfg.to, cfg.toOffset, cfg.autoCenterEndpoints, cfg.toPos, invEdgeWorld, pB, halfB)) {
                     return;
                 }
 
@@ -238,20 +263,64 @@ struct UIGraphEdge {
                 const float screenGlow = (vis.glowAlpha > 0.001f && vis.glowWidth > 0.5f)
                     ? (cfg.scaleThicknessWithZoom ? std::clamp(vis.glowWidth * std::sqrt(worldScale), 3.f, vis.glowWidth * 1.8f) : vis.glowWidth)
                     : 0.f;
-                const float arrowPadPx = cfg.arrowHead ? std::max(screenThick * 3.6f, 12.f) : 0.f;
+                const float arrowPadPx = cfg.arrowHead ? std::max(screenThick * 3.8f, 14.f) : 0.f;
                 const float pixelMargin = screenThick * 0.5f + screenGlow + arrowPadPx + 4.f;
                 const float localMargin = pixelMargin / worldScale;
 
+                // Compute control point before trimming so Bezier incoming tangent is accurate
                 glm::vec2 ctrl = (pA + pB) * 0.5f;
-                glm::vec2 minPt = glm::min(pA, pB);
-                glm::vec2 maxPt = glm::max(pA, pB);
-
                 if (cfg.curve == Component::UIEdgeCurve::QuadraticBezier) {
                     const glm::vec2 d = pB - pA;
                     const float len = glm::length(d);
                     const glm::vec2 perp = (len > 1e-4f) ? glm::vec2(-d.y, d.x) / len : glm::vec2(0.f, -1.f);
                     const float bend = (std::abs(cfg.curveBend) > 1e-4f) ? cfg.curveBend : (len * 0.18f);
                     ctrl = (pA + pB) * 0.5f + perp * bend;
+                }
+
+                // Trim endpoints so arrowheads sit cleanly at the destination node's outer border
+                const float distAB = glm::length(pB - pA);
+                if (distAB > 4.f) {
+                    const bool isOrthoH = (cfg.curve == Component::UIEdgeCurve::OrthogonalH);
+                    const bool isOrthoV = (cfg.curve == Component::UIEdgeCurve::OrthogonalV);
+                    const bool isOrtho  = isOrthoH || isOrthoV;
+
+                    glm::vec2 outDir{1.f, 0.f};
+                    glm::vec2 inDir{1.f, 0.f};
+                    if (cfg.curve == Component::UIEdgeCurve::QuadraticBezier) {
+                        const glm::vec2 da = ctrl - pA;
+                        const glm::vec2 db = pB - ctrl;
+                        outDir = (glm::length(da) > 1e-4f) ? glm::normalize(da) : glm::normalize(pB - pA);
+                        inDir  = (glm::length(db) > 1e-4f) ? glm::normalize(db) : glm::normalize(pB - pA);
+                    } else if (isOrthoH) {
+                        const float sx = (pB.x >= pA.x) ? 1.f : -1.f;
+                        outDir = {sx, 0.f};
+                        inDir  = {sx, 0.f};
+                    } else if (isOrthoV) {
+                        const float sy = (pB.y >= pA.y) ? 1.f : -1.f;
+                        outDir = {0.f, sy};
+                        inDir  = {0.f, sy};
+                    } else {
+                        outDir = glm::normalize(pB - pA);
+                        inDir  = outDir;
+                    }
+
+                    if (cfg.startInset > 0.f) {
+                        pA += outDir * std::min(cfg.startInset, distAB * 0.4f);
+                    }
+
+                    float endTrim = cfg.endInset;
+                    if (cfg.arrowHead && cfg.autoTrimArrowToBounds && halfB.x > 0.f && halfB.y > 0.f) {
+                        const bool useRectBound = isOrtho || (std::abs(halfB.x - halfB.y) > 4.f);
+                        endTrim += UIGraphEdgeDetail::directionalHalfExtent(halfB, inDir, useRectBound) + cfg.arrowRimGap;
+                    }
+                    if (endTrim > 0.f) {
+                        pB -= inDir * std::min(endTrim, distAB * 0.48f);
+                    }
+                }
+
+                glm::vec2 minPt = glm::min(pA, pB);
+                glm::vec2 maxPt = glm::max(pA, pB);
+                if (cfg.curve == Component::UIEdgeCurve::QuadraticBezier) {
                     minPt = glm::min(minPt, ctrl);
                     maxPt = glm::max(maxPt, ctrl);
                 }

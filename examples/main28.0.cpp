@@ -565,19 +565,31 @@ struct Phase70Workbench {
             .set(flecs::Parent{toolbar})
             .set<Transform2D>({.positionZ = 2u})
             .add<Transform2DGpu>()
-            .set<UILayoutItem>({.size = {76.f, 34.f}})
+            .set<UILayoutItem>({.size = {82.f, 34.f}})
             .set<UIButton>({
                 .text = "Arrows",
                 .fontSize = 12.f,
                 .variant = UIButtonVariant::Secondary,
                 .mode = UIButtonMode::Toggle,
-                .size = {76.f, 34.f},
+                .size = {82.f, 34.f},
                 .onClicked = [st](flecs::entity e) {
                     if (const auto* b = e.try_get<UIButton>()) {
                         st->showArrows = b->selected;
                         st->visualDirty = true;
+                        st->statusMessage = st->showArrows
+                            ? "Directional arrowheads ON — trimmed cleanly to each target node's outer rim."
+                            : (st->traversalMode == UI::UIGraphTraversalMode::AllPrerequisites
+                                ? "Arrows toggle OFF (still shown while Directed prerequisite mode is active)."
+                                : "Directional arrowheads OFF.");
+                        st->updateStatusLabel();
                     }
                 }
+            })
+            .set<UITooltip>({
+                .title = "Directional Arrowheads",
+                .subtitle = "UIGraphEdge::arrowHead",
+                .body = "Toggles SDF directional arrowheads along every edge, auto-trimmed to the destination node's border.",
+                .delay = 0.2f
             });
 
         // Traversal Mode Toggle
@@ -598,9 +610,19 @@ struct Phase70Workbench {
                                                         : UI::UIGraphTraversalMode::UndirectedConnected;
                         st->hoverPathSet.clear();
                         st->visualDirty = true;
+                        st->statusMessage = b->selected
+                            ? "Directed Mode ON: Requires ALL incoming arrows (hover A4/A6/F4/F6 to see multi-branch chains)."
+                            : "Undirected Graph Mode: Free shortest-path traversal in any direction along edges.";
+                        st->updateStatusLabel();
                         st->updateTelemetryLabel();
                     }
                 }
+            })
+            .set<UITooltip>({
+                .title = "Directed Prerequisite Mode",
+                .subtitle = "UIGraphTraversalMode::AllPrerequisites",
+                .body = "OFF: Skill-tree style (any connected edge reaches a node).\nON: Tech-tree DAG style (ALL incoming arrows must be allocated first, e.g. A4 requires both A2 and A3).",
+                .delay = 0.2f
             });
 
         // Search Input
@@ -782,17 +804,77 @@ struct Phase70Workbench {
                             .gridSpacing = 32.f,
                             .createContent = [](flecs::entity, flecs::entity edgeLayer, flecs::entity nodeLayer) {
                                 flecs::world cw = nodeLayer.world();
-                                struct MiniN { const char* name; glm::vec2 p; };
+                                struct MiniDagState {
+                                    UI::UIGraphTopology topo{};
+                                    std::unordered_set<uint32_t> alloc{0u};
+                                    std::unordered_set<uint32_t> hoverPath{};
+                                    std::array<flecs::entity, 5> nodes{};
+                                    struct Link { uint32_t a, b; flecs::entity e; };
+                                    std::vector<Link> links{};
+
+                                    void refresh(flecs::world w) {
+                                        const auto* th = UI::Style::tryGetTheme(w);
+                                        const auto avail = topo.computeAvailable(alloc, UI::UIGraphTraversalMode::AllPrerequisites);
+                                        for (uint32_t i = 0; i < 5u; ++i) {
+                                            if (!nodes[i].is_alive()) continue;
+                                            auto* btn = nodes[i].try_get_mut<UIButton>();
+                                            if (!btn) continue;
+                                            const bool isAlloc = alloc.count(i) > 0;
+                                            const bool isAvail = avail.count(i) > 0;
+                                            const bool inPath  = hoverPath.count(i) > 0;
+                                            if (th) {
+                                                UIStateStyle st = isAlloc ? th->buttonPrimary : th->buttonSecondary;
+                                                if (inPath) {
+                                                    st.idle.border = th->success;
+                                                    st.idle.glow = glm::vec4(glm::vec3(th->success), 0.55f);
+                                                    st.idle.pulseSpeed = 0.6f;
+                                                } else if (isAlloc) {
+                                                    st.idle.border = th->accent;
+                                                    st.idle.glow = glm::vec4(glm::vec3(th->accent), 0.40f);
+                                                } else if (isAvail) {
+                                                    st.idle.border = glm::mix(th->panel.border, th->accent, 0.55f);
+                                                } else {
+                                                    st.idle.fill = glm::vec4(glm::vec3(th->panel.fill) * 0.75f, 1.f);
+                                                    st.idle.border = glm::vec4(glm::vec3(th->panel.border) * 0.6f, 0.8f);
+                                                }
+                                                btn->useStyle = true;
+                                                btn->customStyle = true;
+                                                btn->style = st;
+                                            }
+                                        }
+                                        for (auto& lk : links) {
+                                            if (!lk.e.is_alive()) continue;
+                                            auto* ge = lk.e.try_get_mut<UIGraphEdge>();
+                                            if (!ge) continue;
+                                            const bool fa = alloc.count(lk.a) > 0;
+                                            const bool ta = alloc.count(lk.b) > 0;
+                                            const bool fp = hoverPath.count(lk.a) > 0;
+                                            const bool tp = hoverPath.count(lk.b) > 0;
+                                            if ((fp && tp) || (fa && tp)) ge->visualState = UIEdgeVisualState::PathPreview;
+                                            else if (fa && ta)            ge->visualState = UIEdgeVisualState::Allocated;
+                                            else if (fa)                  ge->visualState = UIEdgeVisualState::Available;
+                                            else                          ge->visualState = UIEdgeVisualState::Locked;
+                                        }
+                                    }
+                                };
+                                auto mini = std::make_shared<MiniDagState>();
+                                struct MiniN { const char* name; const char* desc; glm::vec2 p; };
                                 const std::array<MiniN, 5> defs{{
-                                    {"Bronze",  {-135.f,  0.f}},
-                                    {"Iron",    { -15.f, -52.f}},
-                                    {"Masonry", { -15.f,  52.f}},
-                                    {"Steel",   { 115.f, -52.f}},
-                                    {"Siege",   { 115.f,  52.f}}
+                                    {"Bronze",  "Root metallurgy (starting tech).",         {-135.f,   0.f}},
+                                    {"Iron",    "Requires Bronze.",                         { -10.f, -52.f}},
+                                    {"Masonry", "Requires Bronze.",                         { -10.f,  52.f}},
+                                    {"Steel",   "Requires BOTH Iron and Masonry.",          { 125.f, -52.f}},
+                                    {"Siege",   "Requires Masonry.",                        { 125.f,  52.f}}
                                 }};
-                                std::array<flecs::entity, 5> ents{};
-                                for (size_t i = 0; i < defs.size(); ++i) {
-                                    ents[i] = cw.entity()
+                                for (uint32_t i = 0; i < 5u; ++i) mini->topo.addNode(i, defs[i].name);
+                                mini->topo.addRoot(0u);
+                                const std::array<std::pair<uint32_t, uint32_t>, 5> edgeDefs{{
+                                    {0, 1}, {0, 2}, {1, 3}, {2, 3}, {2, 4}
+                                }};
+                                for (auto [a, b] : edgeDefs) mini->topo.addEdge(a, b, true);
+
+                                for (uint32_t i = 0; i < 5u; ++i) {
+                                    mini->nodes[i] = cw.entity()
                                         .set(flecs::Parent{nodeLayer})
                                         .set<Transform2D>({.position = defs[i].p - glm::vec2(44.f, 18.f), .positionZ = 3u})
                                         .add<Transform2DGpu>()
@@ -800,27 +882,56 @@ struct Phase70Workbench {
                                             .text = defs[i].name,
                                             .fontSize = 12.f,
                                             .variant = (i == 0) ? UIButtonVariant::Primary : UIButtonVariant::Secondary,
-                                            .size = {88.f, 36.f}
+                                            .size = {88.f, 36.f},
+                                            .onClicked = [mini, i](flecs::entity e) {
+                                                if (mini->alloc.count(i) > 0) return;
+                                                const auto chain = mini->topo.collectPrerequisiteChain(i, mini->alloc);
+                                                for (uint32_t id : chain) mini->alloc.insert(id);
+                                                mini->hoverPath.clear();
+                                                mini->refresh(e.world());
+                                            },
+                                            .onRightClicked = [mini, i](flecs::entity e, UIMouseModifiers) {
+                                                if (i == 0u || mini->alloc.count(i) == 0) return;
+                                                if (mini->topo.canRemoveWithoutOrphans(i, mini->alloc, UI::UIGraphTraversalMode::AllPrerequisites)) {
+                                                    mini->alloc.erase(i);
+                                                    mini->refresh(e.world());
+                                                }
+                                            },
+                                            .onHoverEnter = [mini, i](flecs::entity e) {
+                                                mini->hoverPath.clear();
+                                                if (mini->alloc.count(i) == 0) {
+                                                    const auto chain = mini->topo.collectPrerequisiteChain(i, mini->alloc);
+                                                    for (uint32_t id : chain) mini->hoverPath.insert(id);
+                                                }
+                                                mini->refresh(e.world());
+                                            },
+                                            .onHoverExit = [mini](flecs::entity e) {
+                                                mini->hoverPath.clear();
+                                                mini->refresh(e.world());
+                                            }
+                                        })
+                                        .set<UITooltip>({
+                                            .title = defs[i].name,
+                                            .subtitle = "Sub-Canvas Tech DAG",
+                                            .body = std::string(defs[i].desc) + "\nL-Click: Unlock Chain | R-Click: Refund",
+                                            .delay = 0.2f
                                         });
                                 }
-                                auto link = [&](size_t a, size_t b, UIEdgeVisualState vs) {
-                                    cw.entity()
+                                for (auto [a, b] : edgeDefs) {
+                                    auto edgeEnt = cw.entity()
                                         .set(flecs::Parent{edgeLayer})
                                         .set<Transform2D>({.positionZ = 1u})
                                         .add<Transform2DGpu>()
                                         .set<UIGraphEdge>({
-                                            .from = ents[a], .to = ents[b],
+                                            .from = mini->nodes[a], .to = mini->nodes[b],
                                             .curve = UIEdgeCurve::OrthogonalH,
                                             .thickness = 2.6f,
-                                            .visualState = vs,
+                                            .visualState = UIEdgeVisualState::Locked,
                                             .arrowHead = true
                                         });
-                                };
-                                link(0, 1, UIEdgeVisualState::Allocated);
-                                link(0, 2, UIEdgeVisualState::Allocated);
-                                link(1, 3, UIEdgeVisualState::Available);
-                                link(2, 3, UIEdgeVisualState::Available);
-                                link(2, 4, UIEdgeVisualState::Locked);
+                                    mini->links.push_back({a, b, edgeEnt});
+                                }
+                                mini->refresh(cw);
                             }
                         });
                 }
