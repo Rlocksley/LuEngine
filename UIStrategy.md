@@ -4,7 +4,7 @@ This document is the implementation blueprint for LuEngine's complete `UIModule`
 
 Every capability specified in this document is **mandatory** for the target architecture, designed to power AAA-grade interfaces for:
 
-- **4X / Grand Strategy games** (*Civilization VI* — top yield bars, city/diplomacy windows, sortable empire tables, collapsible inspectors, nested lockable tooltips, notification stacks, orthogonal tech/civic trees)
+- **4X / Grand Strategy games** (*Civilization VI / VII* — top yield bars, edge slide-out city/diplomacy drawers, split-pane Civilopedia & negotiation views, virtualized sortable empire tables & hierarchical tree views, collapsible inspectors, nested lockable tooltips, notification stacks, era-banded orthogonal tech/civic trees)
 - **MMORPGs** (*World of Warcraft* — movable/dockable windows, unit frames with lag bars, action bars with radial cooldown sweeps & drag-drop spells, bag grids + paperdoll equipment slots, right-click context menus, tabbed chat, quest trackers)
 - **ARPGs & Giant Node Graphs** (*Path of Exile* — pan/zoom skill tree with 1,000+ circular/hex nodes, curved animated glowing SDF connections, socketable drop zones, live search highlighting, liquid health/mana globes, multi-cell grid stashes)
 - **Complex AAA Settings Menus** (tabbed categories, scrollable collapsible groups, sliders with readouts, switches/checkboxes, dropdowns, steppers, keybind capture, dirty-state apply/revert modals)
@@ -45,7 +45,7 @@ widgetEntity (Transform2D, Transform2DGpu, Component::UI*, Component::UI*State)
 
 ### 1.3 Polymorphic, Slot-Based Generic Containers
 Following `UIScrollList` and `UIScrollMatrix`, **no container ever knows what type of widget lives inside its slots**.
-Every container (`UIStack`, `UIScrollList`, `UIScrollMatrix`, `UITabContainer`, `UICollapsible`, `UITable`, `UIWindow`, `UICanvas`, `UIPopup`, `UIModal`) creates positioned `slot` entities (`Transform2D` + `Transform2DGpu`, under `Clip2D` when clipped) and supports three uniform population patterns:
+Every container (`UIStack`, `UIScrollList`, `UIScrollMatrix`, `UITabContainer`, `UICollapsible`, `UITable`, `UITreeView`, `UISplitPane`, `UIDrawer`, `UIWindow`, `UICanvas`, `UIPopup`, `UIModal`) creates positioned `slot` entities (`Transform2D` + `Transform2DGpu`, under `Clip2D` when clipped) and supports three uniform population patterns:
 - **Uniform / Data-driven:** `createItem(flecs::entity slot, ..., glm::vec2 slotSize)`
 - **Heterogeneous / Explicit:** `items` vector + fluent `addItem(...)` / `removeItem(...)` helpers (an empty entry falls back to `createItem`)
 - **Direct-child composition (for `UIStack` / `UICanvas`):** Parenting arbitrary entities directly under `state.content` (with `Component::UILayoutItem` sizing hints) without callbacks.
@@ -157,12 +157,12 @@ All UI visuals render on one unit-square geometry (`Mesh2D::Quad`, `Shape2D::Rec
    - Registered twice: Pass 1 opaque (`alphaToCoverageEnable = true`) and Pass 2 transparent (`TransparentGraphics2DPipelineConfig`).
    - **Shape Primitives (`kind`):** `0` Rounded Rect (circle/pill when `radius >= min(w, h) / 2`), `1..15` Analytical SDF Vector Icons (`Check`, `ChevronDown`, `ChevronUp`, `Cross`, `ChevronRight`, `ChevronLeft`, `Plus`, `Minus`, `Search`, `Lock`, `Star`, `Gear`, `GripDots`, `SortAsc`, `SortDesc`), `16..19` Half-rounded rects (`Top`, `Bottom`, `Left`, `Right`), `20` Chamfered/Octagonal, `21` Regular Hexagon (`sdHexagon`), `22` Diamond/Rhombus, `23` Notched Tactical Bracket.
    - **AAA Tactile Shading:** Outer anti-aliased edge + outer border stroke via dedicated `Mesh2D::extra` border color (works simultaneously with textured `uvRect` icons), 1 px inner top specular bevel rim, inset inner shadow (`gradient < 0`), and sRGB interleaved gradient noise dithering.
-2. **`mesh2d_ui_soft.frag` — Elevation Shadows, Blooms & Animated Halos (Upgraded `mesh2d_background.frag`):**
-   - Registered in Pass 2 (`cullMode = VK_CULL_MODE_NONE`). Renders soft rounded/chamfered/circular/hex drop shadows (with directional Y-offset), colored outer glows, and sinusoidal `camera.time` breathing pulses.
+2. **`mesh2d_ui_soft.frag` — Elevation Shadows, Blooms, Animated Halos & Procedural Canvas Grids (Upgraded `mesh2d_background.frag`):**
+   - Registered in Pass 2 (`cullMode = VK_CULL_MODE_NONE`). Renders soft rounded/chamfered/circular/hex drop shadows (with directional Y-offset), colored outer glows, sinusoidal `camera.time` breathing pulses, and **`kind == 24` Procedural Anti-Aliased Canvas Grids** (`Cartesian` minor/major lines, `Dotted` grid, and `Constellation` radial rings + origin axes) in a single panning/zooming `Mesh2D` draw call.
 3. **`mesh2d_ui_progress.frag` — Linear Bars, Segmented Meters, Orbs & Cooldown Sweeps:**
    - Registered in Pass 2. Supports **Linear Bar** (animated diagonal sheen, leading spark, vertical segment dividers), **Radial Ring Gauge** (angular sweep with rounded endcaps), **Liquid Orb / Globe** (dual-sine animated meniscus, fresnel rim, glossy top highlight), and **Radial Clock-Sweep Cooldown Overlay** (clockwise dark sector + glowing leading arm).
 4. **`mesh2d_ui_edge.frag` — SDF Graph Connectors & Splines (Skill Trees & Tech Trees):**
-   - Registered in Pass 2. Renders inside a tight bounding quad per edge: **Straight Segment**, **Quadratic Bézier Arc**, and **Orthogonal Elbow** (`OrthogonalH`/`V`), supporting **Locked** (dimmed/SDF-dashed), **Available**, and **Allocated/Highlighted** (bright core + soft outer aura + `camera.time` animated energy pulse + optional directional arrowhead).
+   - Registered in Pass 2. Renders inside a tight bounding quad per edge: **Straight Segment**, **Quadratic Bézier Arc**, and **Orthogonal Elbow** (`OrthogonalH`/`V`), supporting **Locked** (dimmed/SDF-dashed), **Available**, **Allocated**, **Highlighted**, **PathPreview**, and **Dimmed** states (bright core + soft outer aura + `camera.time` animated energy pulse + optional directional arrowhead trimmed to the target node's outer `UIRect` rim via `autoTrimArrowToBounds`).
 5. **`font_clip.frag` & `font_basic.frag` — Analytical UV-Footprint SDF + 4-Tap RGSS Small-Text Rendering:**
    - **Lesson from Phase 4 (`main25.cpp`):** Using `fwidth(value)` on the sampled SDF alpha with a single bilinear tap breaks on minified small text (e.g. `12px` text from a `48px` FreeType SDF atlas = `4×` minification): `fwidth(value)` is 2×–2.83× too wide and collapses along thin-stroke medial axes inside 2×2 pixel quads, while a single bilinear tap skips 2 of every 4 texels — producing shifting dark speckles/dropout whenever floating tooltips or widgets move across screen coordinates.
    - **Mandatory SDF Text Rule:** Compute `texelsPerPixel` analytically from `dFdx(inTexCoord)` / `dFdy(inTexCoord)` scaled by `textureSize(...)` (strictly affine across the glyph quad, immune to medial-axis collapse), and when `texelsPerPixel > 1.35`, evaluate **4-tap Rotated-Grid Supersampling (RGSS)** across the pixel footprint so thin strokes at 8–14 px never drop out or shimmer. Complement this in `UILabel` by scaling drop-shadow offset & alpha proportionally for `fontSize < 16 px`, and snap floating `UITooltip` positions to integer pixels (`glm::round`).
@@ -223,7 +223,7 @@ struct UITheme {
 
 ---
 
-## 4. Incremental Implementation Plan (8 Modular Phases)
+## 4. Incremental Implementation Plan (8 Modular Phases — Phase 7 Split into 7.0 / 7.1 / 7.2)
 
 Each phase below is self-contained, compiles cleanly on top of all previous phases, preserves all prior examples (`main19`–`main(N-1)`), strictly enforces Section 2's Flecs deferred-observer rules, and ends with a dedicated runnable example exercising **every** UI object and feature built or extended in that phase.
 
@@ -438,42 +438,128 @@ Designed with clean visual hierarchy, generous spacing, zero box-in-box clutter,
 
 ---
 
-### Phase 7: Spatial Pan/Zoom `UICanvas`, `UIGraphEdge`, Virtualized `UIScrollList`, `UITable` & Lockable Nested `UITooltip`
+### Phase 7: Spatial Graphs, AAA Skill Trees & Grand-Strategy UI Architecture (Split into 7.0, 7.1 & 7.2)
 
 > [!IMPORTANT]
-> **Architectural Guardrails Carried Forward from Phase 6:**
-> 1. **Single-Source-of-Truth Input State (No One-Way Flag Latches):** Never OR a persistent context flag with itself (e.g. `ctx.suppressHover = cbState.suppressHover || ctx.suppressHover`, which permanently latched hover/tooltips off after the first drag in Phase 6). Every transient capture/suppression flag (`suppressHover`, `UICanvas` pan capture, `UITooltip` lock stack) must have one authoritative owner and explicit reset paths on release, cancel, disable, and entity removal.
-> 2. **Cooperative `ClickBox2D` Layering (No Same-Z Sibling Fighting):** Backdrop pan/scroll hit-boxes (`UICanvas`, `UIScrollList`, `UITable`) must never fight interactive child widgets (`UIButton`, `UIDraggable`, `UIDropZone`). Use `passThroughHover = true, blockPointer = false, isScrollTarget = true` for scroll targets, and place `UICanvas`'s pan hit-box at lower `positionZ` than `nodeLayer` so clicking nodes or dragging socketable Jewels works cleanly while dragging empty canvas (or middle-mouse anywhere) pans smoothly.
-> 3. **Permanent `AutoClip2D` + `ResolvedClip2D` & `UIFillParent`:** All Phase 7 widgets keep `Mesh2D::clip == 0` / `Text2D::clip == 0` so `ResolvedClip2D` rebinding works across runtime mutations, query `EffectiveClip2D*` (respecting `unclipped`), and honor `Component::UIFillParent` so `UICanvas`, `UIScrollList`, and `UITable` resize live inside `UIWindow` + `UITabContainer` without losing pan/zoom/scroll/selection state.
-> 4. **AAA Editable & Interactive Completeness:** Never ship half-wired interactive controls (e.g. Phase 6's Notes `UIMultiLineTextField` required pixel-accurate `measureText` click-to-caret, wrapped-line `Up`/`Down` navigation, and auto-scroll-to-caret to meet AAA standards). Every Phase 7 control must feel complete under mouse, wheel, and keyboard input.
+> **Architectural Guardrails Carried Forward from Phase 6 (Mandatory Across 7.0, 7.1 & 7.2):**
+> 1. **Single-Source-of-Truth Input State (No One-Way Flag Latches):** Never OR a persistent context flag with itself (e.g. `ctx.suppressHover = cbState.suppressHover || ctx.suppressHover`, which permanently latched hover/tooltips off after the first drag in Phase 6). Every transient capture/suppression flag (`suppressHover`, `UICanvas` pan capture, `UITooltip` lock stack, `UISplitPane` divider drag) must have one authoritative owner and explicit reset paths on release, cancel, disable, and entity removal.
+> 2. **Cooperative `ClickBox2D` Layering (No Same-Z Sibling Fighting):** Backdrop pan/scroll hit-boxes (`UICanvas`, `UIScrollList`, `UITable`, `UITreeView`) must never fight interactive child widgets (`UIButton`, `UIDraggable`, `UIDropZone`). Use `passThroughHover = true, blockPointer = false, isScrollTarget = true` for scroll targets, and place `UICanvas`'s pan hit-box at lower `positionZ` than `nodeLayer` so clicking nodes or dragging socketable items works cleanly while dragging empty canvas (or middle-mouse anywhere) pans smoothly.
+> 3. **Permanent `AutoClip2D` + `ResolvedClip2D` & `UIFillParent`:** All Phase 7 widgets keep `Mesh2D::clip == 0` / `Text2D::clip == 0` so `ResolvedClip2D` rebinding works across runtime mutations, query `EffectiveClip2D*` (respecting `unclipped`), and honor `Component::UIFillParent` so `UICanvas`, `UIScrollList`, `UITable`, `UITreeView`, `UISplitPane`, `UISkillTree`, and `UITechTree` resize live inside `UIWindow`, `UIDrawer`, and `UITabContainer` without losing pan/zoom/scroll/selection state.
+> 4. **AAA Editable & Interactive Completeness:** Never ship half-wired interactive controls. Every Phase 7.0–7.2 control must feel complete and responsive under mouse, wheel, drag, and keyboard input.
 
-#### 1.] Implementation
-- **Pan & Zoom Spatial Viewport (`UICanvas.hpp`, `UICanvasModule.hpp`):**
+---
+
+#### Phase 7.0: Shared Spatial Canvas, SDF Graph Connectors & Graph Topology Core (Completed — Shared Foundation for 7.1 & 7.2)
+
+Phase 7.0 delivers every spatial, graph-rendering, and graph-traversal primitive required by **both** the general AAA Skill Tree library (Phase 7.1) and Civ VI / VII-grade Tech/Civic trees and complex strategy views (Phase 7.2).
+
+##### 1.] Implementation
+- **Hierarchy-Aware Scroll Occlusion (`ClickBox2DModule.hpp`):**
+  - Fixed `topScrollTarget` occlusion so higher-Z blocking children *inside* a scroll container or `UICanvas` (`topBlocking` descending from `topScroll.parent()`) never clear `topScrollTarget` — keeping wheel zoom-to-cursor working smoothly while hovering nodes, while higher-Z external `UIWindow`s / `UIPopup`s still cleanly occlude scrolling behind them.
+- **Pan & Zoom Spatial Viewport (`UICanvas.hpp`, `UICanvasModule.hpp`, `mesh2d_ui_soft.frag`):**
   - Uses Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + single multi-term `OnRemove` observer.
-  - Owned-part `UICanvasState` (`background`, `gridMesh`, `viewport` `Clip2D(Intersect)`, `world` `Transform2D` with `position = pan` & `scale = {zoom, zoom}`, `edgeLayer`, `nodeLayer`, `panHit`).
-  - Smooth drag-pan (left-drag on empty canvas or middle-drag anywhere, never fighting higher-Z child `UIButton`/`UIDraggable` nodes) & wheel zoom-to-cursor routed strictly via `UIInputContext::topScrollTarget` (`minZoom`, `maxZoom`, `zoomStep`, `smoothTime`, `contentBounds`).
-  - Optional procedural SDF grid backdrop (`showGrid`, `gridSpacing`, `gridColor`), `focusOn(canvasPos, targetZoom)` smooth camera fly-to, `screenToCanvas`/`canvasToScreen`, `UIFillParent` live resize, and `Component::UILodVisibility { float minZoom; }` that hides/shows fine labels cleanly without destroying or rebuilding entities.
+  - Owned-part `UICanvasState` (`background`, `gridMesh`, `scrollHit`, `panHit`, `viewport` `Clip2D(Intersect)`, `world` `Transform2D` with `position = pan` & `scale = {zoom, zoom}`, `backdropLayer`, `edgeLayer`, `nodeLayer`, `overlayLayer`).
+  - Smooth drag-pan (left-drag on empty canvas via low-Z `panHit` or middle-drag anywhere inside viewport) & wheel zoom-to-cursor routed strictly via `UIInputContext::topScrollTarget` (`minZoom`, `maxZoom`, `zoomStep`, `smoothTime`, `contentBounds`, optional `lockPanX`/`lockPanY` for horizontal-only timelines/trees).
+  - Single-draw procedural SDF backdrop (`mesh2d_ui_soft.frag` `kind == 24`: `Cartesian`, `Dotted`, and `Constellation` radial rings + origin axes), `focusOn(canvasPos, targetZoom)` & `fitBounds(minPos, maxPos, minZoom, maxZoom, padding)` smooth camera fly-to, `screenToCanvas` / `canvasToScreen`, `visibleCanvasBounds()` culling helper, `onViewportChanged(canvas, pan, zoom)` callback, and `UIFillParent` live resize.
+  - **`Component::UILodVisibility`:** Declarative zoom-range visibility (`minZoom`, `maxZoom`) that cleanly hides/shows fine node labels, rank pills, or cluster titles via `Clip2D(Override)` without destroying or rebuilding entities.
 - **Analytical SDF Graph Connectors (`UIGraphEdge.hpp`, `UIGraphEdgeModule.hpp`):**
-  - Uses Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + owned-part `UIGraphEdgeState`.
-  - Connects any two entities (`from`, `to`, `fromOffset`, `toOffset`) with `UIEdgeCurve` (`Straight`, `QuadraticBezier`, `OrthogonalH`, `OrthogonalV`), `curveBend`, `thickness`, `UIEdgeVisualState` (`Locked` dashed, `Available`, `Allocated`, `Highlighted` animated pulse + outer glow via `mesh2d_ui_edge.frag`), and optional `arrowHead`.
-  - Computes the tight bounding quad and tracks `from`/`to` movement automatically in its `OnUpdate` system pass (never assuming `from`/`to` `WorldTransform2D`s exist inside `OnSet`); visual state changes mutate only cached `Mesh2D` params/color/extra with zero rebuilds.
+  - Uses Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + owned-part `UIGraphEdgeState` (and skips `UIGraphEdgeDirty` on subsequent `OnSet` once built, so runtime curve/state/arrowhead changes never tear down the quad).
+  - Connects any two entities (`from`, `to`, `fromOffset`, `toOffset`, `autoCenterEndpoints`) or explicit canvas anchor points with `UIEdgeCurve` (`Straight`, `QuadraticBezier`, `OrthogonalH`, `OrthogonalV`), `curveBend`, `thickness`, `scaleThicknessWithZoom`, `UIEdgeVisualState` (`Locked` dashed, `Available`, `Allocated`, `Highlighted`, `PathPreview`, `Dimmed` — animated energy pulse + soft outer aura via `mesh2d_ui_edge.frag`), and directional `arrowHead` with **`startInset`, `endInset`, `autoTrimArrowToBounds{true}`, and `arrowRimGap{3.f}`** so arrowheads automatically trim to each target node's outer `UIRect` border (elliptical for circles/hexes, rectangular for orthogonal/card nodes) instead of hiding behind opaque node bodies.
+  - Computes the tight zoom-aware bounding quad and tracks live `from`/`to` movement automatically in its `OnUpdate` system pass (never assuming `from`/`to` `WorldTransform2D`s exist inside `OnSet`).
+- **Shared Graph Topology, Pathfinding & Reachability Engine (`UIGraphTopology.hpp`):**
+  - Lightweight, UI-agnostic graph utility inside `UIModule` shared by `UISkillTree` (Phase 7.1) and `UITechTree` (Phase 7.2):
+    - Undirected and directed adjacency indexing (`UndirectedConnected`, `AllPrerequisites`, `AnyPrerequisite`), multi-root reachability (`isAvailable`, `computeAvailable`), shortest-path & topological prerequisite-chain resolution (`findShortestPath`, `collectPrerequisiteChain`).
+    - Safe removal / orphan-detection (`canRemoveWithoutOrphans`, `collectDependentSubgraph`) so refunding a node or cancelling a queued tech never strands disconnected subgraphs.
+    - Normalized case-insensitive text/tag search matching (`matchNodes`) with hit-cycling support for camera fly-to.
+- **Flecs Safety:** `UIGraphEdge` computes bounding quads and tracks endpoint transforms strictly in `OnUpdate` (never reading `from`/`to` transforms inside `OnSet`). `UICanvas` and `UILodVisibility` mutate only cached transform/visibility/mesh handles with zero rebuilds.
+
+##### 2.] Example — `examples/main28.0.cpp` (Interactive Spatial Node-Graph & Constellation Workbench)
+Demonstrates capabilities impossible before Phase 7.0 by combining `UICanvas`, `UILodVisibility`, `UIGraphEdge`, and `UIGraphTopology` with Phases 1–6 (`UIButton`, `UIDragDrop`, `UIWindow`, `UITextInput`, `UISegmentedControl`, `UITooltip`, `UIAnchor`) and a live `1–4` theme switcher:
+- Full-screen pannable/zoomable `UICanvas` (`minZoom = 0.25f`, `maxZoom = 2.5f`, procedural SDF `Cartesian`/`Dotted`/`Constellation` backdrop) containing 25 constellation nodes across 4 branches that can be **repositioned live via drag**, proving `UIGraphEdge` dynamically recomputes tight bounding quads, curves, and rim-trimmed arrowheads in real time.
+- Live toolbar switching `UIEdgeCurve` (`Straight`, `Bezier`, `Ortho H`, `Ortho V`), grid style (`Grid`, `Dots`, `Constellation`), `Arrows` toggle, and `Directed` (`AllPrerequisites` vs `UndirectedConnected`) toggle — each wired with explanatory `UITooltip`s and live status-bar feedback.
+- Interactive `UIGraphTopology` demo: hovering any node highlights its shortest path (or multi-branch prerequisite chain in Directed mode) in glowing `PathPreview` edges; left-clicking allocates the path; right-clicking performs orphan-safe refund with dependent-node warnings.
+- Zoom LOD showcase (`UILodVisibility` hiding/revealing node titles and branch tags across zoom thresholds), `UITextInput` live node/tag search with `Focus` / `Fit All` / `Reset` camera fly-to buttons, and a floating movable/resizable `UIWindow` hosting an independent interactive 5-node Tech DAG (`Bronze -> Iron / Masonry -> Steel / Siege`) inside an embedded `UIFillParent` `UICanvas`.
+
+> [!IMPORTANT]
+> **Lessons & Fixes from Phase 7.0 (Mandatory Across Phases 7.1, 7.2 & 8):**
+> 1. **Always Trim Directed Edge Endpoints to Target Node Bounds (`autoTrimArrowToBounds`):** Drawing `UIGraphEdge` endpoints at node centers (`autoCenterEndpoints = true`) on `edgeLayer` (`z = 5`) behind opaque nodes on `nodeLayer` (`z = 15`) completely hid directional arrowheads underneath the destination node. Phase 7.0 fixed this globally in `UIGraphEdge` by projecting `to`'s `UIRect` half-extents into edge-local space and trimming `pB` back along the incoming curve tangent (`Straight`, `QuadraticBezier` `pB - ctrl`, `OrthogonalH`, `OrthogonalV`) with `arrowRimGap`. Phase 7.1 (`UISkillTree`) and Phase 7.2 (`UITechTree`) rely on this automatically.
+> 2. **Hierarchy-Aware `ClickBox2D` Scroll Occlusion:** Blocking child widgets (`UIButton`, `UIDraggable`) inside a `UICanvas` or scroll container sit at higher `positionZ` than the container's `scrollHit`. Never clear `topScrollTarget` when `topBlocking` is a descendant of `topScroll.parent()`; only external higher-Z windows/popups should occlude wheel routing.
+> 3. **Flecs 4.1 Registered Singletons in Systems:** Components registered with `.add(flecs::Singleton)` (such as `Component::InputState`) are bound automatically by `world.system<..., const Component::InputState>(...)` — do **not** call `.term_at(N).singleton()` on `flecs::system_builder` (it does not exist in Flecs 4.1 C++).
+> 4. **Zero Static Placeholders & Clear Mode Discoverability in Examples:** Every interactive-looking widget in an example (including secondary sub-windows like `main28.0.cpp`'s embedded Tech DAG) must be genuinely wired and interactive, and subtle behavioral toggles (`Arrows`, `Directed`, `Plan Mode`, etc.) must pair clear `UITooltip` explanations with immediate visual/status-bar feedback so differences are unmistakable on first click.
+> 5. **Strict C++20 Designated-Initializer Member Order & Verified Field Names:** Always verify exact struct member declaration order (`UIButton`, `UIDraggable`, `UIStack::spacing` as `glm::vec2`, `UIButton::useStyle`/`customStyle`, `Lu::UI::setTheme`) before writing new modules or examples to avoid avoidable MSVC C7560/C2665 churn.
+
+---
+
+#### Phase 7.1: General AAA Skill Tree Library (`UISkillTree`)
+
+Phase 7.1 builds a **general-purpose, data-driven, AAA-quality Skill Tree library** inside `UIModule` on top of Phase 7.0 (`UICanvas`, `UILodVisibility`, `UIGraphEdge`, `UIGraphTopology`) and earlier phases (`UIButton`, `UIDropZone`, `UITooltip`, `UITheme`, `UITextInput`). Rather than hardcoding any single game's ruleset, `UISkillTree` provides clean declarative abstractions capable of powering constellation passive webs, radial mastery wheels, RPG talent branches, or sci-fi cybernetic upgrade networks.
+
+##### 1.] Implementation
+- **Declarative Skill Tree Component & Module (`UISkillTree.hpp`, `UISkillTreeModule.hpp`):**
+  - Uses Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + single multi-term `OnRemove` observer + owned-part `UISkillTreeState` hosting an internal `UICanvas`, cluster ornament layer, `UIGraphEdge` layer, node entity table, and search-beacon overlay layer.
+  - **General Node Archetypes (`UISkillNodeTier`):**
+    - `Minor` (compact circular/hex stat node), `Notable` (ornate framed node with glowing rim & icon), `Keystone` (dramatic centerpiece node with double SDF ring + `camera.time` breathing aura), `Start` / `Root` (origin crest), `Mastery` (cluster-center bonus node unlocked when any Notable in its cluster is allocated), `Socket` (integrates `UIDropZone` + `UIDraggable` so custom gems/runes/modules can be slotted directly into the tree with `escapeClipOnDrag`), and `Custom` (`createNodeVisual` callback for arbitrary game-specific node designs).
+  - **Cluster & Constellation Ornamentation (`UISkillCluster`):**
+    - Optional decorative SDF rings, spoked orbital arcs, subtle radial cluster halos, and `UILodVisibility` cluster titles positioned at cluster centroids — delivering refined AAA celestial/geometric craftsmanship across all 4 built-in themes (`ArcaneObsidian`, `ImperialGold`, `GrimIron`, `TacticalSlate`).
+  - **Rule-Agnostic Allocation, Path-Preview & Respec Engine (`UISkillTreeRules`, `UISkillTreeState`):**
+    - Supports single-rank and multi-rank nodes (`currentRank / maxRank` with `UILodVisibility` rank badges), configurable point budgets (`availablePoints`, `spentPoints`, optional refund-point budget), multi-root starting points, and selectable prerequisite semantics (`AnyConnected` free-graph traversal OR `AllPrerequisites` directed talent trees).
+    - **Hover Shortest-Path Preview & One-Click Path Allocation:** Hovering any reachable unallocated node computes the shortest path via `UIGraphTopology`, highlights every edge and node along the path in `PathPreview` state, displays total point cost in its `UITooltip`, and allocates the entire path in a single click if budget allows.
+    - **Safe Refund / Respec & Orphan Protection:** Right-click (or refund mode) validates root connectivity via `UIGraphTopology::canRemoveWithoutOrphans`, preventing stranded subgraphs and previewing dependent nodes when cascading refund is enabled.
+    - **Speculative Plan Mode, Undo/Redo & Serialization:** Toggle between live allocation and *Plan Mode* (ghost-highlighted planned nodes/edges with *Commit Plan* / *Discard Plan*), full `undo()` / `redo()` history stack, and lightweight `exportAllocation()` / `importAllocation()` state snapshots.
+  - **Live Search, Tag Highlighting & Stat-Summary Hooks:**
+    - `setSearchQuery(query)` and `setTagFilter(tags)` dim non-matching nodes/edges, pulse matching nodes (`pulseSpeed > 0`), render high-visibility SDF search halos legible even at minimum macro zoom, and expose `focusNextMatch()` / `focusPrevMatch()` camera fly-to via `UICanvas::focusOn`.
+    - Clean game-logic callbacks (`onNodeAllocated`, `onNodeRefunded`, `onPlanChanged`, `onSocketChanged`, `onNodeHovered`, `onSelectionChanged`) keep RPG math decoupled from `UIModule`.
+  - **1,000+ Node Zero-Rebuild Scalability:**
+    - All state transitions (`Locked`, `Available`, `Allocated`, `Planned`, `PathPreview`, `SearchMatch`, `SearchDimmed`, `RefundPreview`, `Disabled`) mutate only cached leaf `Mesh2D`/`Text2D` handles with zero entity teardown; `UILodVisibility` and viewport culling keep frame times fast on 1,000+ node graphs.
+- **Flecs Safety:** `UISkillTree` spawns its internal `UICanvas`, ornaments, edges, and node entities once in `PreUpdate` `.immediate().run(...)` and performs all interactive hover-path, search-dimming, and allocation updates in `OnUpdate` with zero read-after-write or re-entrant `OnSet` loops.
+
+##### 2.] Example — `examples/main28.1.cpp` (AAA General Skill Tree Showcase)
+An original, stylish AAA RPG/ARPG Skill Tree showcase (not a clone of any specific game) demonstrating the full power and visual beauty of `UISkillTree` across all 4 themes (`1–4` live switcher: `ArcaneObsidian`, `ImperialGold`, `GrimIron`, `TacticalSlate`):
+- **1,000+ Node / 1,200+ Edge Constellation Web:** Multi-ring radial layout with 3 selectable origin crests, themed mastery wheels (`UISkillCluster` rings & orbital arcs), dramatic `Keystone` hubs, multi-rank `Notable`s, and 6 interactive `Socket` `UIDropZone`s.
+- **Full Interactive Tree Ergonomics:** Smooth pan & zoom-to-cursor, `UILodVisibility` macro-to-micro label/rank transitions, hover shortest-path preview + one-click multi-node allocation, right-click safe refund with orphan protection, *Plan Mode* toggle (*Commit* / *Clear*), *Undo* / *Redo*, and *Reset All*.
+- **Socketable Rune/Jewel Drawer:** Collapsible side tray of draggable runes/jewels (`UIDraggable` with `escapeClipOnDrag`) that drop cleanly onto `Socket` nodes inside the zoomed/panned `UICanvas` and dynamically update nearby cluster modifiers.
+- **Search & Build Inspector HUD:** Top `UITextInput` live search bar with pulsing macro-zoom beacons and *Next Match* camera fly-to, collapsible *Allocated Stats & Modifiers* summary panel (`UIScrollList`), point-budget indicator, and bottom `UIRadialGauge(LiquidOrb)` resource globes.
+
+---
+
+#### Phase 7.2: Complex AAA Strategy & Data-Dense UI Extensions (*Civilization VI* / *VII*-Grade)
+
+Phase 7.2 extends `UIModule` with the virtualization, data-table, hierarchical-tree, edge-drawer, split-pane, era-banded progression tree, and lockable nested-tooltip systems required to build ultra-complex, information-dense AAA 4X & grand-strategy interfaces like *Civilization VI* and *Civilization VII*.
+
+##### 1.] Implementation
 - **Refined & Virtualized `UIScrollList` (`UIScrollList.hpp`, `UIScrollListModule.hpp`):**
   - Complete migration to Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + non-destructive owned-part `UIScrollListState` (eliminating the remaining legacy `OnSet` + `e.children(destruct)`).
-  - Adds `Vertical`/`Horizontal` orientation, variable item sizes (`itemHeights` or child `UILayoutItem::size`, keeping uniform `itemHeight` as O(1) fast path), **virtualization (`bool virtualized`)** spawning/recycling only `[firstVisible - buffer, lastVisible + buffer]` slots for 50,000+ rows (strictly O(visible rows) GPU `Mesh2D`/`Transform2D`/`Glyph` budget), `scrollToIndex(uint32_t)`, `autoScrollToBottom`, `UIFillParent` live resize, and `UIInputContext::topScrollTarget` wheel routing.
-- **Sortable Data Table (`UITable.hpp`, `UITableModule.hpp`):**
-  - Uses Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + owned-part `UITableState` + `UIFillParent` live resize (seamless inside `UIWindow` and `UITabContainer` with zero box-in-box clutter).
-  - Composes a sticky `UIStack(Horizontal)` sortable column header bar (`UIButton`s with SDF `SortAsc`/`SortDesc` chevrons outside the body `Clip2D`) + virtualized `UIScrollList` of generic-cell rows (`columns[c].createCell(slot, row, cellSize)`), alternating row tints, `selectable`, `selectedRow`, `onSortRequested`, `onRowSelected`, `onRowDoubleClicked`.
-- **Lockable Nested Tooltips (`UITooltip.hpp`, `UITooltipModule.hpp`):**
+  - Adds `Vertical` / `Horizontal` orientation (supporting production queues, policy card trays, and leader ribbons), variable item sizes (`itemSizes` or child `UILayoutItem::size`, keeping uniform `itemSize` as an O(1) fast path), **virtualization (`bool virtualized`)** spawning/recycling only `[firstVisible - buffer, lastVisible + buffer]` slots for 50,000+ rows (strictly O(visible rows) GPU `Mesh2D`/`Transform2D`/`Glyph` budget), `scrollToIndex(uint32_t)`, `autoScrollToBottom`, `UIFillParent` live resize, and `UIInputContext::topScrollTarget` wheel routing.
+- **Sortable, Filterable Data Table (`UITable.hpp`, `UITableModule.hpp`):**
+  - Uses Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System + owned-part `UITableState` + `UIFillParent` live resize (seamless inside `UIWindow`, `UIDrawer`, and `UITabContainer` with zero box-in-box clutter).
+  - Composes a sticky `UIStack(Horizontal)` sortable column header bar (`UIButton`s with SDF `SortAsc`/`SortDesc` chevrons outside the body `Clip2D`, optional resizable column dividers & optional summary footer row) + virtualized `UIScrollList` of generic-cell rows (`columns[c].createCell(slot, row, cellSize)`), alternating row tints, `selectable`, `selectedRow`, `onSortRequested`, `onRowSelected`, `onRowDoubleClicked`.
+- **Hierarchical Virtualized Tree View (`UITreeView.hpp`, `UITreeViewModule.hpp`):**
+  - Expandable/collapsible indented hierarchy backed by a flattened virtualized `UIScrollList` (strictly O(visible) GPU cost even for thousands of entries), with rotating SDF chevrons, guide lines, custom row badges/icons (`createRow`), keyboard navigation (`Up`/`Down`/`Left`/`Right`/`Enter`), and `UIFillParent` live resize — powering Civilopedia indexes, Outliners, City/District/Unit hierarchies, and Diplomacy treaty trees.
+- **Lockable Nested Tooltips / Keyword Encyclopedia (`UITooltip.hpp`, `UITooltipModule.hpp`):**
   - Extends `UITooltipHost` with a `std::vector<LockedTooltipLayer>` stack stepping by `UI::Layer::TooltipStride` (`+200` Z per depth), all `Clip2DMode::Unclipped` and integer-pixel snapped (`glm::round`).
-  - Adds `lockAfterSeconds` (with animated top SDF lock-progress bar) and middle-click pinning so hovering keywords/icons *inside* a locked tooltip spawns a stacked child tooltip (*Civ VI* / *CK3* nested inspection).
+  - Adds `lockAfterSeconds` (with animated top SDF lock-progress bar) and middle-click pinning so hovering highlighted keywords, yield icons, or unit badges *inside* a locked tooltip spawns a stacked child tooltip (*Civ VII* / *CK3* nested inspection to arbitrary depth).
   - Clean dismissal: moving outside the union of active tooltip cards & triggers, pressing `Escape`, or clicking outside unwinds the stack cleanly without ever latching hover suppression.
-- **Flecs Safety:** `UIGraphEdge` computes bounding quads in its update system (never reading `from`/`to` transforms inside `OnSet`). Virtualized `UIScrollList`/`UITable` recycle slots inside their system pass with zero read-after-write hazards and zero leaked child entities.
+- **Edge-Docked Slide-Out Drawers & Split-Pane Layouts (`UIDrawer.hpp`, `UIDrawerModule.hpp`, `UISplitPane.hpp`, `UISplitPaneModule.hpp`):**
+  - **`UIDrawer`:** Screen-edge (`Left`, `Right`, `Top`, `Bottom`) smoothly animated slide-in/out panel (`smoothTime`, optional translucent scrim, `exclusiveGroup` so opening *City Production* cleanly slides away *Diplomacy* or *Lenses* without HUD collisions, `pinned` mode, integrated header + `UIFillParent` content slot, `Escape` dismiss).
+  - **`UISplitPane`:** Resizable `Horizontal` / `Vertical` two-pane container with draggable SDF splitter handle (`splitRatio`, `minFirst`, `minSecond`), per-pane `Clip2D(Intersect)`, and automatic `UIFillParent` propagation — ideal for Civilopedia, Diplomacy negotiation screens, and Empire master-detail views.
+- **Era-Banded Columnar Tech & Civic Tree (`UITechTree.hpp`, `UITechTreeModule.hpp`):**
+  - Built directly on Phase 7.0's `UICanvas` + `UIGraphEdge(OrthogonalH, arrowHead = true)` + `UIGraphTopology` for *Civ VI* / *Civ VII*-style Tech Trees, Civic Trees, and Era-Gated Progression Boards:
+    - Vertical **Era / Age Columns** with subtle alternating column bands and **sticky top Era headers** synchronized via `UICanvas::onViewportChanged` (scrolling horizontally with the tree while staying pinned to the top edge of the viewport).
+    - Rich card-style nodes (icon, title, turn cost, `UIProgressBar` research progress, Eureka/Boost badge, unlock icon strip, and state styling: `Locked`, `Available`, `Researching`, `Queued`, `Completed`).
+    - **Multi-Step Research Queue:** Hovering a distant tech highlights its prerequisite chain via `UIGraphTopology::collectPrerequisiteChain`; clicking queues all missing prerequisites in numbered order (`1, 2, 3...`), and right-clicking safely dequeues dependent techs.
+- **Flecs Safety:** Virtualized `UIScrollList`/`UITable`/`UITreeView` recycle slots inside their `OnUpdate` system pass with zero read-after-write hazards and zero leaked child entities. `UIDrawer`, `UISplitPane`, and `UITechTree` follow Section 2's Dirty-Tag + `.immediate().run(...)` `PreUpdate` Build System and mutate only cached leaf handles on resize, pan, drag, or slide transitions.
 
-#### 2.] Example — `examples/main28.cpp` (*Path of Exile* Skill Tree & *Civilization VI* Strategy Empire Showcase)
-Designed with the same AAA visual polish, responsive `UIAnchor` layout, chromeless window/tab integration, and live `1–4` theme switcher established in `main27.cpp`:
-- Top mode switcher (`UISegmentedControl`) toggling seamlessly between two complete genre showcases:
-  1. ***Path of Exile* Passive Skill Tree:** Full-screen `UICanvas` (`minZoom = 0.25f`, `maxZoom = 2.0f`, `showGrid = true`) with **1,300+ circular/hex `UIButton` nodes** (`UILodVisibility` labels), **1,500+ `UIGraphEdge` connectors** (`Straight` & `QuadraticBezier` with locked dashes and animated allocated energy pulses), socketable Jewel `UIDropZone`s (proving `UIDragDrop` + `escapeClipOnDrag` + `UICanvas` pan coexistence), live `UITextInput` search highlighter (`pulseSpeed > 0` + `canvas.focusOn`), and bottom `LiquidOrb` Life/Mana globes.
-  2. ***Civilization VI* Strategy HUD & Tech Tree:** Top `ImperialGold` yield bar with **lockable nested `UITooltip`s** (`lockAfterSeconds = 0.75f` / middle-click), right-side horizontal & variable-height `UIScrollList` city production queue, movable/resizable Empire Reports `UIWindow` containing a **10,000-row virtualized sortable `UITable`** (with live `UIFillParent` resize), an orthogonal `UIGraphEdge(OrthogonalH, arrowHead = true)` Tech Tree in `UICanvas`, and bottom-right circular Next-Turn wheel + `UIToastStack` badges.
+##### 2.] Example — `examples/main28.2.cpp` (Complex AAA *Civilization VI / VII*-Grade 4X Grand Strategy UI Showcase)
+A complete, cohesive 4X Grand Strategy command interface defaulting to `ImperialGold` (with live `1–4` theme switcher) proving `UIModule` can drive ultra-complex multi-panel strategy UIs cleanly at high frame rates:
+- **Top Empire Telemetry Bar (`UIAnchor::StretchTop`):** Science, Culture, Gold, Faith, Influence, Strategic Resources, Era Progress & Turn counter — every yield pill wired with **lockable nested `UITooltip`s** (`lockAfterSeconds = 0.75f` / middle-click; hovering a yield breakdown keyword inside a locked tooltip spawns depth-2 and depth-3 explanation cards).
+- **Top-Right Leader Diplomacy Ribbon:** Horizontal leader portrait strip (`UIScrollList(Horizontal)`) with relationship indicators; clicking any leader slides out the **Diplomacy `UIDrawer`** (`exclusiveGroup = "RightHud"`) hosting a `UISplitPane` negotiation table & treaty `UITreeView`.
+- **Right-Side City Production `UIDrawer` (`exclusiveGroup = "RightHud"`):** Collapsible `UICollapsible` build categories (*Districts*, *Buildings*, *Units*, *Wonders*) + variable-height `UIScrollList` production queue with drag-to-reorder and turn-countdown `UIProgressBar`s.
+- **Full-Screen / Overlay Era-Banded Tech & Civic Tree (`UITechTree`):** Toggleable *Technology* / *Civics* overlay with sticky Era headers (*Antiquity*, *Exploration*, *Modern*), orthogonal `UIGraphEdge(OrthogonalH, arrowHead = true)` connectors, Eureka/Boost progress cards, and click-to-queue numbered prerequisite chains.
+- **Movable/Resizable Empire Command `UIWindow`:** Chromeless `UITabContainer(UITabStyle::Attached)` with 3 complex strategy tabs:
+  - **Tab 1 — *Empire Ledger* (`UITable`):** **10,000-row virtualized sortable `UITable`** (Cities / Trade Routes / Units) with live `UIFillParent` resize, column sorting, and search filtering.
+  - **Tab 2 — *Civilopedia* (`UISplitPane` + `UITreeView`):** Draggable split pane pairing a hierarchical expandable `UITreeView` encyclopedia index on the left with a rich multi-section article & nested-tooltip stat card on the right.
+  - **Tab 3 — *Government & Policies* (`UIDragDrop` + `UIScrollList(Horizontal)`):** Typed policy card `UIDropZone` slots (*Military*, *Economic*, *Diplomatic*, *Wildcard*) fed from a horizontal scrollable policy card deck using `escapeClipOnDrag`.
+- **Bottom-Right Strategic Action Cluster & Bottom-Left Map Lenses:** Circular `UIRadialGauge(Ring)` Next-Turn / Action Wheel + `UIToastStack` circular strategy alert badges (hover-expand, left-click jump/open drawer, right-click dismiss) + bottom-left slide-out Map Lenses `UIDrawer`.
 
 ---
 
@@ -491,7 +577,7 @@ Designed with the same AAA visual polish, responsive `UIAnchor` layout, chromele
     3. **`suppressHover` Non-Latching & Cooperative `UIDragDrop`:** Compose `UIButton` + `UIDraggable` on one entity -> assert single shared `ClickBox2D` (`UIButtonState::hit`), run full drag start -> move -> drop/cancel/remove -> assert `ClickBox2DState::suppressHover == false`, `UIInputContext::suppressHover == false`, `topHoverEntity` resumes immediately, and `escapeClipOnDrag` restores prior `Clip2D` & `positionZ`.
     4. **`ClickBox2D` Occlusion & `EffectiveClip2D`:** Verify top-most Z occlusion, `blockPointer`/`passThroughHover`, `ClickShape` (`Rect`/`Circle`/`Hexagon`), `activeModal` Z-floor, and `topScrollTarget` wheel routing across overlapping `UIWindow`s.
     5. **Tabbed Windows, Live Resize & Editable Text:** Verify `UIWindowManager` Z-stacking, `UIFillParent` resize propagation through `UIWindow` -> `UITabContainer` -> `UIScrollMatrix`/`UIScrollList`/`UIMultiLineTextField`/`UITable`, hidden inactive-tab clip occlusion, and `UIMultiLineTextField` wrapped-line click-to-caret + `Up`/`Down` navigation.
-    6. **Phase 7 Spatial, Virtualization & Nested Tooltips:** Verify `UIFocus` cycling, `UIStack` auto-reflow, `UICanvas` pan/zoom + `UILodVisibility`, locked nested `UITooltip` stack unwind, and strictly bounded entity counts for virtualized `UIScrollList`/`UIScrollMatrix`/`UITable` on 50,000+ rows.
+    6. **Phase 7.0–7.2 Spatial Graphs, Skill Trees & Grand-Strategy UI:** Verify `UIFocus` cycling, `UIStack` auto-reflow, `UICanvas` pan/zoom + hierarchy-aware `topScrollTarget` preservation over child nodes + `UILodVisibility` + `UIGraphEdge` dynamic tracking & rim-trimmed arrowhead bounds, `UISkillTree` shortest-path allocation/safe-refund/plan-mode/socket drop-zones, `UITechTree` sticky era headers & prerequisite queueing, `UIDrawer` exclusive groups & `UISplitPane` resize propagation, locked nested `UITooltip` stack unwind, and strictly bounded entity counts for virtualized `UIScrollList`/`UIScrollMatrix`/`UITable`/`UITreeView` on 50,000+ rows.
 
 #### 2.] Example — `examples/main29.cpp` (Live Stress Benchmark & Regression Verification Dashboard)
 - Interactive stress-test harness displaying live frame time, ECS tick time, and active `Mesh2D`/`Transform2D`/`Clip2D`/`Glyph` budget bars (`UIProgressBar`) with one-click presets:
@@ -535,7 +621,10 @@ src/component/ & src/module/ (Ordered by Phase)
   Phase 5: UIGauge (UIProgressBar/UIRadialGauge), UIToastStack
   Phase 6: Clip2D (ResolvedClip2D permanence), UIWindow (UIWindow/UIWindowManager), UITabContainer (AAA styles/resize),
            UIMultiLineTextField, UIScrollMatrix (refined), UIDragDrop (refined), UITooltip (compare)
-  Phase 7: UICanvas, UIGraphEdge, UIScrollList (refined), UITable, UITooltip (locking/nested)
+  Phase 7.0: UICanvas (with UILodVisibility), UIGraphEdge, UIGraphTopology
+  Phase 7.1: UISkillTree (general AAA skill tree library: archetypes, clusters, path-preview, plan mode, sockets, search)
+  Phase 7.2: UIScrollList (refined/virtualized/horizontal), UITable, UITreeView, UIDrawer, UISplitPane,
+             UITechTree (era-banded columnar tree), UITooltip (locking/nested stack)
   Phase 8: Transparent2DPackage optimization + automated regression suite
 ```
 
@@ -544,18 +633,20 @@ src/component/ & src/module/ (Ordered by Phase)
 
 1. **Theme & Core Input (`PreUpdate` / `PostUpdate`):**
    - `UITheme`, `ClickBox2D` (top-most hover/click/scroll + `UIInputContext`), `UIFocus`
-2. **Overlays & Window Stacking (intercept before underlying widgets):**
+2. **Overlays, Drawers & Window Stacking (intercept before underlying widgets):**
    - `UIPopup` (modal scrims, outside-click dismissal, Escape stack)
-   - `UIWindow` (click-to-raise Z-order, draggable title bar, resize)
+   - `UIWindow` (click-to-raise Z-order, draggable title bar, resize), `UIDrawer` (edge slide-out panels & exclusive groups)
 3. **Layout, Anchoring & Motion:**
    - `UIAnchor`, `UITween`
-   - `UIStack`, `UICollapsible`, `UITabContainer`, `UIScrollList`, `UIScrollMatrix`, `UIMultiLineTextField`, `UITable`, `UICanvas`
-4. **Interactive Widgets:**
+   - `UIStack`, `UICollapsible`, `UITabContainer`, `UISplitPane`, `UIScrollList`, `UIScrollMatrix`, `UIMultiLineTextField`, `UITable`, `UITreeView`, `UICanvas`
+4. **Domain-Level Composite Systems (built on `UICanvas` & `UIGraphTopology`):**
+   - `UISkillTree`, `UITechTree`
+5. **Interactive Widgets:**
    - `UIPanel`, `UILabel`, `UIButton`, `UIToggle`, `UISlider`, `UIGauge`, `UITextInput`, `UIDropdown`, `UIKeybindCapture`, `UIGraphEdge`
-5. **Cross-Widget Interactions & Floating Feedback:**
+6. **Cross-Widget Interactions & Floating Feedback:**
    - `UIDragDrop` (runs immediately after `ClickBox2D`, suppressing hover & handling Ghost/Move + `escapeClipOnDrag` + edge auto-scroll)
    - `UITooltip`, `UIToastStack`
-6. **Core 2D GPU Sync (`EcsRequestPhases` in `PostFrame`):**
+7. **Core 2D GPU Sync (`EcsRequestPhases` in `PostFrame`):**
    - `EcsWorldTransform2D` -> `EcsEffectiveClip2D` -> `EcsUpdateTransform2D` -> `EcsRequestTransform2D` -> `EcsRequestVisual2D` -> `EcsRequestTransfer`
 
 ---
