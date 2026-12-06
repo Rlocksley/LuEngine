@@ -20,6 +20,7 @@
 #include "UIScrollListModule.hpp"
 #include "UIScrollMatrixModule.hpp"
 #include "UIMultiLineTextFieldModule.hpp"
+#include "UISkillTreeModule.hpp"
 #include "UICanvasModule.hpp"
 #include "UIGraphEdgeModule.hpp"
 #include "UIDragDropModule.hpp"
@@ -47,6 +48,7 @@ struct UIModule {
         world.import<UIScrollList>();
         world.import<UIScrollMatrix>();
         world.import<UIMultiLineTextField>();
+        world.import<UISkillTree>();
         world.import<UICanvas>();
 
         // 3. Composite & Leaf Interactive Widgets (UIDropdown before UIButton so trigger/stepper buttons build same frame)

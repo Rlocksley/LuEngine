@@ -31,15 +31,40 @@ namespace UILabelDetail {
         return {0.93f, 0.96f, 0.99f, 1.f};
     }
 
-    inline glm::vec2 computeBounds(const flecs::entity font, const Component::UILabel& lbl, const bool hasIcon) {
-        const auto metrics = Core::GetAssetManager().measureText(
-            font, lbl.text, lbl.fontSize, lbl.lineSpacing, lbl.maxWidth);
-        glm::vec2 sz = metrics.size;
-        if (hasIcon) {
-            sz.x += lbl.iconSize.x + (lbl.text.empty() ? 0.f : lbl.iconSpacing);
-            sz.y = std::max(sz.y, lbl.iconSize.y);
+    inline float resolveEffectiveMaxWidth(flecs::entity e, const Component::UILabel& lbl, const bool hasIcon) {
+        float w = lbl.maxWidth;
+        if (!lbl.fitParentWidth && w <= 0.f) return 0.f;
+
+        float accumX = 0.f;
+        if (const auto* tr = e.try_get<Component::Transform2D>()) accumX += std::max(0.f, tr->position.x);
+        if (hasIcon) accumX += lbl.iconSize.x + lbl.iconSpacing;
+
+        for (flecs::entity p = e.parent(); p.is_valid(); p = p.parent()) {
+            if (const auto* pr = p.try_get<Component::UIRect>(); pr && pr->size.x > 0.f) {
+                const float avail = std::max(24.f, pr->size.x - accumX - lbl.fitRightPadding);
+                if (lbl.fitParentWidth) {
+                    w = avail;
+                } else if (w > 0.f) {
+                    w = std::min(w, avail);
+                }
+                break;
+            }
+            if (const auto* pt = p.try_get<Component::Transform2D>()) {
+                accumX += std::max(0.f, pt->position.x);
+            }
         }
-        return sz;
+        return w;
+    }
+
+    inline Core::TextMetrics computeMetrics(const flecs::entity font, const Component::UILabel& lbl,
+                                            const float effectiveMaxWidth, const bool hasIcon) {
+        auto metrics = Core::GetAssetManager().measureText(
+            font, lbl.text, lbl.fontSize, lbl.lineSpacing, effectiveMaxWidth);
+        if (hasIcon) {
+            metrics.size.x += lbl.iconSize.x + (lbl.text.empty() ? 0.f : lbl.iconSpacing);
+            metrics.size.y = std::max(metrics.size.y, lbl.iconSize.y);
+        }
+        return metrics;
     }
 
     // Strictly deferred-safe: computes all transforms and metrics locally before issuing .set(...) once.
@@ -50,9 +75,10 @@ namespace UILabelDetail {
         const flecs::entity fontPipe = UI::Style::resolveFontPipeline(w, lbl.fontPipeline);
         const glm::vec4 resolvedCol = resolveColor(w, lbl);
         const bool hasIcon = (lbl.iconTexture.id() != 0 || lbl.iconKind != UI::IconKind::None);
+        const float effMaxWidth = resolveEffectiveMaxWidth(e, lbl, hasIcon);
 
         const auto metrics = Core::GetAssetManager().measureText(
-            font, lbl.text, lbl.fontSize, lbl.lineSpacing, lbl.maxWidth);
+            font, lbl.text, lbl.fontSize, lbl.lineSpacing, effMaxWidth);
 
         float textOffsetX = 0.f;
         if (hasIcon) {
@@ -101,7 +127,7 @@ namespace UILabelDetail {
                         .size = lbl.fontSize,
                         .lineSpacing = lbl.lineSpacing,
                         .align = lbl.align,
-                        .maxWidth = lbl.maxWidth
+                        .maxWidth = effMaxWidth
                     });
             }
 
@@ -117,17 +143,19 @@ namespace UILabelDetail {
                     .size = lbl.fontSize,
                     .lineSpacing = lbl.lineSpacing,
                     .align = lbl.align,
-                    .maxWidth = lbl.maxWidth
+                    .maxWidth = effMaxWidth
                 });
         }
 
         state.appliedText = lbl.text;
         state.appliedColor = resolvedCol;
         state.appliedFontSize = lbl.fontSize;
-        state.appliedMaxWidth = lbl.maxWidth;
+        state.appliedMaxWidth = effMaxWidth;
         state.appliedThemeVersion = theme ? theme->version : 0u;
 
-        e.set<Component::UIRect>({computeBounds(font, lbl, hasIcon)});
+        const auto measured = computeMetrics(font, lbl, effMaxWidth, hasIcon);
+        state.measuredWithFont = measured.fontLoaded;
+        e.set<Component::UIRect>({measured.size});
     }
 } // namespace UILabelDetail
 
@@ -195,51 +223,59 @@ struct UILabel {
                 const auto* theme = UI::Style::tryGetTheme(w);
                 const uint32_t themeVer = theme ? theme->version : 0u;
                 const glm::vec4 resolvedCol = UILabelDetail::resolveColor(w, lbl);
+                const bool hasIcon = (lbl.iconTexture.id() != 0 || lbl.iconKind != UI::IconKind::None);
+                const float effMaxWidth = UILabelDetail::resolveEffectiveMaxWidth(e, lbl, hasIcon);
 
                 const bool textChanged = (lbl.text != state.appliedText) ||
                                          (std::fabs(lbl.fontSize - state.appliedFontSize) > 0.01f) ||
-                                         (std::fabs(lbl.maxWidth - state.appliedMaxWidth) > 0.01f);
+                                         (std::fabs(effMaxWidth - state.appliedMaxWidth) > 0.5f);
                 const bool colorChanged = (resolvedCol != state.appliedColor) ||
                                           (themeVer != state.appliedThemeVersion);
-                if (!textChanged && !colorChanged) return;
+                const bool needsFontRemeasure = !state.measuredWithFont;
+                if (!textChanged && !colorChanged && !needsFontRemeasure) return;
 
-                if (state.textLeaf.id() != 0 && state.textLeaf.is_alive()) {
-                    if (const auto* cur = state.textLeaf.try_get<Component::Text2D>()) {
-                        Component::Text2D next = *cur;
-                        next.text = lbl.text;
-                        next.color = resolvedCol;
-                        next.size = lbl.fontSize;
-                        next.maxWidth = lbl.maxWidth;
-                        state.textLeaf.set<Component::Text2D>(next);
+                if (textChanged || colorChanged) {
+                    if (state.textLeaf.id() != 0 && state.textLeaf.is_alive()) {
+                        if (const auto* cur = state.textLeaf.try_get<Component::Text2D>()) {
+                            Component::Text2D next = *cur;
+                            next.text = lbl.text;
+                            next.color = resolvedCol;
+                            next.size = lbl.fontSize;
+                            next.maxWidth = effMaxWidth;
+                            state.textLeaf.set<Component::Text2D>(next);
+                        }
                     }
-                }
-                if (textChanged && state.shadowLeaf.id() != 0 && state.shadowLeaf.is_alive()) {
-                    if (const auto* cur = state.shadowLeaf.try_get<Component::Text2D>()) {
-                        Component::Text2D next = *cur;
-                        next.text = lbl.text;
-                        next.size = lbl.fontSize;
-                        next.maxWidth = lbl.maxWidth;
-                        state.shadowLeaf.set<Component::Text2D>(next);
+                    if (textChanged && state.shadowLeaf.id() != 0 && state.shadowLeaf.is_alive()) {
+                        if (const auto* cur = state.shadowLeaf.try_get<Component::Text2D>()) {
+                            Component::Text2D next = *cur;
+                            next.text = lbl.text;
+                            next.size = lbl.fontSize;
+                            next.maxWidth = effMaxWidth;
+                            state.shadowLeaf.set<Component::Text2D>(next);
+                        }
                     }
-                }
-                if (colorChanged && lbl.iconColor.a <= 0.001f && state.iconMesh.id() != 0 && state.iconMesh.is_alive()) {
-                    if (const auto* cur = state.iconMesh.try_get<Component::Mesh2D>()) {
-                        Component::Mesh2D next = *cur;
-                        next.color = resolvedCol;
-                        state.iconMesh.set<Component::Mesh2D>(next);
+                    if (colorChanged && lbl.iconColor.a <= 0.001f && state.iconMesh.id() != 0 && state.iconMesh.is_alive()) {
+                        if (const auto* cur = state.iconMesh.try_get<Component::Mesh2D>()) {
+                            Component::Mesh2D next = *cur;
+                            next.color = resolvedCol;
+                            state.iconMesh.set<Component::Mesh2D>(next);
+                        }
                     }
                 }
 
-                if (textChanged) {
+                if (textChanged || needsFontRemeasure) {
                     const flecs::entity font = UI::Style::resolveFont(w, lbl.font);
-                    const bool hasIcon = (lbl.iconTexture.id() != 0 || lbl.iconKind != UI::IconKind::None);
-                    e.set<Component::UIRect>({UILabelDetail::computeBounds(font, lbl, hasIcon)});
+                    const auto measured = UILabelDetail::computeMetrics(font, lbl, effMaxWidth, hasIcon);
+                    if (textChanged || measured.fontLoaded) {
+                        state.measuredWithFont = measured.fontLoaded;
+                        e.set<Component::UIRect>({measured.size});
+                    }
                 }
 
                 state.appliedText = lbl.text;
                 state.appliedColor = resolvedCol;
                 state.appliedFontSize = lbl.fontSize;
-                state.appliedMaxWidth = lbl.maxWidth;
+                state.appliedMaxWidth = effMaxWidth;
                 state.appliedThemeVersion = themeVer;
             });
     }

@@ -103,6 +103,11 @@ struct UIButtonState {
     UISurface currentSurface{};
     uint32_t appliedThemeVersion{0u};
     bool lastEnabled{true};
+    uint8_t appliedIconKind{UI::IconKind::None};
+    flecs::entity appliedIconTexture{};
+    glm::vec4 appliedIconUvRect{0.f, 0.f, 1.f, 1.f};
+    glm::vec4 appliedIconColor{0.f};
+    glm::vec2 appliedIconSize{0.f};
 };
 
 struct UIButtonDirty {};

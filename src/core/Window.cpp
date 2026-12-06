@@ -41,6 +41,12 @@ namespace Lu
                 }
             }
 
+            if(pGLFWwindow != nullptr)
+            {
+                glfwShowWindow(pGLFWwindow);
+                glfwFocusWindow(pGLFWwindow);
+            }
+
             glfwSetInputMode(pGLFWwindow, GLFW_STICKY_KEYS, GLFW_TRUE);
 
             #ifdef LU_DEBUG

@@ -4,6 +4,7 @@
 #include "UIStack.hpp"
 #include "UITheme.hpp"
 #include "UIAnchor.hpp"
+#include "UIDragDrop.hpp"
 #include "component/Transform2D.hpp"
 #include "component/Transform2DGpu.hpp"
 #include "component/Mesh2D.hpp"
@@ -62,6 +63,8 @@ namespace UIStackDetail {
 
     inline void setEntityPos(flecs::entity e, const glm::vec2 pos) {
         if (!e.is_alive()) return;
+        // Never fight an actively dragged UIDraggable child (e.g. Move-mode drag out of a UIStack).
+        if (const auto* drag = e.try_get<Component::UIDraggable>(); drag && drag->dragging) return;
         if (auto* t = e.try_get_mut<Component::Transform2D>()) {
             if (std::fabs(t->position.x - pos.x) > 0.05f || std::fabs(t->position.y - pos.y) > 0.05f) {
                 t->position = pos;

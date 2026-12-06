@@ -82,47 +82,51 @@ struct UIScrollList {
 
                 if (!list.items.empty() || list.createItem) {
                     const uint32_t itemCount = list.elementCount();
+                    state.slots.reserve(itemCount);
                     for (uint32_t i = 0; i < itemCount; ++i) {
                         auto slot = w.entity().set(flecs::Parent{state.content})
                             .set<Component::Transform2D>({
                                 .position={0.f, static_cast<float>(i) * (list.itemHeight + list.spacing)},
                                 .positionZ=1})
-                            .add<Component::Transform2DGpu>();
+                            .add<Component::Transform2DGpu>()
+                            .set<Component::UIRect>({itemSize});
+                        state.slots.push_back(slot);
                         if (i < list.items.size() && list.items[i]) list.items[i](slot, i, itemSize);
                         else if (list.createItem) list.createItem(slot, i, itemSize);
                     }
                 }
 
-                if (showBar && mesh.id() != 0 && pipe.id() != 0) {
+                if (list.scrollbar && mesh.id() != 0 && pipe.id() != 0) {
                     const bool useThemeBar = (list.meshPipeline.id() == 0 && th != nullptr);
                     const glm::vec4 trackCol = useThemeBar ? th->scrollTrack.fill : list.trackColor;
                     const glm::vec4 thumbCol = useThemeBar ? th->scrollThumb.idle.fill : list.thumbColor;
-                    const glm::vec4 trackP   = useThemeBar ? glm::vec4{barWidth * 0.5f, 0.f, 0.f, 0.f} : list.trackParams;
-                    const glm::vec4 thumbP   = useThemeBar ? glm::vec4{barWidth * 0.5f, 0.f, 0.f, 0.f} : list.thumbParams;
+                    const glm::vec4 trackP   = useThemeBar ? glm::vec4{list.scrollbarWidth * 0.5f, 0.f, 0.f, 0.f} : list.trackParams;
+                    const glm::vec4 thumbP   = useThemeBar ? glm::vec4{list.scrollbarWidth * 0.5f, 0.f, 0.f, 0.f} : list.thumbParams;
 
-                    const float x = list.size.x - barWidth;
+                    const float x = list.size.x - list.scrollbarWidth;
                     state.track = w.entity().set(flecs::Parent{e})
-                        .set<Component::Transform2D>({.position={x, 0.f}, .positionZ=40, .scale={barWidth, list.size.y}})
+                        .set<Component::Transform2D>({.position={x, 0.f}, .positionZ=40, .scale=showBar ? glm::vec2(barWidth, list.size.y) : glm::vec2(0.f)})
                         .add<Component::Transform2DGpu>();
                     w.entity().set(flecs::Parent{state.track}).set(Component::Mesh2D{
                         .mesh=mesh, .pipeline=pipe,
                         .color=trackCol, .params=trackP});
 
-                    state.thumbHeight = std::clamp(list.size.y * list.size.y / list.contentHeight(),
-                                                   list.minThumbHeight, list.size.y);
-                    const float travel = list.size.y - state.thumbHeight;
+                    state.thumbHeight = (showBar && list.contentHeight() > 1.f)
+                        ? std::clamp(list.size.y * list.size.y / list.contentHeight(), list.minThumbHeight, list.size.y)
+                        : 0.f;
+                    const float travel = std::max(0.f, list.size.y - state.thumbHeight);
                     state.thumb = w.entity().set(flecs::Parent{e})
-                        .set<Component::Transform2D>({.position={x, travel * scroll / maxScroll}, .positionZ=41})
+                        .set<Component::Transform2D>({.position={x, (showBar && maxScroll > 0.f) ? (travel * scroll / maxScroll) : 0.f}, .positionZ=41})
                         .add<Component::Transform2DGpu>();
                     state.thumbVisual = w.entity().set(flecs::Parent{state.thumb})
-                        .set<Component::Transform2D>({.scale={barWidth, state.thumbHeight}})
+                        .set<Component::Transform2D>({.scale=showBar ? glm::vec2(barWidth, state.thumbHeight) : glm::vec2(0.f)})
                         .add<Component::Transform2DGpu>();
                     state.thumbMesh = w.entity().set(flecs::Parent{state.thumbVisual}).set(Component::Mesh2D{
                         .mesh=mesh, .pipeline=pipe,
                         .color=thumbCol, .params=thumbP});
                     state.appliedThumbColor = thumbCol;
                     state.thumbHit = w.entity().set(flecs::Parent{state.thumb})
-                        .set<Component::ClickBox2D>({.size={barWidth, state.thumbHeight}, .enabled=list.enabled});
+                        .set<Component::ClickBox2D>({.size=showBar ? glm::vec2(barWidth, state.thumbHeight) : glm::vec2(0.f), .enabled=list.enabled && showBar});
                 }
 
                 e.set<Component::UIScrollListState>(state);
@@ -150,7 +154,100 @@ struct UIScrollList {
                         }
                     }
                 }
-                const float maxScroll = list.maxScroll();
+                const bool sizeChanged = (list.size != state.appliedSize);
+                if (sizeChanged) {
+                    state.appliedSize = list.size;
+                    if (state.scrollHit.is_alive()) {
+                        if (auto* cb = state.scrollHit.try_get_mut<Component::ClickBox2D>()) cb->size = list.size;
+                    }
+                }
+
+                // Dynamic per-row height measurement & live width propagation (prevents wrapped UILabels / tall children
+                // from ever overlapping subsequent rows, and re-wraps live when a parent UIWindow is resized).
+                float effectiveContentH = list.contentHeight();
+                if (list.autoMeasureRows && !state.slots.empty()) {
+                    const bool barLikely = list.scrollbar && ((state.measuredContentHeight > list.size.y) || (effectiveContentH > list.size.y));
+                    const float availW = std::max(24.f, list.size.x - 2.f * list.padding - (barLikely ? list.scrollbarWidth + 4.f : 0.f));
+                    float cursorY = 0.f;
+                    uint32_t aliveCount = 0u;
+                    for (flecs::entity slot : state.slots) {
+                        if (!slot.is_alive()) continue;
+                        float rowH = list.itemHeight;
+                        // Measure children recursively (e.g. wrapped UILabel, UICollapsible, UIStack, UIPanel)
+                        auto measureSubtreeBottom = [&](auto&& self, flecs::entity node, float baseY) -> void {
+                            node.children([&](flecs::entity child) {
+                                float childY = baseY;
+                                if (const auto* ct = child.try_get<Component::Transform2D>()) {
+                                    childY += std::max(0.f, ct->position.y);
+                                }
+                                if (const auto* cr = child.try_get<Component::UIRect>()) {
+                                    rowH = std::max(rowH, childY + cr->size.y + 4.f);
+                                }
+                                self(self, child, childY);
+                            });
+                        };
+                        measureSubtreeBottom(measureSubtreeBottom, slot, 0.f);
+
+                        if (const auto* stT = slot.try_get<Component::Transform2D>()) {
+                            if (std::fabs(stT->position.y - cursorY) > 0.05f) {
+                                auto updated = *stT;
+                                updated.position.y = cursorY;
+                                slot.set<Component::Transform2D>(updated);
+                            }
+                        }
+                        if (const auto* sr = slot.try_get<Component::UIRect>()) {
+                            if (std::fabs(sr->size.x - availW) > 0.5f || std::fabs(sr->size.y - rowH) > 0.5f) {
+                                slot.set<Component::UIRect>({{availW, rowH}});
+                            }
+                        } else {
+                            slot.set<Component::UIRect>({{availW, rowH}});
+                        }
+                        cursorY += rowH + list.spacing;
+                        ++aliveCount;
+                    }
+                    state.measuredContentHeight = 2.f * list.padding + (aliveCount > 0u ? std::max(0.f, cursorY - list.spacing) : 0.f);
+                    effectiveContentH = state.measuredContentHeight;
+                }
+
+                const float maxScroll = std::max(0.f, effectiveContentH - list.size.y);
+                const bool showBar = list.scrollbar && maxScroll > 0.f;
+
+                // Keep scrollbar track & thumb geometry synced with dynamic content height and live window resize
+                if (state.track.is_alive() && state.thumb.is_alive()) {
+                    const float barW = showBar ? list.scrollbarWidth : 0.f;
+                    const float barX = list.size.x - list.scrollbarWidth;
+                    state.thumbHeight = (showBar && effectiveContentH > 1.f)
+                        ? std::clamp(list.size.y * list.size.y / effectiveContentH, list.minThumbHeight, list.size.y)
+                        : 0.f;
+                    if (auto* tt = state.track.try_get_mut<Component::Transform2D>()) {
+                        const glm::vec2 targetScale = showBar ? glm::vec2(barW, list.size.y) : glm::vec2(0.f);
+                        if (tt->position.x != barX || tt->scale != targetScale) {
+                            tt->position.x = barX;
+                            tt->scale = targetScale;
+                        }
+                    }
+                    if (auto* tht = state.thumb.try_get_mut<Component::Transform2D>()) {
+                        const float travel = std::max(0.f, list.size.y - state.thumbHeight);
+                        const float targetY = (showBar && maxScroll > 0.f) ? (travel * std::clamp(state.appliedScroll, 0.f, maxScroll) / maxScroll) : 0.f;
+                        if (tht->position.x != barX || std::fabs(tht->position.y - targetY) > 0.05f) {
+                            tht->position.x = barX;
+                            tht->position.y = targetY;
+                        }
+                    }
+                    if (state.thumbVisual.is_alive()) {
+                        if (auto* tv = state.thumbVisual.try_get_mut<Component::Transform2D>()) {
+                            const glm::vec2 targetScale = showBar ? glm::vec2(barW, state.thumbHeight) : glm::vec2(0.f);
+                            if (tv->scale != targetScale) tv->scale = targetScale;
+                        }
+                    }
+                    if (state.thumbHit.is_alive()) {
+                        if (auto* cb = state.thumbHit.try_get_mut<Component::ClickBox2D>()) {
+                            cb->size = showBar ? glm::vec2(barW, state.thumbHeight) : glm::vec2(0.f);
+                            cb->enabled = list.enabled && showBar;
+                        }
+                    }
+                }
+
                 float scroll = list.scroll;
 
                 if (list.enabled) {

@@ -34,6 +34,7 @@ UIToastStack.hpp
 UIGraphTopology.hpp
 UICanvas.hpp
 UIGraphEdge.hpp
+UISkillTree.hpp
 )
 
 target_include_directories(lu_component PUBLIC ../core)

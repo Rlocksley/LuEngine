@@ -43,6 +43,7 @@ namespace Lu {
             float itemHeight{48.f};
             float spacing{6.f};
             float padding{6.f};             // space between the list border and the elements
+            bool autoMeasureRows{true};     // expands row heights dynamically to fit wrapped UILabels / tall children
             bool enabled{true};
 
             float scroll{0.f};              // pixels; read / write it any time (it is clamped every frame)
@@ -116,6 +117,8 @@ namespace Lu {
             flecs::entity thumbVisual;
             flecs::entity thumbHit;     // ClickBox2D entity
             flecs::entity thumbMesh;    // leaf with the thumb Mesh2D
+            std::vector<flecs::entity> slots{};
+            float measuredContentHeight{0.f};
             float thumbHeight{0.f};
             float appliedScroll{0.f};
             glm::vec2 appliedSize{0.f, 0.f};

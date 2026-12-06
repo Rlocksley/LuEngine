@@ -177,6 +177,7 @@ namespace Lu{
             glm::vec2 size{0.0f, 0.0f};
             uint32_t lineCount{1};
             float lineHeight{0.0f};
+            bool fontLoaded{false};
         };
 
         // Pixel-exact text measurement reusing layoutText's FreeType metrics, kerning, and word-wrapping rules.
@@ -184,6 +185,7 @@ namespace Lu{
                                              const float size, const float lineSpacing = 1.0f,
                                              const float maxWidth = 0.0f) {
             TextMetrics metrics{};
+            metrics.fontLoaded = true;
             const float scale = font.pixelSize > 0.0f ? (size / font.pixelSize) : 1.0f;
             const float lineAdvance = font.lineHeight * lineSpacing * scale;
             metrics.lineHeight = lineAdvance;

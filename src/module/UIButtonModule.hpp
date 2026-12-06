@@ -167,7 +167,7 @@ namespace UIButtonDetail {
                     .add<Component::Transform2DGpu>();
                 const glm::vec4 iparams = (button.iconTexture.id() != 0)
                     ? glm::vec4(0.f)
-                    : glm::vec4(0.f, 2.2f, 0.f, static_cast<float>(button.iconKind) * 4.f);
+                    : UI::Style::encodeIconParams(button.iconKind);
                 state.iconMesh = w.entity().set(flecs::Parent{state.iconTransform})
                     .set(Component::Mesh2D{
                         .mesh = mesh,
@@ -179,6 +179,11 @@ namespace UIButtonDetail {
                     });
             }
         }
+        state.appliedIconKind = button.iconKind;
+        state.appliedIconTexture = button.iconTexture;
+        state.appliedIconUvRect = button.iconUvRect;
+        state.appliedIconColor = button.iconColor;
+        state.appliedIconSize = button.iconSize;
 
         // Hit region
         state.hit = w.entity().set(flecs::Parent{e})
@@ -266,6 +271,79 @@ namespace UIButtonDetail {
         }
 
         e.set<Component::UIRect>({button.size});
+    }
+
+    // General zero-rebuild live icon synchronization (handles SDF iconKind, iconTexture, uvRect, color, size,
+    // and dynamic None <-> icon transitions regardless of whether the button is mid-hover-transition).
+    inline void syncIcon(flecs::world w, flecs::entity owner,
+                         const Component::UIButton& btn, Component::UIButtonState& state) {
+        const bool iconChanged =
+            btn.iconKind != state.appliedIconKind ||
+            btn.iconTexture != state.appliedIconTexture ||
+            btn.iconUvRect != state.appliedIconUvRect ||
+            btn.iconColor != state.appliedIconColor ||
+            btn.iconSize != state.appliedIconSize;
+        if (!iconChanged) return;
+
+        state.appliedIconKind = btn.iconKind;
+        state.appliedIconTexture = btn.iconTexture;
+        state.appliedIconUvRect = btn.iconUvRect;
+        state.appliedIconColor = btn.iconColor;
+        state.appliedIconSize = btn.iconSize;
+
+        const bool hasIcon = (btn.iconTexture.id() != 0 || btn.iconKind != UI::IconKind::None);
+        if (!hasIcon) {
+            destroyEntity(state.iconTransform);
+            state.iconMesh = flecs::entity{};
+            return;
+        }
+
+        const flecs::entity mesh = UI::Style::resolveMesh(w, btn.mesh);
+        const flecs::entity iconPipe = UI::Style::resolveSurfacePipeline(w, {}, btn.iconColor.a);
+        if (mesh.id() == 0 || iconPipe.id() == 0) return;
+
+        const glm::vec2 iconPos = btn.text.empty()
+            ? (btn.size - btn.iconSize) * 0.5f
+            : glm::vec2(12.f, (btn.size.y - btn.iconSize.y) * 0.5f);
+        const glm::vec4 iconParams = (btn.iconTexture.id() != 0)
+            ? glm::vec4(0.f)
+            : UI::Style::encodeIconParams(btn.iconKind);
+
+        if (state.iconTransform.id() == 0 || !state.iconTransform.is_alive()) {
+            state.iconTransform = w.entity().set(flecs::Parent{owner})
+                .set<Component::Transform2D>({.position = iconPos, .positionZ = 2u, .scale = btn.iconSize})
+                .add<Component::Transform2DGpu>();
+            state.iconMesh = w.entity().set(flecs::Parent{state.iconTransform})
+                .set(Component::Mesh2D{
+                    .mesh = mesh,
+                    .pipeline = iconPipe,
+                    .texture = btn.iconTexture,
+                    .color = btn.iconColor,
+                    .uvRect = btn.iconUvRect,
+                    .params = iconParams
+                });
+            return;
+        }
+
+        if (const auto* curT = state.iconTransform.try_get<Component::Transform2D>()) {
+            if (curT->position != iconPos || curT->scale != btn.iconSize) {
+                auto nextT = *curT;
+                nextT.position = iconPos;
+                nextT.scale = btn.iconSize;
+                state.iconTransform.set<Component::Transform2D>(nextT);
+            }
+        }
+        if (state.iconMesh.id() != 0 && state.iconMesh.is_alive()) {
+            if (const auto* curM = state.iconMesh.try_get<Component::Mesh2D>()) {
+                auto nextM = *curM;
+                nextM.pipeline = iconPipe;
+                nextM.texture = btn.iconTexture;
+                nextM.color = btn.iconColor;
+                nextM.uvRect = btn.iconUvRect;
+                nextM.params = iconParams;
+                state.iconMesh.set<Component::Mesh2D>(nextM);
+            }
+        }
     }
 } // namespace UIButtonDetail
 
@@ -405,6 +483,10 @@ struct UIButton {
                         }
                     }
                 }
+
+                // Always sync dynamic icon changes (SDF iconKind, texture, uvRect, color, size, None <-> icon)
+                // BEFORE styledMode / surface-change early returns!
+                UIButtonDetail::syncIcon(w, e, btn, state);
 
                 if (!state.styledMode) return;
 

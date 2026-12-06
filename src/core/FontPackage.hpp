@@ -87,8 +87,15 @@ namespace Lu{
                                     const float maxWidth = 0.0f) const {
                 const FontData* data = tryGetFont(fontEntity);
                 if (!data) {
-                    const float fallbackLine = size * lineSpacing * 1.2f;
-                    return TextMetrics{{static_cast<float>(text.size()) * size * 0.55f, fallbackLine}, 1u, fallbackLine};
+                    const float fallbackLine = size * lineSpacing * 1.25f;
+                    const float estWidth = static_cast<float>(text.size()) * size * 0.55f;
+                    uint32_t estLines = 1u;
+                    if (maxWidth > 1.f && estWidth > maxWidth) {
+                        estLines = static_cast<uint32_t>(std::ceil(estWidth / maxWidth));
+                    }
+                    return TextMetrics{{maxWidth > 1.f ? std::min(estWidth, maxWidth) : estWidth,
+                                        static_cast<float>(estLines) * fallbackLine},
+                                       estLines, fallbackLine, false};
                 }
                 return measureTextLayout(*data, text, size, lineSpacing, maxWidth);
             }

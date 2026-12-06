@@ -17,6 +17,8 @@ struct UILabel {
     glm::vec4 color{0.f, 0.f, 0.f, 0.f}; // alpha 0 = resolve from UITheme::textPrimary
     Lu::TextAlign align{Lu::TextAlign::Left};
     float maxWidth{0.f};
+    bool fitParentWidth{false};          // dynamically wraps to parent UIRect::size.x - localX - fitRightPadding
+    float fitRightPadding{8.f};
     float lineSpacing{1.15f};
     bool dropShadow{true};
     glm::vec2 shadowOffset{1.5f, 1.5f};
@@ -52,6 +54,7 @@ struct UILabelState {
     float appliedFontSize{0.f};
     float appliedMaxWidth{0.f};
     uint32_t appliedThemeVersion{0u};
+    bool measuredWithFont{false};
 };
 
 struct UILabelDirty {};

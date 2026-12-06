@@ -244,6 +244,11 @@ namespace Style {
         };
     }
 
+    // Encodes an analytical SDF vector icon (UI::IconKind 1..15) for mesh2d_ui_surface.frag.
+    inline glm::vec4 encodeIconParams(const uint8_t iconKind, const float strokeWidth = 2.2f) {
+        return {0.f, strokeWidth, 0.f, static_cast<float>(iconKind) * 4.f};
+    }
+
     inline glm::vec4 encodeSoftParams(const Component::UISurface& s) {
         return {
             s.cornerRadius,
