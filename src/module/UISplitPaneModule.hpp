@@ -122,12 +122,22 @@ namespace UISplitPaneDetail {
             const Component::Clip2D c1{worldPos + lay.firstOrigin * worldScale, lay.firstSize * worldScale, Component::Clip2DMode::Intersect};
             if (s.firstClip.is_alive() && (c1.position != s.appliedFirstClip.position || c1.size != s.appliedFirstClip.size)) {
                 s.appliedFirstClip = c1;
-                s.firstClip.set<Component::Clip2D>(c1);
+                if (auto* c = s.firstClip.try_get_mut<Component::Clip2D>()) {
+                    c->position = c1.position;
+                    c->size = c1.size;
+                } else {
+                    s.firstClip.set<Component::Clip2D>(c1);
+                }
             }
             const Component::Clip2D c2{worldPos + lay.secondOrigin * worldScale, lay.secondSize * worldScale, Component::Clip2DMode::Intersect};
             if (s.secondClip.is_alive() && (c2.position != s.appliedSecondClip.position || c2.size != s.appliedSecondClip.size)) {
                 s.appliedSecondClip = c2;
-                s.secondClip.set<Component::Clip2D>(c2);
+                if (auto* c = s.secondClip.try_get_mut<Component::Clip2D>()) {
+                    c->position = c2.position;
+                    c->size = c2.size;
+                } else {
+                    s.secondClip.set<Component::Clip2D>(c2);
+                }
             }
         }
     }
@@ -341,10 +351,9 @@ struct UISplitPane {
 
                 if (s.splitterM.is_alive() && targetCol != s.appliedSplitterColor) {
                     s.appliedSplitterColor = targetCol;
-                    if (const auto* m = s.splitterM.try_get<Component::Mesh2D>()) {
-                        auto nextM = *m;
-                        nextM.color = targetCol;
-                        s.splitterM.set<Component::Mesh2D>(nextM);
+                    if (auto* m = s.splitterM.try_get_mut<Component::Mesh2D>()) {
+                        m->color = targetCol;
+                        s.splitterM.add<Component::Mesh2DGpuDirty>();
                     }
                 }
                 if (th && th->version != s.appliedThemeVersion) {

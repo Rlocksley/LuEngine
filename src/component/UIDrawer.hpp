@@ -45,7 +45,7 @@ struct UIDrawer {
     float smoothTime{0.12f};              // exponential slide time in seconds (0 = instant)
 
     std::string exclusiveGroup{};         // opening closes other non-pinned drawers in same group
-    uint32_t layerZ{UI::Layer::Window + 12000u}; // above HUD & normal windows, below popups/tooltips
+    uint32_t layerZ{UI::Layer::ActiveWindow + 5000u}; // above HUD & active windows, below popups/tooltips
     glm::vec4 accentColor{0.f, 0.f, 0.f, 0.f};
 
     std::function<void(flecs::entity contentSlot, glm::vec2 contentSize)> createContent{};

@@ -470,12 +470,16 @@ struct UIScrollList {
                                 if (const auto* drag = child.try_get<Component::UIDraggable>()) {
                                     if (drag->dragging) return;
                                 }
+                                // Never recurse past a clipping boundary (e.g. collapsed UICollapsible bodyClip or nested UIScrollList viewport)
+                                if (const auto* clip = child.try_get<Component::Clip2D>()) {
+                                    if (clip->mode != Component::Clip2DMode::Unclipped) return;
+                                }
                                 float childY = baseY;
                                 if (const auto* ct = child.try_get<Component::Transform2D>()) {
                                     childY += std::max(0.f, ct->position.y);
                                 }
                                 if (const auto* cr = child.try_get<Component::UIRect>()) {
-                                    rowH = std::max(rowH, childY + cr->size.y + 4.f);
+                                    rowH = std::max(rowH, childY + cr->size.y);
                                 }
                                 self(self, child, childY);
                             });
@@ -488,17 +492,15 @@ struct UIScrollList {
                             slotDragging = drag->dragging;
                         }
                         if (!slotDragging) {
-                            if (const auto* stT = slot.try_get<Component::Transform2D>()) {
+                            if (auto* stT = slot.try_get_mut<Component::Transform2D>()) {
                                 if (std::fabs(stT->position.y - cursorY) > 0.05f) {
-                                    auto updated = *stT;
-                                    updated.position.y = cursorY;
-                                    slot.set<Component::Transform2D>(updated);
+                                    stT->position.y = cursorY;
                                 }
                             }
                         }
-                        if (const auto* sr = slot.try_get<Component::UIRect>()) {
+                        if (auto* sr = slot.try_get_mut<Component::UIRect>()) {
                             if (std::fabs(sr->size.x - availW) > 0.5f || std::fabs(sr->size.y - rowH) > 0.5f) {
-                                slot.set<Component::UIRect>({{availW, rowH}});
+                                sr->size = {availW, rowH};
                             }
                         } else {
                             slot.set<Component::UIRect>({{availW, rowH}});
@@ -569,11 +571,9 @@ struct UIScrollList {
                 if (scrollMoved) {
                     state.appliedScroll = visualScroll;
                     if (state.content.is_alive()) {
-                        if (const auto* ct = state.content.try_get<Component::Transform2D>()) {
-                            auto nextT = *ct;
-                            if (horiz) nextT.position.x = list.padding - visualScroll;
-                            else       nextT.position.y = list.padding - visualScroll;
-                            state.content.set<Component::Transform2D>(nextT);
+                        if (auto* ct = state.content.try_get_mut<Component::Transform2D>()) {
+                            if (horiz) ct->position.x = list.padding - visualScroll;
+                            else       ct->position.y = list.padding - visualScroll;
                         }
                     }
                     if (list.onScroll) list.onScroll(e, visualScroll);
@@ -658,20 +658,24 @@ struct UIScrollList {
                         : (hit && hit->hovered) ? hoverCol : idleCol;
                     if (color != state.appliedThumbColor) {
                         state.appliedThumbColor = color;
-                        if (const auto* mm = state.thumbMesh.try_get<Component::Mesh2D>()) {
-                            auto nextM = *mm;
-                            nextM.color = color;
-                            state.thumbMesh.set<Component::Mesh2D>(nextM);
+                        if (auto* mm = state.thumbMesh.try_get_mut<Component::Mesh2D>()) {
+                            mm->color = color;
+                            state.thumbMesh.add<Component::Mesh2DGpuDirty>();
                         }
                     }
                 }
 
-                // Sync viewport Clip2D in world pixels
+                // Sync viewport Clip2D in world pixels (in-place mutation avoids per-frame Clip2DSubtreeDirty churn)
                 const Component::Clip2D clip{world2D.position, list.size * world2D.scale};
                 if (state.viewport.is_alive() && (clip.position != state.appliedClip.position ||
                                                   clip.size != state.appliedClip.size)) {
                     state.appliedClip = clip;
-                    state.viewport.set<Component::Clip2D>(clip);
+                    if (auto* c = state.viewport.try_get_mut<Component::Clip2D>()) {
+                        c->position = clip.position;
+                        c->size = clip.size;
+                    } else {
+                        state.viewport.set<Component::Clip2D>(clip);
+                    }
                 }
             });
     }

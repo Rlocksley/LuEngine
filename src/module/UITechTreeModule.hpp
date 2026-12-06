@@ -73,7 +73,12 @@ namespace UITechTreeDetail {
         };
         if (s.headerClip.is_alive() && (clip.position != s.appliedHeaderClip.position || clip.size != s.appliedHeaderClip.size)) {
             s.appliedHeaderClip = clip;
-            s.headerClip.set<Component::Clip2D>(clip);
+            if (auto* c = s.headerClip.try_get_mut<Component::Clip2D>()) {
+                c->position = clip.position;
+                c->size = clip.size;
+            } else {
+                s.headerClip.set<Component::Clip2D>(clip);
+            }
         }
 
         for (auto& eh : s.eraHeaders) {

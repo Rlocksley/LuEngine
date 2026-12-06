@@ -332,11 +332,10 @@ inline void syncDropZoneVisual(const Component::UIDropZone& z, Component::UIDrop
         if (targetColor != state.appliedColor || targetParams != state.appliedParams) {
             state.appliedColor = targetColor;
             state.appliedParams = targetParams;
-            if (const auto* cur = state.visualBodyMesh.try_get<Component::Mesh2D>()) {
-                auto mesh = *cur;
-                mesh.color = targetColor;
-                mesh.params = targetParams;
-                state.visualBodyMesh.set<Component::Mesh2D>(mesh);
+            if (auto* cur = state.visualBodyMesh.try_get_mut<Component::Mesh2D>()) {
+                cur->color = targetColor;
+                cur->params = targetParams;
+                state.visualBodyMesh.add<Component::Mesh2DGpuDirty>();
             }
         }
     }
@@ -344,10 +343,9 @@ inline void syncDropZoneVisual(const Component::UIDropZone& z, Component::UIDrop
         const glm::vec4 targetBack = (z.hovered && z.accepted) ? z.hoverMesh2Color : z.mesh2Color;
         if (targetBack != state.appliedMesh2Color) {
             state.appliedMesh2Color = targetBack;
-            if (const auto* cur = state.visualBackMesh.try_get<Component::Mesh2D>()) {
-                auto mesh = *cur;
-                mesh.color = targetBack;
-                state.visualBackMesh.set<Component::Mesh2D>(mesh);
+            if (auto* cur = state.visualBackMesh.try_get_mut<Component::Mesh2D>()) {
+                cur->color = targetBack;
+                state.visualBackMesh.add<Component::Mesh2DGpuDirty>();
             }
         }
     }
@@ -360,10 +358,9 @@ inline void syncDraggableVisual(const Component::UIDraggable& d, Component::UIDr
         else if ((d.hovered || d.pressed) && d.hoverColor.a >= 0.f) targetColor = d.hoverColor;
         if (targetColor != state.appliedColor) {
             state.appliedColor = targetColor;
-            if (const auto* cur = state.visualBodyMesh.try_get<Component::Mesh2D>()) {
-                auto mesh = *cur;
-                mesh.color = targetColor;
-                state.visualBodyMesh.set<Component::Mesh2D>(mesh);
+            if (auto* cur = state.visualBodyMesh.try_get_mut<Component::Mesh2D>()) {
+                cur->color = targetColor;
+                state.visualBodyMesh.add<Component::Mesh2DGpuDirty>();
             }
         }
     }
@@ -371,10 +368,9 @@ inline void syncDraggableVisual(const Component::UIDraggable& d, Component::UIDr
         const glm::vec4 targetBack = (d.dragging && d.dragMesh2Color.a >= 0.f) ? d.dragMesh2Color : d.mesh2Color;
         if (targetBack != state.appliedMesh2Color) {
             state.appliedMesh2Color = targetBack;
-            if (const auto* cur = state.visualBackMesh.try_get<Component::Mesh2D>()) {
-                auto mesh = *cur;
-                mesh.color = targetBack;
-                state.visualBackMesh.set<Component::Mesh2D>(mesh);
+            if (auto* cur = state.visualBackMesh.try_get_mut<Component::Mesh2D>()) {
+                cur->color = targetBack;
+                state.visualBackMesh.add<Component::Mesh2DGpuDirty>();
             }
         }
     }
@@ -737,24 +733,21 @@ struct UIDragDrop {
                             const glm::vec2 cursorInParent = glm::vec2(invParent * glm::vec4(mouse, 0.f, 1.f));
                             const glm::vec2 targetPos = Detail::clampMoveBounds(cursorInParent - ctx.grabOffset, d->bounds);
 
-                            const auto& t = ae.get<Component::Transform2D>();
-                            const uint32_t targetZ = d->raiseOnDrag
-                                ? Detail::computeLocalZForWorldLayer(ae, d->dragLayer)
-                                : t.positionZ;
-                            if (t.position != targetPos || t.positionZ != targetZ) {
-                                auto updated = t;
-                                updated.position = targetPos;
-                                updated.positionZ = targetZ;
-                                ae.set<Component::Transform2D>(updated);
+                            if (auto* t = ae.try_get_mut<Component::Transform2D>()) {
+                                const uint32_t targetZ = d->raiseOnDrag
+                                    ? Detail::computeLocalZForWorldLayer(ae, d->dragLayer)
+                                    : t->positionZ;
+                                if (t->position != targetPos || t->positionZ != targetZ) {
+                                    t->position = targetPos;
+                                    t->positionZ = targetZ;
+                                }
                             }
                         } else if (ctx.ghost.id() != 0 && ctx.ghost.is_alive()) {
                             const glm::vec2 targetPos = mouse - ctx.grabOffset;
-                            if (const auto* gt = ctx.ghost.try_get<Component::Transform2D>()) {
+                            if (auto* gt = ctx.ghost.try_get_mut<Component::Transform2D>()) {
                                 if (gt->position != targetPos || gt->positionZ != d->dragLayer) {
-                                    auto updated = *gt;
-                                    updated.position = targetPos;
-                                    updated.positionZ = d->dragLayer;
-                                    ctx.ghost.set<Component::Transform2D>(updated);
+                                    gt->position = targetPos;
+                                    gt->positionZ = d->dragLayer;
                                 }
                             }
                         }

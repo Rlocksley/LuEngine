@@ -100,10 +100,14 @@ namespace UIDrawerDetail {
             if (auto* t = s.panelRoot.try_get_mut<Component::Transform2D>()) {
                 t->position = glm::round(pos);
             }
-            if (!visible) {
-                s.panelRoot.set<Component::Clip2D>({.position = {0.f, 0.f}, .size = {0.f, 0.f}, .mode = Component::Clip2DMode::Override});
-            } else {
-                s.panelRoot.set<Component::Clip2D>({.mode = Component::Clip2DMode::Unclipped});
+            const auto desiredMode = visible ? Component::Clip2DMode::Unclipped : Component::Clip2DMode::Override;
+            const auto* curClip = s.panelRoot.try_get<Component::Clip2D>();
+            if (!curClip || curClip->mode != desiredMode) {
+                if (!visible) {
+                    s.panelRoot.set<Component::Clip2D>({.position = {0.f, 0.f}, .size = {0.f, 0.f}, .mode = Component::Clip2DMode::Override});
+                } else {
+                    s.panelRoot.set<Component::Clip2D>({.mode = Component::Clip2DMode::Unclipped});
+                }
             }
         }
 
@@ -185,7 +189,12 @@ namespace UIDrawerDetail {
             };
             if (clip.position != s.appliedContentClip.position || clip.size != s.appliedContentClip.size) {
                 s.appliedContentClip = clip;
-                s.contentClip.set<Component::Clip2D>(clip);
+                if (auto* c = s.contentClip.try_get_mut<Component::Clip2D>()) {
+                    c->position = clip.position;
+                    c->size = clip.size;
+                } else {
+                    s.contentClip.set<Component::Clip2D>(clip);
+                }
             }
         }
 
@@ -194,10 +203,9 @@ namespace UIDrawerDetail {
                 t->scale = (d.showScrim && visible) ? vp : glm::vec2(0.f);
             }
             if (s.scrimM.is_alive()) {
-                if (const auto* sm = s.scrimM.try_get<Component::Mesh2D>()) {
-                    auto nextM = *sm;
-                    nextM.color.a = 0.52f * s.openProgress;
-                    s.scrimM.set<Component::Mesh2D>(nextM);
+                if (auto* sm = s.scrimM.try_get_mut<Component::Mesh2D>()) {
+                    sm->color.a = 0.52f * s.openProgress;
+                    s.scrimM.add<Component::Mesh2DGpuDirty>();
                 }
             }
             if (s.scrimHit.is_alive()) {

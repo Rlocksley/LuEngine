@@ -35,6 +35,7 @@
 #include <filesystem>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -104,6 +105,12 @@ struct PolicyCard {
     glm::vec4 color{1.f};
 };
 
+struct PolicyCardPayload {
+    bool fromSlot{false};
+    uint32_t index{0u};
+    PolicyCard card{};
+};
+
 struct StrategyState {
     uint32_t turn{142u};
     float sciencePerTurn{84.f};
@@ -134,8 +141,13 @@ struct StrategyState {
 
     // Policies
     std::vector<PolicyCard> policyDeck{};
-    std::array<std::string, 4> slottedPolicies{"[Empty Military]", "[Empty Economic]", "[Empty Diplomatic]", "[Empty Wildcard]"};
-    std::array<flecs::entity, 4> policySlotLabels{};
+    std::array<std::optional<PolicyCard>, 4> slottedCards{};
+    std::array<uint32_t, 4> policySlotMasks{1u, 2u, 4u, 7u};
+    std::array<std::string, 4> policySlotEmptyTexts{"[Drop Military Card]", "[Drop Economic Card]", "[Drop Diplomatic Card]", "[Drop Any Policy]"};
+    std::array<flecs::entity, 4> policySlotZones{};
+    std::array<flecs::entity, 4> policySlotCardEntities{};
+    std::array<flecs::entity, 4> policySlotEmptyHints{};
+    flecs::entity policyDeckList{};
 
     // Live UI entity handles
     flecs::entity turnLabel{};
@@ -259,6 +271,84 @@ struct StrategyState {
         if (!prodQueueList.is_alive()) return;
         if (auto* sl = prodQueueList.try_get_mut<Lu::Component::UIScrollList>()) {
             sl->itemCount = static_cast<uint32_t>(prodQueue.size());
+            sl->dataVersion++;
+        }
+    }
+
+    static flecs::entity spawnPolicyCard(flecs::world w, flecs::entity parent,
+                                         const glm::vec2 pos, const glm::vec2 sz, const uint32_t z,
+                                         const PolicyCard& card, const bool fromSlot, const uint32_t idx) {
+        using namespace Lu::Component;
+        auto cardEnt = w.entity().set(flecs::Parent{parent})
+            .set<Transform2D>({.position = pos, .positionZ = z})
+            .add<Transform2DGpu>()
+            .set(UIButton{
+                .text = card.name + "\n" + card.effect,
+                .fontSize = 12.f,
+                .borderColor = card.color,
+                .maxWidth = sz.x - 16.f,
+                .useStyle = true,
+                .variant = UIButtonVariant::Secondary,
+                .badgeText = card.typeTag,
+                .badgeColor = card.color,
+                .size = sz
+            })
+            .set(UIDraggable{
+                .size = sz,
+                .mode = UIDragMode::Ghost,
+                .group = card.groupMask,
+                .ghostAlpha = 1.0f,
+                .ghostScale = {1.04f, 1.04f}
+            })
+            .set(PolicyCardPayload{
+                .fromSlot = fromSlot,
+                .index = idx,
+                .card = card
+            });
+        cardEnt.set<UITooltip>({
+            .title = card.name + " [" + card.typeTag + "]",
+            .subtitle = fromSlot ? "Active Policy Card" : "Available Policy Card",
+            .body = card.effect + (fromSlot
+                ? "\n\nDrag onto another compatible slot to swap, or drop onto the deck below to unequip."
+                : "\n\nDrag onto a matching slot or Wildcard slot. Dropping on an occupied slot swaps the previous card back to the deck."),
+            .accentColor = card.color,
+            .maxWidth = 250.f,
+            .delay = 0.16f
+        });
+        return cardEnt;
+    }
+
+    void refreshPolicySlot(const size_t slotIdx) {
+        if (slotIdx >= 4u) return;
+        if (policySlotCardEntities[slotIdx].id() != 0 && policySlotCardEntities[slotIdx].is_alive()) {
+            policySlotCardEntities[slotIdx].destruct();
+        }
+        policySlotCardEntities[slotIdx] = flecs::entity{};
+
+        const bool hasCard = slottedCards[slotIdx].has_value();
+        if (policySlotEmptyHints[slotIdx].is_alive()) {
+            if (auto* l = policySlotEmptyHints[slotIdx].try_get_mut<Lu::Component::UILabel>()) {
+                l->text = hasCard ? "" : policySlotEmptyTexts[slotIdx];
+            }
+        }
+        if (hasCard && policySlotZones[slotIdx].is_alive()) {
+            policySlotCardEntities[slotIdx] = spawnPolicyCard(
+                policySlotZones[slotIdx].world(),
+                policySlotZones[slotIdx],
+                {10.f, 30.f},
+                {180.f, 102.f},
+                5u,
+                *slottedCards[slotIdx],
+                true,
+                static_cast<uint32_t>(slotIdx)
+            );
+        }
+    }
+
+    void refreshPolicyDeck() {
+        if (!policyDeckList.is_alive()) return;
+        if (auto* sl = policyDeckList.try_get_mut<Lu::Component::UIScrollList>()) {
+            sl->itemCount = static_cast<uint32_t>(policyDeck.size());
             sl->dataVersion++;
         }
     }
@@ -858,8 +948,8 @@ struct Phase72GrandStrategyShowcase {
                     .set(UIScrollList{
                         .size = {contentSize.x, std::max(140.f, contentSize.y - 222.f)},
                         .itemCount = static_cast<uint32_t>(cats.size()),
-                        .itemHeight = 36.f,
-                        .spacing = 6.f,
+                        .itemHeight = 32.f,
+                        .spacing = 4.f,
                         .padding = 2.f,
                         .autoMeasureRows = true,
                         .createItem = [st, cats](flecs::entity slot, uint32_t idx, glm::vec2 sz) {
@@ -1219,7 +1309,7 @@ struct Phase72GrandStrategyShowcase {
                                         });
                                 }
                             },
-                            // TAB 3: Government & Policies (UIDragDrop + Horizontal UIScrollList)
+                            // TAB 3: Government & Policies (UIDragDrop Ghost + Docked Card Swapping + Horizontal UIScrollList)
                             UITabDef{
                                 .title = "Government & Policies",
                                 .createContent = [st](flecs::entity page, glm::vec2 pSz) {
@@ -1227,7 +1317,7 @@ struct Phase72GrandStrategyShowcase {
                                     pw.entity().set(flecs::Parent{page})
                                         .set<Transform2D>({.position = {10.f, 8.f}, .positionZ = 2u})
                                         .add<Transform2DGpu>()
-                                        .set(UILabel{.text = "ACTIVE GOVERNMENT: MERCHANT REPUBLIC  (Drag Policy Cards into Matching Slots)", .fontSize = 13.f, .color = Lu::UI::srgb(0.92f, 0.78f, 0.36f, 1.f)});
+                                        .set(UILabel{.text = "ACTIVE GOVERNMENT: MERCHANT REPUBLIC  (Drag Policy Cards into Matching Slots to Equip or Swap)", .fontSize = 13.f, .color = Lu::UI::srgb(0.92f, 0.78f, 0.36f, 1.f)});
 
                                     struct SlotInfo { std::string title; uint32_t acceptMask; glm::vec4 col; };
                                     const std::array<SlotInfo, 4> slotInfos{{
@@ -1237,88 +1327,190 @@ struct Phase72GrandStrategyShowcase {
                                         {"WILDCARD SLOT",   7u, Lu::UI::srgb(0.74f, 0.44f, 0.96f, 1.f)}
                                     }};
 
+                                    const flecs::entity quad = Lu::UI::Style::resolveMesh(pw, {});
+                                    const flecs::entity surfPipe = Lu::UI::Style::resolveSurfacePipeline(pw, {}, 0.92f);
+                                    const flecs::entity softPipe = Lu::UI::Style::resolveSoftPipeline(pw, {});
+
                                     const float slotW = 200.f;
+                                    const float slotH = 142.f;
                                     for (size_t i = 0; i < 4; ++i) {
                                         const float sx = 10.f + static_cast<float>(i) * (slotW + 14.f);
+                                        const glm::vec4 slotTint = slotInfos[i].col;
                                         auto dz = pw.entity().set(flecs::Parent{page})
-                                            .set<Transform2D>({.position = {sx, 38.f}, .positionZ = 2u})
+                                            .set<Transform2D>({.position = {sx, 34.f}, .positionZ = 2u})
                                             .add<Transform2DGpu>()
                                             .set(UIDropZone{
-                                                .size = {slotW, 118.f},
+                                                .mesh = quad,
+                                                .meshPipeline = surfPipe,
+                                                .mesh2 = quad,
+                                                .meshPipeline2 = softPipe,
+                                                .color = Lu::UI::srgb(0.06f, 0.09f, 0.14f, 0.92f),
+                                                .hoverColor = Lu::UI::srgb(0.11f, 0.24f, 0.30f, 0.96f),
+                                                .rejectColor = Lu::UI::srgb(0.30f, 0.09f, 0.11f, 0.96f),
+                                                .meshParams = {10.f, 0.f, 0.25f, 0.f},
+                                                .hoverMeshParams = {10.f, 0.f, 0.45f, 0.25f},
+                                                .mesh2Param = {14.f, 12.f, 10.f, 0.f},
+                                                .mesh2Color = {slotTint.r, slotTint.g, slotTint.b, 0.18f},
+                                                .hoverMesh2Color = {slotTint.r, slotTint.g, slotTint.b, 0.65f},
+                                                .size = {slotW, slotH},
                                                 .acceptMask = slotInfos[i].acceptMask,
+                                                .canAccept = [i](flecs::entity, flecs::entity dragged) {
+                                                    const auto* p = dragged.try_get<PolicyCardPayload>();
+                                                    if (!p) return false;
+                                                    return !(p->fromSlot && p->index == static_cast<uint32_t>(i));
+                                                },
                                                 .onDrop = [st, i](flecs::entity, flecs::entity dragged) {
-                                                    if (const auto* btn = dragged.try_get<UIButton>()) {
-                                                        st->slottedPolicies[i] = btn->text;
-                                                        if (st->policySlotLabels[i].is_alive()) {
-                                                            if (auto* l = st->policySlotLabels[i].try_get_mut<UILabel>()) {
-                                                                l->text = btn->text;
+                                                    const auto* p = dragged.try_get<PolicyCardPayload>();
+                                                    if (!p) return;
+                                                    const PolicyCard incoming = p->card;
+
+                                                    if (!p->fromSlot) {
+                                                        // Dragged from the horizontal Policy Deck scrolllist
+                                                        const uint32_t deckIdx = p->index;
+                                                        if (deckIdx >= st->policyDeck.size()) return;
+
+                                                        if (st->slottedCards[i].has_value()) {
+                                                            // Swap: previous card in this slot moves into the deck slot below
+                                                            const PolicyCard evicted = *st->slottedCards[i];
+                                                            st->policyDeck[deckIdx] = evicted;
+                                                            st->slottedCards[i] = incoming;
+                                                            st->refreshPolicySlot(i);
+                                                            st->refreshPolicyDeck();
+                                                            st->setStatus("Equipped " + incoming.name + " (returned " + evicted.name + " to deck)");
+                                                        } else {
+                                                            st->policyDeck.erase(st->policyDeck.begin() + deckIdx);
+                                                            st->slottedCards[i] = incoming;
+                                                            st->refreshPolicySlot(i);
+                                                            st->refreshPolicyDeck();
+                                                            st->setStatus("Equipped Policy: " + incoming.name);
+                                                        }
+                                                    } else {
+                                                        // Dragged from another active Policy Slot
+                                                        const size_t srcSlot = p->index;
+                                                        if (srcSlot >= 4u || srcSlot == i || !st->slottedCards[srcSlot].has_value()) return;
+
+                                                        if (!st->slottedCards[i].has_value()) {
+                                                            st->slottedCards[i] = st->slottedCards[srcSlot];
+                                                            st->slottedCards[srcSlot].reset();
+                                                            st->refreshPolicySlot(srcSlot);
+                                                            st->refreshPolicySlot(i);
+                                                            st->setStatus("Moved " + incoming.name + " to new slot");
+                                                        } else {
+                                                            const PolicyCard displaced = *st->slottedCards[i];
+                                                            if ((st->policySlotMasks[srcSlot] & displaced.groupMask) != 0u) {
+                                                                // Both cards fit each other's slots -> direct swap
+                                                                st->slottedCards[i] = incoming;
+                                                                st->slottedCards[srcSlot] = displaced;
+                                                                st->refreshPolicySlot(srcSlot);
+                                                                st->refreshPolicySlot(i);
+                                                                st->setStatus("Swapped " + incoming.name + " <-> " + displaced.name);
+                                                            } else {
+                                                                // Displaced card doesn't fit source slot -> return it to deck below
+                                                                st->policyDeck.push_back(displaced);
+                                                                st->slottedCards[i] = incoming;
+                                                                st->slottedCards[srcSlot].reset();
+                                                                st->refreshPolicySlot(srcSlot);
+                                                                st->refreshPolicySlot(i);
+                                                                st->refreshPolicyDeck();
+                                                                st->setStatus("Equipped " + incoming.name + " (returned " + displaced.name + " to deck)");
                                                             }
                                                         }
-                                                        st->setStatus("Slotted Policy: " + btn->text);
                                                     }
                                                 }
                                             });
+                                        st->policySlotZones[i] = dz;
+
+                                        // Colored top accent bar inside slot
                                         pw.entity().set(flecs::Parent{dz})
-                                            .set<Transform2D>({.position = {10.f, 10.f}, .positionZ = 4u})
+                                            .set<Transform2D>({.position = {8.f, 2.f}, .positionZ = 3u})
+                                            .add<Transform2DGpu>()
+                                            .set(UIPanel{
+                                                .size = {slotW - 16.f, 3.f},
+                                                .useThemeSurface = false,
+                                                .surface = UISurface{
+                                                    .fill = slotInfos[i].col,
+                                                    .border = {0.f, 0.f, 0.f, 0.f},
+                                                    .glow = {0.f, 0.f, 0.f, 0.f},
+                                                    .cornerRadius = 2.f,
+                                                    .borderWidth = 0.f
+                                                },
+                                                .blockPointer = false
+                                            });
+
+                                        pw.entity().set(flecs::Parent{dz})
+                                            .set<Transform2D>({.position = {10.f, 9.f}, .positionZ = 4u})
                                             .add<Transform2DGpu>()
                                             .set(UILabel{.text = slotInfos[i].title, .fontSize = 11.f, .color = slotInfos[i].col});
-                                        st->policySlotLabels[i] = pw.entity().set(flecs::Parent{dz})
-                                            .set<Transform2D>({.position = {10.f, 44.f}, .positionZ = 4u})
+
+                                        st->policySlotEmptyHints[i] = pw.entity().set(flecs::Parent{dz})
+                                            .set<Transform2D>({.position = {10.f, 68.f}, .positionZ = 4u})
                                             .add<Transform2DGpu>()
-                                            .set(UILabel{.text = st->slottedPolicies[i], .fontSize = 13.f, .maxWidth = slotW - 20.f});
+                                            .set(UILabel{
+                                                .text = st->policySlotEmptyTexts[i],
+                                                .fontSize = 12.f,
+                                                .color = Lu::UI::srgb(0.46f, 0.54f, 0.64f, 0.85f),
+                                                .maxWidth = slotW - 20.f
+                                            });
+
+                                        st->refreshPolicySlot(i);
                                     }
 
                                     pw.entity().set(flecs::Parent{page})
-                                        .set<Transform2D>({.position = {10.f, 178.f}, .positionZ = 2u})
+                                        .set<Transform2D>({.position = {10.f, 188.f}, .positionZ = 2u})
                                         .add<Transform2DGpu>()
-                                        .set(UILabel{.text = "AVAILABLE POLICY CARD DECK (Horizontal Scroll + Escape-Clip Drag)", .fontSize = 12.f, .color = Lu::UI::srgb(0.76f, 0.72f, 0.62f, 1.f)});
+                                        .set(UILabel{.text = "AVAILABLE POLICY CARD DECK (Horizontal Scroll  |  Drop Slotted Cards Here to Unequip)", .fontSize = 12.f, .color = Lu::UI::srgb(0.76f, 0.72f, 0.62f, 1.f)});
 
-                                    pw.entity().set(flecs::Parent{page})
-                                        .set<Transform2D>({.position = {10.f, 202.f}, .positionZ = 3u})
+                                    const glm::vec2 deckSize{std::max(300.f, pSz.x - 20.f), 146.f};
+                                    auto deckZone = pw.entity().set(flecs::Parent{page})
+                                        .set<Transform2D>({.position = {10.f, 210.f}, .positionZ = 2u})
+                                        .add<Transform2DGpu>()
+                                        .set(UIDropZone{
+                                            .mesh = quad,
+                                            .meshPipeline = surfPipe,
+                                            .color = Lu::UI::srgb(0.04f, 0.06f, 0.10f, 0.65f),
+                                            .hoverColor = Lu::UI::srgb(0.09f, 0.20f, 0.24f, 0.85f),
+                                            .rejectColor = {0.f, 0.f, 0.f, -1.f},
+                                            .meshParams = {10.f, 0.f, 0.15f, 0.f},
+                                            .hoverMeshParams = {10.f, 0.f, 0.35f, 0.15f},
+                                            .size = deckSize,
+                                            .acceptMask = 7u,
+                                            .canAccept = [](flecs::entity, flecs::entity dragged) {
+                                                const auto* p = dragged.try_get<PolicyCardPayload>();
+                                                return p != nullptr && p->fromSlot;
+                                            },
+                                            .onDrop = [st](flecs::entity, flecs::entity dragged) {
+                                                const auto* p = dragged.try_get<PolicyCardPayload>();
+                                                if (!p || !p->fromSlot || p->index >= 4u) return;
+                                                if (!st->slottedCards[p->index].has_value()) return;
+                                                const PolicyCard removed = *st->slottedCards[p->index];
+                                                st->policyDeck.push_back(removed);
+                                                st->slottedCards[p->index].reset();
+                                                st->refreshPolicySlot(p->index);
+                                                st->refreshPolicyDeck();
+                                                st->setStatus("Unequipped Policy: " + removed.name + " (returned to deck)");
+                                            }
+                                        });
+
+                                    st->policyDeckList = pw.entity().set(flecs::Parent{deckZone})
+                                        .set<Transform2D>({.position = {0.f, 0.f}, .positionZ = 2u})
                                         .add<Transform2DGpu>()
                                         .set(UIScrollList{
-                                            .size = {std::max(300.f, pSz.x - 20.f), 146.f},
+                                            .size = deckSize,
                                             .itemCount = static_cast<uint32_t>(st->policyDeck.size()),
-                                            .itemHeight = 118.f,
+                                            .itemHeight = 102.f,
                                             .spacing = 12.f,
-                                            .padding = 8.f,
+                                            .padding = 10.f,
                                             .autoMeasureRows = false,
                                             .scrollbar = true,
                                             .createItem = [st](flecs::entity slot, uint32_t idx, glm::vec2 sz) {
                                                 if (idx >= st->policyDeck.size()) return;
-                                                const auto& card = st->policyDeck[idx];
-                                                auto cardEnt = slot.world().entity().set(flecs::Parent{slot})
-                                                    .set<Transform2D>({.positionZ = 2u})
-                                                    .add<Transform2DGpu>()
-                                                    .set(UIButton{
-                                                        .text = card.name + "\n" + card.effect,
-                                                        .fontSize = 12.f,
-                                                        .maxWidth = sz.x - 16.f,
-                                                        .useStyle = true,
-                                                        .variant = UIButtonVariant::Secondary,
-                                                        .badgeText = card.typeTag,
-                                                        .badgeColor = card.color,
-                                                        .size = sz
-                                                    })
-                                                    .set(UIDraggable{
-                                                        .size = sz,
-                                                        .mode = UIDragMode::Move,
-                                                        .group = card.groupMask,
-                                                        .escapeClipOnDrag = true,
-                                                        .revertOnMiss = true,
-                                                        .revertMode = UIRevertMode::Origin
-                                                    });
-                                                cardEnt.set<UITooltip>({
-                                                    .title = card.name + " [" + card.typeTag + "]",
-                                                    .subtitle = "Policy Card",
-                                                    .body = card.effect + "\n\nDrag onto a matching slot or Wildcard slot.",
-                                                    .accentColor = card.color,
-                                                    .maxWidth = 240.f,
-                                                    .delay = 0.14f
-                                                });
+                                                StrategyState::spawnPolicyCard(
+                                                    slot.world(), slot, {0.f, 0.f}, sz, 2u,
+                                                    st->policyDeck[idx], false, idx);
                                             },
                                             .direction = UIScrollDirection::Horizontal,
-                                            .itemWidth = 178.f
+                                            .itemWidth = 180.f,
+                                            .virtualized = true
                                         });
                                 }
                             }

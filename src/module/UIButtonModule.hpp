@@ -522,39 +522,36 @@ struct UIButton {
                     }
                 }
                 if (state.bodyMesh.id() != 0 && state.bodyMesh.is_alive()) {
-                    if (const auto* cur = state.bodyMesh.try_get<Component::Mesh2D>()) {
-                        Component::Mesh2D nm = *cur;
-                        nm.pipeline = UI::Style::resolveSurfacePipeline(w, btn.meshPipeline, next.fill.a);
-                        nm.color = next.fill;
-                        nm.params = UI::Style::encodeSurfaceParams(next);
-                        nm.extra = (btn.borderColor.a > 0.001f) ? btn.borderColor : next.border;
-                        state.bodyMesh.set<Component::Mesh2D>(nm);
+                    if (auto* cur = state.bodyMesh.try_get_mut<Component::Mesh2D>()) {
+                        cur->pipeline = UI::Style::resolveSurfacePipeline(w, btn.meshPipeline, next.fill.a);
+                        cur->color = next.fill;
+                        cur->params = UI::Style::encodeSurfaceParams(next);
+                        cur->extra = (btn.borderColor.a > 0.001f) ? btn.borderColor : next.border;
+                        state.bodyMesh.add<Component::Mesh2DGpuDirty>();
                     }
                 }
                 if (state.glowTransform.id() != 0 && state.glowTransform.is_alive()) {
                     const float m = next.glowMargin;
-                    state.glowTransform.set<Component::Transform2D>({
-                        .position = glm::vec2(-m, -m + next.offsetY),
-                        .positionZ = 0u,
-                        .scale = btn.size + glm::vec2(2.f * m)
-                    });
+                    if (auto* gt = state.glowTransform.try_get_mut<Component::Transform2D>()) {
+                        gt->position = glm::vec2(-m, -m + next.offsetY);
+                        gt->positionZ = 0u;
+                        gt->scale = btn.size + glm::vec2(2.f * m);
+                    }
                 }
                 if (state.glowMesh.id() != 0 && state.glowMesh.is_alive()) {
-                    if (const auto* cur = state.glowMesh.try_get<Component::Mesh2D>()) {
-                        Component::Mesh2D ng = *cur;
-                        ng.color = next.glow;
-                        ng.params = UI::Style::encodeSoftParams(next);
-                        ng.extra = UI::Style::encodeSoftExtra(next);
-                        state.glowMesh.set<Component::Mesh2D>(ng);
+                    if (auto* cur = state.glowMesh.try_get_mut<Component::Mesh2D>()) {
+                        cur->color = next.glow;
+                        cur->params = UI::Style::encodeSoftParams(next);
+                        cur->extra = UI::Style::encodeSoftExtra(next);
+                        state.glowMesh.add<Component::Mesh2DGpuDirty>();
                     }
                 }
                 if (state.textLeaf.id() != 0 && state.textLeaf.is_alive()) {
                     const glm::vec4 tc = btn.enabled ? st.textColor : st.textDisabledColor;
-                    if (const auto* cur = state.textLeaf.try_get<Component::Text2D>()) {
+                    if (auto* cur = state.textLeaf.try_get_mut<Component::Text2D>()) {
                         if (cur->color != tc) {
-                            Component::Text2D nt = *cur;
-                            nt.color = tc;
-                            state.textLeaf.set<Component::Text2D>(nt);
+                            cur->color = tc;
+                            state.textLeaf.add<Component::Text2DGpuDirty>();
                         }
                     }
                 }

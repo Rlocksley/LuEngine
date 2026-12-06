@@ -208,15 +208,14 @@ struct UICollapsible {
                 if (col.expanded != state.appliedExpanded) {
                     state.appliedExpanded = col.expanded;
                     if (state.chevronMesh.is_alive()) {
-                        if (const auto* cur = state.chevronMesh.try_get<Component::Mesh2D>()) {
-                            Component::Mesh2D nm = *cur;
-                            nm.params.w = static_cast<float>(col.expanded ? UI::IconKind::ChevronDown : UI::IconKind::ChevronRight) * 4.f;
-                            state.chevronMesh.set<Component::Mesh2D>(nm);
+                        if (auto* cur = state.chevronMesh.try_get_mut<Component::Mesh2D>()) {
+                            cur->params.w = static_cast<float>(col.expanded ? UI::IconKind::ChevronDown : UI::IconKind::ChevronRight) * 4.f;
+                            state.chevronMesh.add<Component::Mesh2DGpuDirty>();
                         }
                     }
                 }
 
-                // Sync bodyClip in world pixels
+                // Sync bodyClip in world pixels (in-place mutation avoids per-frame Clip2DSubtreeDirty rebind churn)
                 if (state.bodyClip.is_alive()) {
                     const Component::Clip2D clip{
                         wt.position + glm::vec2(0.f, col.headerHeight) * wt.scale,
@@ -225,7 +224,12 @@ struct UICollapsible {
                     };
                     if (clip.position != state.appliedClip.position || clip.size != state.appliedClip.size) {
                         state.appliedClip = clip;
-                        state.bodyClip.set<Component::Clip2D>(clip);
+                        if (auto* c = state.bodyClip.try_get_mut<Component::Clip2D>()) {
+                            c->position = clip.position;
+                            c->size = clip.size;
+                        } else {
+                            state.bodyClip.set<Component::Clip2D>(clip);
+                        }
                     }
                 }
             });
