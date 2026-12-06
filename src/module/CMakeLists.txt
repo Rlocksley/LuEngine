@@ -33,6 +33,11 @@ UIToastStackModule.hpp
 UICanvasModule.hpp
 UIGraphEdgeModule.hpp
 UISkillTreeModule.hpp
+UIDrawerModule.hpp
+UISplitPaneModule.hpp
+UITableModule.hpp
+UITreeViewModule.hpp
+UITechTreeModule.hpp
 )
 
 target_include_directories(lu_module PUBLIC ../core ../component)

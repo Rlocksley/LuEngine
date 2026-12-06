@@ -6,8 +6,10 @@
 #include "UITweenModule.hpp"
 #include "UIPopupModule.hpp"
 #include "UIWindowModule.hpp"
+#include "UIDrawerModule.hpp"
 #include "UITabContainerModule.hpp"
 #include "UICollapsibleModule.hpp"
+#include "UISplitPaneModule.hpp"
 #include "UIStackModule.hpp"
 #include "UIPanelModule.hpp"
 #include "UILabelModule.hpp"
@@ -17,10 +19,13 @@
 #include "UISliderModule.hpp"
 #include "UIGaugeModule.hpp"
 #include "UIKeybindCaptureModule.hpp"
+#include "UITableModule.hpp"
+#include "UITreeViewModule.hpp"
 #include "UIScrollListModule.hpp"
 #include "UIScrollMatrixModule.hpp"
 #include "UIMultiLineTextFieldModule.hpp"
 #include "UISkillTreeModule.hpp"
+#include "UITechTreeModule.hpp"
 #include "UICanvasModule.hpp"
 #include "UIGraphEdgeModule.hpp"
 #include "UIDragDropModule.hpp"
@@ -42,13 +47,18 @@ struct UIModule {
         // 2. Containers & Overlays FIRST (so .immediate().run() PreUpdate builds settle before leaf widgets)
         world.import<UIPopup>();
         world.import<UIWindow>();
+        world.import<UIDrawer>();
         world.import<UITabContainer>();
         world.import<UICollapsible>();
+        world.import<UISplitPane>();
         world.import<UIStack>();
+        world.import<UITable>();
+        world.import<UITreeView>();
         world.import<UIScrollList>();
         world.import<UIScrollMatrix>();
         world.import<UIMultiLineTextField>();
         world.import<UISkillTree>();
+        world.import<UITechTree>();
         world.import<UICanvas>();
 
         // 3. Composite & Leaf Interactive Widgets (UIDropdown before UIButton so trigger/stepper buttons build same frame)

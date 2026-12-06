@@ -35,6 +35,11 @@ UIGraphTopology.hpp
 UICanvas.hpp
 UIGraphEdge.hpp
 UISkillTree.hpp
+UIDrawer.hpp
+UISplitPane.hpp
+UITable.hpp
+UITreeView.hpp
+UITechTree.hpp
 )
 
 target_include_directories(lu_component PUBLIC ../core)
