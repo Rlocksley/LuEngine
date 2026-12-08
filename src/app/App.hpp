@@ -21,7 +21,10 @@
 #include "ClickBox2DModule.hpp"
 #include "UIModule.hpp"
 #include "PhysicsModule.hpp"
+#include "NavMeshModule.hpp"
+#include "NavAgentModule.hpp"
 #include "component/Mesh.hpp"
+#include "component/CpuMeshGeometry.hpp"
 #include "component/Skeleton.hpp"
 #include "component/AnimationStateMachine.hpp"
 #include "component/InputState.hpp"
@@ -208,18 +211,53 @@ namespace Lu{
         }
 
         App& registerMesh(const std::string& name, 
-            const std::vector<Vertex::Mesh>& vertexBuffer, const std::vector<uint32_t>& indexBuffer){
+            const std::vector<Vertex::Mesh>& vertexBuffer, const std::vector<uint32_t>& indexBuffer,
+            const bool keepForNav = false){
             LU_ASSERT(name.size() > 0, "App", "registerMeshGeometry", "name must be size bigger zer");
             LU_ASSERT(!world->lookup(name.c_str()), "App", "registerMeshGeometry", "Entity with name: " + name + " already exists");
             
-            renderer->createMeshGeometry(world->entity(name.c_str()).id(), vertexBuffer, indexBuffer);
+            const flecs::entity geometry = world->entity(name.c_str());
+            renderer->createMeshGeometry(geometry.id(), vertexBuffer, indexBuffer);
+            if (keepForNav) {
+                geometry.set<Component::CpuMeshGeometry>({
+                    Core::NavSourceMesh::fromVertices(vertexBuffer, indexBuffer),
+                    /*isClockwise=*/true
+                });
+            }
             
             return *this;
         }
 
         template<typename Shape>
-        App& registerShape(const std::string& name, const Shape& shape){
-            return registerMesh(name, shape.getVertices(), shape.getIndices());
+        App& registerShape(const std::string& name, const Shape& shape, const bool keepForNav = false){
+            return registerMesh(name, shape.getVertices(), shape.getIndices(), keepForNav);
+        }
+
+        // Registers invisible CPU-only geometry for Recast/Detour NavMesh baking (never uploaded to Vulkan).
+        App& registerNavGeometry(const std::string& name,
+            std::vector<glm::vec3> positions, std::vector<uint32_t> indices,
+            const bool isClockwise = false){
+            LU_ASSERT(name.size() > 0, "App", "registerNavGeometry", "name must be size bigger zer");
+            LU_ASSERT(!world->lookup(name.c_str()), "App", "registerNavGeometry", "Entity with name: " + name + " already exists");
+
+            world->entity(name.c_str()).set<Component::CpuMeshGeometry>({
+                Core::NavSourceMesh::fromPositions(std::move(positions), std::move(indices)),
+                isClockwise
+            });
+            return *this;
+        }
+
+        // Registers a Shape::* (e.g. Shape::Cube) as invisible CPU-only navigation geometry.
+        template<typename Shape>
+        App& registerNavShape(const std::string& name, const Shape& shape){
+            LU_ASSERT(name.size() > 0, "App", "registerNavShape", "name must be size bigger zer");
+            LU_ASSERT(!world->lookup(name.c_str()), "App", "registerNavShape", "Entity with name: " + name + " already exists");
+
+            world->entity(name.c_str()).set<Component::CpuMeshGeometry>({
+                Core::NavSourceMesh::fromVertices(shape.getVertices(), shape.getIndices()),
+                /*isClockwise=*/true
+            });
+            return *this;
         }
 
         App& registerTexture(const std::string& name, const std::string& filePath){
@@ -269,8 +307,9 @@ namespace Lu{
 
         App& loadModel(const std::string& name, const std::string& filePath,
             const std::string& prefix = "Mesh::",
-            const std::string& pipelineName = "MeshPipe::Simple") {
-            Core::GetAssetManager().loadModel(name, filePath, prefix, pipelineName);
+            const std::string& pipelineName = "MeshPipe::Simple",
+            const bool keepForNav = false) {
+            Core::GetAssetManager().loadModel(name, filePath, prefix, pipelineName, keepForNav);
             return *this;
         }
 
@@ -356,6 +395,8 @@ namespace Lu{
             world->import<Module::ClickBox2D>();
             world->import<Module::UIModule>();
             world->import<Module::PhysicsModule>();
+            world->import<Module::NavMeshModule>();
+            world->import<Module::NavAgentModule>();
 
             #ifdef LU_DEBUG
             // 1. Enable the embedded REST API server (runs on default port 27750)

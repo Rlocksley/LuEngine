@@ -35,7 +35,7 @@ find_package(Jolt REQUIRED)
 
 find_package(assimp REQUIRED)
 
-#find_package(recastnavigation CONFIG REQUIRED)
+find_package(recastnavigation CONFIG REQUIRED)
 
 find_package(Freetype REQUIRED)
 
@@ -44,6 +44,7 @@ find_package(Freetype REQUIRED)
 add_subdirectory(./src/core)
 add_subdirectory(./src/app)
 add_subdirectory(./src/physics)
+add_subdirectory(./src/navigation)
 add_subdirectory(./src/component)
 add_subdirectory(./src/module)
 add_subdirectory(./src/shape)

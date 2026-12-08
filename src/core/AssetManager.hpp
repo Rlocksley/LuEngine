@@ -6,6 +6,7 @@
 #include "Vertex.hpp"
 #include "component/Material.hpp"
 #include "component/Mesh.hpp"
+#include "component/CpuMeshGeometry.hpp"
 #include "component/TransformGpu.hpp"
 #include "component/Skeleton.hpp"
 #include "AnimationLibrary.hpp"
@@ -539,7 +540,8 @@ namespace Lu{
             }
 
             flecs::entity registerMeshGeometry(const std::string& name,
-                const std::vector<Vertex::Mesh>& vertices, const std::vector<uint32_t>& indices) {
+                const std::vector<Vertex::Mesh>& vertices, const std::vector<uint32_t>& indices,
+                const bool keepForNav = false) {
                 LU_ASSERT(renderer && world,
                     "AssetManager", "registerMeshGeometry",
                     "AssetManager has not been initialized by an App.")
@@ -547,6 +549,30 @@ namespace Lu{
                     "AssetManager", "registerMeshGeometry", "name must not be empty.")
                 const flecs::entity geometry = world->entity(name.c_str());
                 renderer->createMeshGeometry(geometry.id(), vertices, indices);
+                if (keepForNav) {
+                    geometry.set<Component::CpuMeshGeometry>({
+                        NavSourceMesh::fromVertices(vertices, indices),
+                        /*isClockwise=*/true
+                    });
+                }
+                return geometry;
+            }
+
+            // Registers CPU-only geometry for Recast/Detour NavMesh baking without uploading
+            // any vertex/index buffers to Vulkan (invisible colliders, simplified ramps, etc.).
+            flecs::entity registerNavGeometry(const std::string& name,
+                std::vector<glm::vec3> positions, std::vector<uint32_t> indices,
+                const bool isClockwise = false) {
+                LU_ASSERT(world,
+                    "AssetManager", "registerNavGeometry",
+                    "AssetManager has not been initialized by an App.")
+                LU_ASSERT(!name.empty(),
+                    "AssetManager", "registerNavGeometry", "name must not be empty.")
+                const flecs::entity geometry = world->entity(name.c_str());
+                geometry.set<Component::CpuMeshGeometry>({
+                    NavSourceMesh::fromPositions(std::move(positions), std::move(indices)),
+                    isClockwise
+                });
                 return geometry;
             }
 
@@ -628,7 +654,8 @@ namespace Lu{
 
             void loadModel(const std::string& name, const std::string& filePath,
                 const std::string& prefix = "Mesh::",
-                const std::string& pipelineName = "MeshPipe::Simple") {
+                const std::string& pipelineName = "MeshPipe::Simple",
+                const bool keepForNav = false) {
                 LU_ASSERT(renderer && world,
                     "AssetManager", "loadModel",
                     "AssetManager has not been initialized by an App.")
@@ -767,6 +794,12 @@ namespace Lu{
                     const flecs::entity geometryEntity = world->entity(geometryName.c_str());
                     renderer->createMeshGeometry(
                         geometryEntity.id(), vertices, indices);
+                    if (keepForNav) {
+                        geometryEntity.set<Component::CpuMeshGeometry>({
+                            NavSourceMesh::fromVertices(vertices, indices),
+                            /*isClockwise=*/true
+                        });
+                    }
 
                     Component::Material material{};
                     material.roughness = 0.5f;
