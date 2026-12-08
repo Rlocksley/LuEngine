@@ -1,12 +1,13 @@
 # LuEngine Strategy Game Demo — Architecture & Implementation Strategy (`DemoStrategy.md`)
 
-This document is the design and implementation roadmap for **"Crown & Bastion"**, a playable Real-Time Strategy & City-Builder demo built natively on **LuEngine** (Vulkan + Flecs 4.1 ECS + Jolt Physics + Skinned Animation + 2-Pass Analytical SDF UI).
+This document is the design and implementation roadmap for **"Crown & Bastion"**, a playable Real-Time Strategy & City-Builder demo built natively on **LuEngine** (Vulkan + Flecs 4.1 ECS + Jolt Physics + Recast/Detour Navigation + Game AI + Skinned Animation + 2-Pass Analytical SDF UI).
 
-It synthesizes and elevates four existing LuEngine prototypes into one cohesive game:
+It synthesizes and elevates five LuEngine subsystems & prototypes into one cohesive game:
 - **Unit Command & Skinned Crowd Locomotion** (`examples/main14.cpp`) — Jolt `CharacterCapsule`, `AnimationStateMachine` graphs, raycast picking, multi-unit selection, formation move orders, and OIT ground markers.
 - **Modular City Building & Physics Destruction** (`examples/main17.cpp`) — Multi-part primitive-shape blueprints (`Cube`, `Sphere`, `GableRoof`, `Pyramid`, `Cylinder`, `Cone`), ghost placement with `R`+Scroll rotation, 90° OBB side-snapping, Jolt overlap validation, vibrant selection highlighting, and dynamic-debris collapse on destruction.
-- **Interactive Spatial Graphs & Topology** (`examples/main28.0.cpp`) — Pan/zoom `UICanvas`, analytical SDF `UIGraphEdge` curves, `UIGraphTopology` shortest-path/prerequisite queries, and zoom-LOD labels.
-- **AAA Grand Strategy HUD & Command Suite** (`examples/main28.2.cpp`) — `ImperialGold` theme, top telemetry bar with 3-level nested lockable tooltips, slide-out `UIDrawer`s, era-banded `UITechTree`, virtualized `UITable` Empire Ledger, drag-and-drop Policy Cards, `UISplitPane` Codex, and `UIToastStack` strategy alert badges.
+- **Recast/Detour Pathfinding & Dynamic Obstacles** (`src/navigation/`, `examples/main_nav_dynamic.cpp`, `examples/main_nav_crowd.cpp`) — Tiled `DetourTileCache` `NavMesh`, `NavSurface`, runtime `NavObstacle` carving/uncarving when buildings are placed or demolished, `DetourCrowd` local avoidance (`NavAgent` + `NavTarget` driving `CharacterCapsule`), `NavArea::Road` cost weights, `NavQuery`, and `NavDebugModule`.
+- **Game AI Stack** (`src/ai/`, `examples/main_nav_ai_demo.cpp`) — `AIModule` (`AISense` → `AIDecide` → `AIAct`), `AIPerceivable`, `AIVisionSensor` (vision cones + Jolt narrow-phase LOS), `AIHearingSensor` + `AINoiseEvent`, `AIGraphBuilder` Hybrid HFSM + Utility AI, `AIBlackboard`, `AISquad` + `AI::emitSquadAlert`, tactical `NavQuery` helpers, and `AIDebugModule`.
+- **AAA Grand Strategy HUD & Command Suite** (`examples/main28.0.cpp`, `examples/main28.2.cpp`) — `ImperialGold` theme, top telemetry bar with 3-level nested lockable tooltips, slide-out `UIDrawer`s, era-banded `UITechTree`, spatial `UICanvas` + `UIGraphEdge`, virtualized `UITable` Empire Ledger, drag-and-drop Policy Cards, `UISplitPane` Codex, and `UIToastStack` strategy alert badges.
 
 ---
 
@@ -15,11 +16,11 @@ It synthesizes and elevates four existing LuEngine prototypes into one cohesive 
 **Genre:** Real-Time Strategy + City-Builder with Grand Strategy Progression (inspired by *Age of Empires*, *Manor Lords*, and *Civilization* UI craft).
 
 **Core Gameplay Loop:**
-1. **Expand Your Settlement:** Place modular buildings (Town Hall, Cottage, Lumber Camp, Quarry, Barracks, Watchtower, Roads) onto the map using ghost previews and snapping. Villagers walk to foundations and construct them.
-2. **Drive the Economy:** Assign Villagers to gather **Wood**, **Stone**, **Gold**, and **Food** from world resource nodes and return yields to drop-off structures, feeding the live Top Telemetry Bar and Empire Ledger.
+1. **Expand Your Settlement:** Place modular buildings (Town Hall, Cottage, Lumber Camp, Quarry, Barracks, Watchtower, Roads) onto the map using ghost previews and snapping. Placed buildings dynamically carve the tiled `NavMesh` via `NavObstacle`; Villagers pathfind around terrain/buildings to construct them.
+2. **Drive the Economy:** Assign Villagers (driven by an `AIGraphBuilder` Worker HFSM + `NavTarget`) to gather **Wood**, **Stone**, **Gold**, and **Food** from world resource nodes and return yields to drop-off structures, feeding the live Top Telemetry Bar and Empire Ledger.
 3. **Research & Customize:** Invest **Science** in the era-banded `UITechTree` (3 Ages: *Settlement*, *Citadel*, *Dominion*) with gameplay-triggered **Eurekas**, and slot drag-and-drop **Royal Policy Cards** to specialize your economy or army.
-4. **Command Your Army:** Train **Villagers**, **Footmen**, **Marksmen**, and a **Royal Commander**. Select squads via click, `Ctrl`-click, or drag-box marquee; issue formation move, attack-move, gather, and guard orders.
-5. **Siege & Shatter:** Defend against and conquer a rival **Enemy AI Kingdom**. When buildings drop to 0 HP, they **collapse into tumbling Jolt dynamic physics debris** (`main17.cpp`). Destroy the Enemy Keep (or complete a Dominion Tech/Wonder objective) to win.
+4. **Command Your Army:** Train **Villagers**, **Footmen**, **Marksmen**, and a **Royal Commander**. Select squads via click, `Ctrl`-click, or drag-box marquee; issue formation move, attack-move, gather, and guard orders executed over `DetourCrowd` + `CharacterCapsule`.
+5. **Siege & Shatter:** Battle a rival **Enemy AI Kingdom** powered by `AIModule` perception, squad alerts, and Hybrid HFSM + Utility AI. When buildings drop to 0 HP, they **collapse into tumbling Jolt dynamic physics debris** (`main17.cpp`) and automatically **uncarve** the `NavMesh` so armies can march straight through the breach. Destroy the Enemy Keep (or complete a Dominion Wonder objective) to win.
 
 ---
 
@@ -37,203 +38,184 @@ Because `shader/skeleton_pbr.frag` evaluates per-instance `Component::Material` 
 
 | Unit Archetype | Base Model | Scale | Player Material Palette (Royal Blue/Gold) | Enemy Material Palette (Crimson/Obsidian) | Primary Animation Clips | Battlefield Role |
 | :--- | :--- | :---: | :--- | :--- | :--- | :--- |
-| **Villager** | `Adventurer.gltf` | `0.55` | Warm linen/tan + cerulean tunic trim (`roughness 0.75`) | Ash-grey + muted maroon trim (`roughness 0.78`) | `Idle`, `Walk`, `Run`, `Interact` (gather/build), `HitRecieve`, `Death` | Resource harvesting, building construction, repair |
-| **Footman** | `Adventurer.gltf` | `0.62` | Polished steel + royal blue surcoat (`metallic 0.45`, `roughness 0.35`) | Dark iron + crimson surcoat (`metallic 0.50`, `roughness 0.38`) | `Idle_Sword`, `Run`, `Sword_Slash`, `HitRecieve`, `Death` | Frontline melee infantry, high HP/armor, counters Marksmen |
-| **Marksman** | `Adventurer.gltf` | `0.58` | Forest-teal cloak + brass trim (`roughness 0.55`) | Burnt-amber + charcoal cloak (`roughness 0.55`) | `Idle_Gun`, `Idle_Gun_Pointing`, `Run_Shoot`, `Gun_Shoot`, `HitRecieve`, `Death` | Ranged DPS, fires visible tracer projectiles, fragile in melee |
-| **Commander** | `King.gltf` | `0.72` | Sapphire cape + gilded crown/armor (`metallic 0.65`, subtle gold `emission`) | Obsidian cape + glowing crimson crown (`metallic 0.65`, subtle red `emission`) | `Idle_Sword`, `Run`, `Sword_Slash`, `Wave` (Rally Aura), `HitRecieve_2`, `Death` | Hero unit (1 per faction), boosts nearby ally damage & speed |
+| **Villager** | `Adventurer.gltf` | `0.55` | Warm linen/tan + cerulean tunic trim (`roughness 0.76`) | Ash-grey + muted maroon trim (`roughness 0.76`) | `Idle`, `Walk`, `Run`, `Interact` (gather/build), `HitRecieve`, `Death` | Resource harvesting, building construction, repair |
+| **Footman** | `Adventurer.gltf` | `0.63` | Polished steel + royal blue surcoat (`metallic 0.45`, `roughness 0.36`) | Dark iron + crimson surcoat (`metallic 0.45`, `roughness 0.36`) | `Idle_Sword`, `Run`, `Sword_Slash`, `HitRecieve`, `Death` | Frontline melee infantry, high HP/armor, counters Marksmen |
+| **Marksman** | `Adventurer.gltf` | `0.58` | Forest-teal cloak + brass trim (`roughness 0.52`) | Burnt-amber + charcoal cloak (`roughness 0.52`) | `Idle_Gun`, `Idle_Gun_Pointing`, `Run_Shoot`, `Gun_Shoot`, `HitRecieve`, `Death` | Ranged DPS, fires visible tracer projectiles, fragile in melee |
+| **Commander** | `King.gltf` | `0.74` | Sapphire cape + gilded crown/armor (`metallic 0.62`, subtle gold `emission`) | Obsidian cape + glowing crimson crown (`metallic 0.62`, subtle red `emission`) | `Idle_Sword`, `Run`, `Sword_Slash`, `Wave` (Rally Aura), `HitRecieve_2`, `Death` | Hero unit (1 per faction), boosts nearby ally damage & speed |
 
 ---
 
 ## 3. Architecture & Mandatory Engine Rules
 
-### Proposed Module Layout (`src/demo_strategy/` or `examples/strategy/`)
+### Module Layout (`examples/strategy/`)
 Keep simulation decoupled from rendering and UI via clean Flecs 4.1 modules:
-- `StrategyCoreModule` — Game clock, simulation speed (`0x / 0.5x / 1x / 2x`), faction definitions, game state (`Menu`, `Playing`, `Paused`, `Victory`, `Defeat`).
-- `StrategyCameraModule` — RTS tactical camera (WASD/edge pan, scroll zoom, RMB/MMB orbit, bounds clamping) + mouse raycast entity.
-- `UnitModule` — Archetype prefabs, `UnitStats`, `UnitOrder`, `SquadSelection`, drag-marquee selection, formation slots, Jolt `CharacterCapsule` locomotion, and `AnimationStateMachine` drivers.
-- `BuildingModule` — Primitive-shape `Blueprint` registry, ghost placement/snapping/OBB checks, construction sites, production queues, and Jolt debris collapse.
-- `EconomyModule` — Resource nodes, Villager gather/build/repair FSM, faction stockpiles, per-minute yield tracking, population cap.
-- `CombatModule` — Melee/ranged attack timers, aggro scanning, projectile entities, Watchtower targeting, damage/death/collapse pipeline, Commander aura.
-- `ProgressionModule` — Tech tree state, Eureka event observers, Royal Policy Card multipliers.
-- `StrategyUIModule` — All `UIModule` HUD, drawers, windows, tooltips, and live data bindings.
-- `EnemyAIModule` — Autonomous rival kingdom director (economy, build order, defense, escalating raid waves).
+- `StrategyCore.hpp` (`StrategyCoreModule`) — Game clock, simulation speed (`0x / 1x / 2x`), faction definitions, game state (`Playing`, `Paused`, `Victory`, `Defeat`).
+- `StrategyBattlefield.hpp` (`StrategyBattlefieldModule`) — `160 × 160` arena, terrain rock colliders, base plazas, and tiled `NavMesh` (`NavSurface` + `NavMemberOf`).
+- `StrategyCamera.hpp` (`StrategyCameraModule`) — RTS tactical camera (`WASD`/Arrows pan, scroll zoom, `MMB`/`Q,E` orbit, bounds clamping) + cursor raycast & `worldToScreen`.
+- `StrategyUnits.hpp` (`StrategyUnitModule`) — Archetype prefabs, `StrategyUnit`, `SquadSelectionState`, drag-marquee, control groups, formation slots, `NavAgent` + `NavTarget` (`DetourCrowd` → `CharacterCapsule`), `AIPerceivable`, and `AnimationStateMachine` drivers.
+- `StrategyBuildings.hpp` (`StrategyBuildingModule`) — Primitive-shape `BuildingBlueprint` registry, ghost placement/snapping/OBB checks, `NavObstacle` dynamic carving, construction sites, production queues, and Jolt debris collapse.
+- `StrategyEconomy.hpp` (`StrategyEconomyModule`) — Resource nodes (carving small `NavObstacle` cylinders), Villager `AIGraphBuilder` Gather/Build/Repair HFSM, faction stockpiles, per-minute yield tracking, population cap.
+- `StrategyCombat.hpp` (`StrategyCombatModule`) — `AIVisionSensor` + `AIHearingSensor` + `AISquad` aggro/alerting, melee/ranged attack timers, projectiles, Watchtower targeting, `AINoiseEvent` combat pulses, damage/death/collapse pipeline, Commander `Wave` aura, and world health bars.
+- `StrategyProgression.hpp` (`StrategyProgressionModule`) — `UITechTree` state, live Eureka observers, Royal Policy Card multipliers.
+- `StrategyHud.hpp` (`StrategyHudModule`) — Full `UIModule` HUD, drawers, windows, minimap, tooltips, and `NavDebugModule` / `AIDebugModule` lens toggles.
+- `StrategyEnemyAI.hpp` (`StrategyEnemyAIModule`) — Autonomous rival kingdom director + `AIGraphBuilder` Hybrid HFSM/Utility combat brains (`Patrol` / `Defend` / `Assault` / `Flee`) with `NavQuery` tactical retreat & squad rally alerts.
 
 ### Non-Negotiable Flecs 4.1 & LuEngine Safety Rules
-1. **UI vs. 3D Input Gating:** Every 3D mouse/keyboard system (`Select`, `Command`, `BuildGhost`, `Camera`) must check `UIInputContext` (`pointerCapturedByUI`, `keyboardCapturedByUI`) before consuming input so UI clicks never issue accidental ground orders.
+1. **UI vs. 3D Input Gating:** Every 3D mouse/keyboard system (`Select`, `Command`, `BuildGhost`, `Camera`) must check `UIInputContext` (`pointerOverUI`, `pointerCapturedByUI`, `keyboardCapturedByUI`) before consuming input.
 2. **Deferred-Safe ECS Access:** Never read-after-write on newly created entities inside observers or deferred `.each()` systems; always guard external lookups with `try_get<T>()` / `is_alive()`.
-3. **Zero-Rebuild UI Updates:** Mutate cached leaf handles (`UILabel`, `UIGauge`, `UIButton`, `UITable::dataVersion++`) rather than rebuilding widget subtrees per frame.
-4. **Incremental Verification:** Every phase below ends with a concrete, runnable verification checklist before moving to the next phase.
+3. **ECS Phase Ordering:** Respect LuEngine's built-in phase pipeline: `PreUpdate` → `NavUpdate` → `PrePhysics` → `Physics` → `PostPhysics` → `NavPostUpdate` → `OnUpdate` → `AISense` → `AIDecide` → `AIAct` → `OnValidate` → `EcsWorldTransform3D`.
+4. **Zero-Rebuild UI Updates:** Mutate cached leaf handles (`UILabel`, `UIGauge`, `UIButton`, `UITable::dataVersion++`) rather than rebuilding widget subtrees per frame.
+5. **Incremental Verification:** Every phase ends with a clean CMake build (`lu_strategy_demo`) and runtime smoke test before advancing.
 
 ---
 
-## 4. Implementation Roadmap (8 Phases)
+## 4. Implementation Roadmap (9 Phases)
 
-### Phase 1: Tactical World, RTS Camera & Input Gating Foundation
-**Goal:** Establish the playable 3D battlefield, responsive RTS camera controls, cursor raycasting, and clean separation between 3D world input and 2D UI input.
+### Phase 1: Tactical World, RTS Camera & Input Gating Foundation `[DONE]`
+- `160 × 160` sunlit battlefield, SW Player & NE Enemy base plazas/pylons/territory rings, central valley chokepoint rocks, perimeter ridges.
+- Smoothed `RtsCamera` (`WASD`/Arrows pan, scroll zoom with pitch curve, `MMB`/`Q,E` orbit, `Space`/`Home` recenter, bounds clamping), Jolt `PhysicsRayCast` cursor picking with `y = 0` fallback, and `UIInputContext` gating verified via `UITextInput` test box.
+
+### Phase 2: Unit Archetypes, Material Variants & Squad Selection/Command `[DONE]`
+- Cloned `Adventurer.gltf` & `King.gltf` into 8 material-variant prefabs (**Villager**, **Footman**, **Marksman**, **Commander** × **Player** / **Enemy**) with shared multi-state `AnimationStateMachine` graphs (`Locomotion`, `Interact`, `SwordSlash`, `GunShoot`, `Wave`, `Hit`, `Death`).
+- Click, `Ctrl`-click, Double-click same-type, 2D drag-box marquee (`RtsCamera::worldToScreen`), control groups (`Ctrl+1..5`), `H` hold/stop, and oriented grid formation movement.
+
+### Phase 3: Modular City Building, Construction Sites & Physics Destruction `[DONE]`
+- 7 primitive-shape blueprints (**Town Hall**, **Cottage**, **Lumber Camp**, **Quarry**, **Barracks**, **Watchtower**, **Road**) with OIT ghost preview (`VK_CULL_MODE_BACK_BIT`), `R` / `R`+Scroll rotation, 90° OBB side-snapping, Jolt `CollideShape` overlap rejection, rising construction sites, selection highlight, and `X`-triggered dynamic Jolt debris collapse.
+
+---
+
+### Phase 4: Recast/Detour Pathfinding, Dynamic Building Carving & AI Perception Base
+**Goal:** Replace manual straight-line movement & O(N²) separation with LuEngine's real `NavMeshModule` + `NavAgentModule` (`DetourTileCache` + `DetourCrowd`) and attach `AIModule` perception primitives so every unit navigates intelligently around terrain and dynamically constructed/destroyed buildings.
 
 - **Key Deliverables:**
-  - Create the strategy entry point (`examples/strategy_demo.cpp` or `main29.cpp`) registering solid PBR mesh pipe, OIT transparent mesh pipe, skeleton PBR pipe, all LuEngine primitive shapes (`Cube`, `Sphere`, `GableRoof`, `Pyramid`, `Cylinder`, `Cone`), `useDefaultUI(..., ImperialGold())`, and both `Adventurer.gltf` & `King.gltf`.
-  - Build a `160 × 160` battlefield floor with perimeter cliff/rock borders, central contested valley/chokepoints, and warm directional sunlight + ambient fill.
-  - Upgrade `FlyingCamera` into an **RTS Tactical Camera**:
-    - `WASD` / Arrow keys + optional screen-edge pan aligned to camera ground-forward/right.
-    - Mouse wheel zoom along pitch curve (closer = shallower angle, farther = top-down tactical view), disabled when `R` is held for building rotation or when hovering UI.
-    - Right-mouse or Middle-mouse drag to orbit yaw; camera clamped to map bounds.
-  - Persistent `CursorAim` entity (`PhysicsRay` + `PhysicsRayCast` + `PhysicsRayHit`) updated in `PreUpdate`, plus a world-space ground-plane intersection fallback when cursor rays miss colliders.
-  - Minimal debug HUD bar verifying `UIInputContext::pointerCapturedByUI` and `keyboardCapturedByUI` properly block 3D camera/raycast actions.
-- **Verification Milestone:** Smoothly pan, zoom, and orbit across the battlefield; cursor ray accurately reports world coordinates; hovering or clicking a test UI panel completely blocks 3D world interaction.
+  - **Tiled Battlefield `NavMesh` (`StrategyBattlefield.hpp`):**
+    - Import `Lu::Module::AIModule` (which brings in `NavMeshModule` + `NavAgentModule`).
+    - Create `"BattlefieldNavMesh"` with `NavMesh{.agentRadius = 0.40f, .agentHeight = 1.85f, .cellSize = 0.35f, .cellHeight = 0.20f, .tileSize = 32, .maxAgents = 256}`.
+    - Tag the grass floor, valley rocks, perimeter cliffs, and base pylons with `NavSurface{.area = NavArea::Walkable}` + `NavMemberOf(navMesh)` so Recast bakes real walkable space around all static obstacles.
+  - **Dynamic Building Carving (`StrategyBuildings.hpp`):**
+    - Attach `NavObstacle{.shape = NavObstacleShape::Box, .halfExtents = bp.boundingHalfExtents, .active = true}` + `NavMemberOf(navMesh)` to every non-road `PlacedBuilding`.
+    - When a building is placed, `DetourTileCache` carves it immediately; when a building collapses into physics debris (`collapseBuildingIntoDebris`), destructing the entity automatically uncarves the tile so squads can march through the ruins!
+    - For `BuildingType::Road`, keep it non-blocking (no `NavObstacle`) and optionally mark road speed bonus.
+  - **`DetourCrowd` Unit Locomotion (`StrategyUnits.hpp`):**
+    - Attach `NavAgent{.radius = spec.capsuleRadius, .height = 1.8f, .maxSpeed = spec.moveSpeed, .separationWeight = 2.0f, .avoidanceQuality = 2, .locomotion = NavLocomotion::DriveCharacterCapsule}` + `NavMemberOf(navMesh)` + `NavQueryFilter` to every spawned unit.
+    - Replace manual `UnitMoveOrder` straight-line steering with `NavTarget::toPoint(...)` (and `NavMoving` / `NavArrived` tags), while keeping `AnimationStateMachine` speed blending, pause/simSpeed scaling, and oriented grid formation slots.
+  - **Perception & Debug Hooks:**
+    - Attach `AIPerceivable{.faction = static_cast<uint32_t>(faction), .targetOffset = {0.f, 1.0f, 0.f}}` to every unit and `PlacedBuilding`.
+    - Add a Top-Bar `"Nav Debug (F8)"` toggle (or `NavDebugModule` integration) to visualize the live baked NavMesh, dynamic building cutouts, and unit paths on demand!
+- **Verification Milestone:** Box-select a squad and right-click across the central valley rocks; units smoothly pathfind around rocks and buildings in formation using `DetourCrowd`. Place a wall of Cottages/Barracks across their path and watch them dynamically reroute; press `X` to demolish a building and watch them march through the newly opened gap.
 
 ---
 
-### Phase 2: Unit Archetypes, Material Variants & Squad Selection/Command
-**Goal:** Bring `Adventurer.gltf` and `King.gltf` to life as 4 distinct unit classes across 2 factions, with responsive RTS selection and formation movement.
+### Phase 5: Resource Nodes, Economy Simulation & Worker AI (`AIGraphBuilder` HFSM)
+**Goal:** Close the core economic loop with world resource nodes, faction stockpiles, unit training queues, and Villagers driven by LuEngine's `AIGraphBuilder` HFSM + `NavTarget`.
 
 - **Key Deliverables:**
-  - **Archetype & Faction Prefab Factory:** Instantiate cloned skeleton prefabs from `Skeleton::Adventurer` and `Skeleton::King`, iterating child mesh entities to apply per-archetype/faction `Component::Material` overrides and `MeshTransform` scales (per Section 2).
-  - **Shared Animation State Machine Graph:** Upgrade `main14.cpp`'s 2-clip graph into a multi-state `AnimationGraphBuilder` graph (`Locomotion` 1D blend `Idle`/`Run`, plus triggered/state clips `Interact`, `Sword_Slash`, `Gun_Shoot`, `Wave`, `HitRecieve`, `Death`).
-  - **Selection Suite:**
-    - Left-click single unit; `Ctrl`+Left-click toggle/add; Double-click selects all visible player units of the same archetype.
-    - **2D Drag-Box Marquee:** Dragging Left-mouse on the viewport draws a translucent 2D SDF selection rectangle and projects unit world positions through the camera view-projection matrix to select all enclosed friendly units.
-    - Control groups (`Ctrl+1..5` assign, `1..5` recall, double-tap centers camera).
-  - **Formation Movement & Visual Feedback:**
-    - Right-click ground to issue `MoveOrder` with clean grid/staggered formation offsets (avoiding `main14.cpp`'s sprawling offset drift when units are far apart).
-    - OIT ground selection rings under selected units + animated pulsing destination beacon.
-    - Lightweight local separation / obstacle-avoidance steering layered onto `CharacterCapsule` so squads flow cleanly around buildings without jamming.
-- **Verification Milestone:** Spawn mixed squads of Player and Enemy Villagers, Footmen, Marksmen, and Commanders; visually distinguish every class and faction at a glance; box-select a squad, assign to group `1`, and march them in tidy formation around static blocks.
+  - **World Resource Nodes (`StrategyEconomy.hpp`):**
+    - Spawn **Timber Groves** (wood, clustered pine `Cylinder`+`Cone` trees that shrink as harvested), **Stone Outcrops** (stone, grey `Pyramid`/`Cube` boulders), **Gold Veins** (gold, metallic gold-flecked rocks), and **Berry Groves** (food, low bushes) symmetrically near both bases and in the contested center.
+    - Each node carries `ResourceNode{type, remaining, maxAmount}` + a small static Jolt collider + `NavObstacle{Cylinder}` (auto-uncarved when depleted!).
+  - **Villager Autonomous Worker AI (`AIGraphBuilder("Strategy::WorkerAI")`):**
+    - States: `Idle` → `MoveToNode` (`NavTarget::toPoint`) → `Gather` (plays `Interact` anim, fills carry bag) → `ReturnToDropoff` (pathfinds to nearest friendly Town Hall / Lumber Camp / Quarry) → `Deposit` (adds to `FactionEconomy`, loops back to node or auto-seeks nearest matching node when depleted).
+    - Also supports `MoveToBuild` → `Construct` / `Repair`: right-clicking an unfinished `ConstructionSite` or damaged friendly building sends selected Villagers to walk up, play `Interact`, and advance `buildProgress` (switching `autoBuildPreview = false` so Villagers genuinely construct your city!).
+  - **Faction Economy & Building Production Queues:**
+    - `FactionEconomy` per faction (`wood`, `stone`, `gold`, `food`, `science`, `popUsed`, `popCap`, plus rolling per-minute rates and passive Cottage Gold + Town Hall Science).
+    - Building placement checks & deducts resource costs (ghost turns red if unaffordable).
+    - `ProductionQueue` component on **Town Hall** (trains Villager & Commander) and **Barracks** (trains Footman & Marksman): queues up to 5 units, deducts cost, ticks build progress, spawns unit at building's exit, and sends it via `NavTarget::toPoint` to the building's **Rally Point**.
+- **Verification Milestone:** Order Villagers to harvest Wood/Stone/Gold and construct a Barracks; verify stockpiles increment on drop-off, costs deduct on build/train, and newly trained Footmen march out of the Barracks to its rally point.
 
 ---
 
-### Phase 3: Modular City Building, Construction Sites & Physics Destruction
-**Goal:** Evolve `main17.cpp`'s city-builder into a full RTS construction system with functional building blueprints, construction progress, and physics-driven collapse.
-
-- **Key Deliverables:**
-  - **7 Strategy Building Blueprints** (built from LuEngine primitives with faction-colored roofs/banners):
-    1. **Town Hall / Keep** (HQ, resource drop-off, trains Villagers & Commander, high HP)
-    2. **Cottage** (+6 Population cap, passive small Gold tax)
-    3. **Lumber Camp** (Wood drop-off, +15% nearby Wood gather speed)
-    4. **Stone Quarry / Mine** (Stone & Gold drop-off)
-    5. **Barracks** (Trains Footmen & Marksmen, rally point flag)
-    6. **Watchtower** (Defensive structure that fires projectiles at enemies in range)
-    7. **Cobblestone Road** (Connects districts, gives +15% unit movement speed on road tiles)
-  - **Placement & Snapping:** Reuse `main17.cpp`'s OIT ghost preview, `R`+Scroll 90°/free rotation, side-snapping to adjacent buildings/roads, and dual OBB + Jolt `CollideShape` overlap rejection (turning ghost red when blocked or unaffordable).
-  - **Construction Site Lifecycle:**
-    - Placing a building deducts resources and spawns a **Foundation / Scaffolding Site** (`ConstructionSite` component, `progress 0.0 -> 1.0`, translucent/scaled-up visual rising from the ground).
-    - When `progress >= 1.0`, swaps cleanly into the full opaque `PlacedBuilding` with active functionality and Jolt static collider.
-  - **Physics Demolition & Collapse:**
-    - Pressing `X` (or "Demolish" UI button) or reducing a building's `HP <= 0` triggers `main17.cpp`'s `collapsePlacedObjectIntoPhysicsShapes()`, bursting every primitive part into `BodyKind::Dynamic` tumbling debris that cleans up after 2.5–3.5s.
-- **Verification Milestone:** Enter build mode, rotate and snap a Town Hall, Cottages, Road, and Barracks; watch construction progress complete; demolish a building and watch it shatter into tumbling Jolt physics debris.
-
----
-
-### Phase 4: Resource Nodes, Economy Simulation & Worker AI
-**Goal:** Close the core economic loop so gathering, spending, upkeep, and unit training all run on real simulation data.
-
-- **Key Deliverables:**
-  - **World Resource Nodes:** Procedural primitive clusters placed across the map:
-    - **Timber Groves** (clustered `Cylinder` trunks + layered `Cone` canopies — shrinks/depletes as harvested).
-    - **Stone Outcrops** (faceted grey `Cube`/`Pyramid` boulders).
-    - **Gold Veins** (metallic gold-flecked `Pyramid`/`Cube` rocks with subtle warm sheen).
-    - **Berry Groves / Farmland** (low bushes/plots providing Food).
-  - **Villager Autonomous FSM (`WorkerComponent`):**
-    - Right-clicking a resource node sends selected Villagers into: `MoveToNode` → `Gather` (plays `Interact` clip, fills carry bag) → `ReturnToDropoff` (nearest Town Hall / Camp) → `Deposit` (adds to faction stockpile) → loop back to node (or auto-seek nearest matching node when depleted).
-    - Right-clicking an unfinished `ConstructionSite` or damaged building sends Villagers to `Build` / `Repair` (plays `Interact` clip, increments construction progress or HP).
-  - **Faction Economy & Production Queues:**
-    - `FactionEconomy` per faction: `wood`, `stone`, `gold`, `food`, `science`, `popUsed`, `popCap`, plus rolling per-minute income/upkeep rates.
-    - `ProductionQueue` component on Town Hall & Barracks: queue up to 5 units, spend resources on enqueue, tick build timer, spawn unit at building's exit point, and automatically march it to the building's **Rally Point**.
-- **Verification Milestone:** Start with a Town Hall and 4 Villagers; order them to chop timber, mine gold, and construct a Barracks; verify resources increment on drop-off, then queue and train Footmen from the finished Barracks.
-
----
-
-### Phase 5: Tactical HUD, Build/Train Drawers & Selection Inspector
-**Goal:** Connect LuEngine's `UIModule` (`main28.2.cpp` patterns) to the live 3D simulation so every game action can be performed cleanly through the HUD.
+### Phase 6: Tactical HUD, Build/Train Drawers, Minimap & Lenses
+**Goal:** Replace the temporary Phase 1 debug HUD with the full `ImperialGold` AAA strategy HUD (`main28.2.cpp` patterns) wired live to the simulation.
 
 - **Key Deliverables:**
   - **Top Empire Telemetry Bar (`UIAnchorPreset::StretchTop`):**
-    - Live resource pills (`WOOD`, `STONE`, `GOLD`, `FOOD`, `SCI`, `POP`) using `ImperialGold` styling.
-    - **Nested Lockable Tooltips** (`UITooltip::lockAfterSeconds`) showing exact income breakdown (Villagers, Cottages, Policy bonuses, Unit upkeep).
-    - Game clock, speed controls (`||`, `1x`, `2x`), Age badge, and quick-toggle buttons (`Tech Tree`, `Empire`, `Build`, `Lenses`).
+    - Live resource pills (`WOOD`, `STONE`, `GOLD`, `FOOD`, `SCI`, `POP`) with **nested lockable `UITooltip`s** (`lockAfterSeconds`) showing exact income breakdowns (Gatherers, Cottages, Policy bonuses, Upkeep).
+    - Game clock, speed buttons (`||`, `1x`, `2x`), Age readout, and quick-toggle buttons (`Tech Tree`, `Empire`, `Build`, `Lenses`).
   - **Bottom-Left Selection Inspector (`UIPanel`):**
-    - Single unit selected: portrait badge, archetype name, HP `UIGauge`, attack/armor stats, current order status, and context action buttons (`Stop`, `Hold`, `Attack-Move`, or Commander `Rally Aura` with `UIRadialGauge` cooldown).
-    - Multiple units selected: compact `UIScrollMatrix` squad grid with per-unit mini HP bars (click to focus, `Shift`-click to remove).
-    - Building selected: HP bar, active `ProductionQueue` list with progress `UIGauge`, Train Unit buttons with cost tooltips, Rally Point button, and Demolish button.
-  - **Left/Right Slide-Out `UIDrawer`s:**
-    - **Build Palette Drawer:** Categorized building cards (Civic, Economy, Military, Defense) showing costs & effects; clicking activates the Phase 3 ghost placement mode.
-    - **Tactical Lenses Drawer:** Toggle map overlays (Resource Highlights, Faction Territory, Combat Ranges, Physics Debug).
-  - **Bottom-Right Tactical Minimap / Alert Stack:**
-    - Lightweight 2D SDF radar panel displaying terrain bounds, buildings, resource nodes, and player/enemy unit dots; clicking pans the 3D camera.
-    - `UIToastStack` (`UIToastStyle::StrategyBadge`) for live events ("Barracks Complete", "Under Attack!", "Tech Ready", "Node Depleted") that focus the camera or open the relevant window on click.
-- **Verification Milestone:** Play the entire build-gather-train loop strictly via HUD buttons and hotkeys with zero console logs needed; tooltips lock cleanly and update live as workers deposit resources.
+    - *Single Unit:* archetype name, HP `UIGauge`, damage/range/status readout, and action buttons (`Stop (H)`, `Attack-Move (A)`, or Commander `Royal Rally (Q)` with `UIRadialGauge` cooldown).
+    - *Multi-Unit Squad:* compact `UIScrollMatrix` squad grid with per-unit mini HP bars (click to focus, `Shift`-click to remove).
+    - *Building Selected:* HP bar, active `ProductionQueue` list with progress `UIGauge`, Train Unit buttons (with cost tooltips), Set Rally Point, and Demolish (`X`).
+  - **Slide-Out `UIDrawer`s:**
+    - **Build Palette Drawer:** Categorized building cards (Civic, Economy, Military, Defense) showing live affordability & costs; clicking enters Build Mode.
+    - **Tactical Lenses Drawer:** Toggle live overlays — `NavMesh Overlay` (`NavDebugModule`), `AI Vision/Tethers` (`AIDebugModule`), `Physics Debug`, and `Resource Highlights`.
+  - **Bottom-Right Tactical Minimap & Alert Stack:**
+    - 2D SDF tactical radar panel showing terrain bounds, resource nodes, buildings, and player/enemy unit dots; clicking pans `RtsCamera`.
+    - `UIToastStack` (`UIToastStyle::StrategyBadge`) for live events ("Barracks Complete", "Under Attack!", "Node Depleted", "Tech Ready") that jump the camera or open windows on click.
+- **Verification Milestone:** Play the full gather → build → train → rally loop strictly through the HUD, lock a resource tooltip, click the minimap to pan, and toggle `NavDebugModule` from the Lenses drawer.
 
 ---
 
-### Phase 6: Real-Time Combat, Projectiles, Watchtowers & World Health Bars
-**Goal:** Implement satisfying melee, ranged, and siege combat with animation-synced hits, Commander abilities, and dramatic building destruction.
+### Phase 7: Real-Time Combat, AI Perception, Projectiles & Siege Destruction
+**Goal:** Implement full melee, ranged, and siege combat powered by `AIModule` perception (`AIVisionSensor`, `AIHearingSensor`, `AINoiseEvent`, `AISquad`), animation-synced strikes, and dramatic building collapse.
 
 - **Key Deliverables:**
-  - **Combat Core (`CombatStats`, `AttackOrder`, `AggroSystem`):**
-    - `Attack` / `Attack-Move` (`A` + click) orders plus automatic aggro acquisition for idle military units within sight radius.
-    - **Melee Combat (`Footman`, `Commander`):** Close to melee range, face target, trigger `Sword_Slash` animation, apply damage at impact keyframe timing, trigger victim `HitRecieve` + brief red material flash.
-    - **Ranged Combat (`Marksman`, `Watchtower`):** Fire fast, visible primitive projectiles (glowing bolts/arrows using `Cylinder`/`Sphere` on OIT or emissive material) when `Gun_Shoot` triggers; projectile impacts apply damage and despawn cleanly.
-    - **Counter Triangle & Armor:** Footmen resist ranged slightly and excel vs. buildings/Marksmen; Marksmen kite Footmen and snipe Villagers; Watchtowers shred unarmored raiders.
+  - **Perception-Driven Auto-Aggro & Squad Alerting:**
+    - Military units carry `AIVisionSensor` (factionMask targeting the opposing faction, Jolt narrow-phase LOS occlusion behind rocks/buildings!) + `AIHearingSensor` + `AISquad`.
+    - Attacking or demolishing emits `AI::emitNoise(...)` pulses; spotting an enemy triggers `AI::emitSquadAlert(...)` so nearby idle defenders automatically respond!
+  - **Combat Orders & Attack Systems (`StrategyCombat.hpp`):**
+    - Right-click an enemy unit/building to focus-attack, or `A` + Left-Click to **Attack-Move** (marching via `NavTarget` while engaging enemies detected along the way).
+    - **Melee (`Footman`, `Commander`):** Close via `NavTarget::toEntity`, face target, trigger `SwordSlash`, apply damage at impact timing, trigger victim `Hit` clip + brief red flash.
+    - **Ranged (`Marksman`, `Watchtower`):** Trigger `GunShoot` and fire visible emissive bolt projectiles (`Cylinder`/`Sphere`) that travel to target, deal damage on hit, and despawn cleanly.
   - **Commander Active Ability (`King.gltf`):**
-    - **Royal Rally (`Q` or HUD button):** Plays `Wave` animation, emits an expanding transparent gold ground ring, granting nearby friendly units `+25%` damage and `+20%` move speed for 8 seconds (tracked on HUD via `UIRadialGauge`).
-  - **Death, Siege & Floating World HP Bars:**
-    - Units at `0 HP` disable `CharacterCapsule` collision, play `Death` animation, linger briefly, and destruct cleanly.
-    - Buildings at `0 HP` trigger Phase 3's Jolt dynamic-debris collapse!
-    - Screen-projected 2D mini health bars (pooled `Transform2D` + `Mesh2D` quads) rendered above damaged units and buildings.
-- **Verification Milestone:** Pit a Player squad (Footmen + Marksmen + Blue King) against an Enemy outpost (Watchtower + Garrison + Red King); verify projectiles, animations, Rally Aura, unit deaths, and Watchtower physics collapse.
+    - **Royal Rally (`Q` or HUD button):** Plays `Wave` animation, emits an expanding gold OIT ring, granting nearby friendly units `+25%` damage and `+20%` move speed for 8 seconds (tracked via `UIRadialGauge`).
+  - **Death, Siege Collapse & Floating World HP Bars:**
+    - Units at `0 HP` disable `CharacterCapsule` & `NavAgent`, play `Death` animation, linger briefly, and destruct cleanly.
+    - Buildings at `0 HP` trigger Phase 3's **Jolt dynamic debris collapse** and uncarve the `NavMesh`!
+    - Screen-projected 2D mini health bars rendered cleanly above damaged units and buildings.
+- **Verification Milestone:** Command a mixed Player squad (Footmen + Marksmen + Blue King) to assault the Enemy outpost; verify vision-cone aggro, projectiles, `SwordSlash`/`GunShoot`/`Hit`/`Death` clips, Commander `Wave` rally aura, and Watchtower collapsing into Jolt debris + uncarving the NavMesh.
 
 ---
 
-### Phase 7: Tech Tree, Policy Cards & Empire Command Suite
-**Goal:** Wire `main28.0.cpp` and `main28.2.cpp`'s flagship grand-strategy systems directly into live gameplay mechanics.
+### Phase 8: Tech Tree, Policy Cards & Empire Command Suite
+**Goal:** Wire `main28.0.cpp` and `main28.2.cpp`'s flagship grand-strategy progression systems directly into live economy and combat multipliers.
 
 - **Key Deliverables:**
-  - **Era-Banded `UITechTree` Window (3 Ages, 10–12 Technologies):**
+  - **Era-Banded `UITechTree` Window (3 Ages, 10 Technologies):**
     - *Settlement Age:* **Forestry** (+25% Wood gather), **Masonry** (+30% Building HP, unlocks Watchtower), **Bronze Arms** (+20% Footman damage).
-    - *Citadel Age:* **Blackpowder / Fletching** (unlocks Marksman / +20% Range), **Stone Roads** (+25% Road speed), **Guild Charter** (+30% Cottage Gold), **Heavy Plate** (+25% Infantry HP).
+    - *Citadel Age:* **Fletching & Blackpowder** (+20% Marksman range & damage), **Stone Roads** (+25% Road speed), **Guild Charter** (+30% Cottage Gold), **Heavy Plate** (+25% Infantry HP).
     - *Dominion Age:* **Royal Guard** (Commander Aura +50% radius & heals allies), **Siege Engineering** (+60% damage vs. buildings), **Imperial Wonder** (unlocks Wonder Victory path).
-    - **Live Gameplay Eurekas:** Flecs observers listen for real milestones (e.g., *"Construct 2 Cottages"*, *"Train 4 Footmen"*, *"Destroy 1 Enemy Building"*) to grant instant `+40%` tech boost + Strategy Badge toast!
+    - **Live Gameplay Eurekas:** Flecs observers listen for real milestones (e.g., *"Construct 2 Cottages"*, *"Train 4 Footmen"*, *"Raze 1 Enemy Building"*) to grant instant `+40%` tech boost + `StrategyBadge` toast!
   - **Empire Command `UIWindow` (`UITabContainer`):**
-    - **Tab 1 — Live Empire Ledger (`UITable`):** Sortable, filterable table populated directly from live ECS units and buildings (Name, Category, HP, Status/Order, Yield/Upkeep); clicking a row focuses the 3D camera on that entity.
-    - **Tab 2 — Royal Policy Board (`UIDraggable` / `UIDropZone`):** 3 Policy Slots (`Military`, `Economy`, `Wildcard`) + Policy Deck (e.g., *Forced March*, *Taxation*, *Conscription*, *Timber Guild*, *Fortified Bastion*). Slotting a card immediately recalculates `FactionModifiers` across the live game!
-    - **Tab 3 — Field Codex (`UISplitPane` + `UITreeView`):** In-game encyclopedia documenting every unit archetype, building, resource, and tech with nested lockable keyword tooltips.
-  - **Optional Constellation View (`UICanvas` + `UIGraphEdge`):** Allow viewing the Commander's Veterancy / Royal Doctrine perks on a pan/zoom `UICanvas` node graph (`main28.0.cpp` style).
-- **Verification Milestone:** Trigger a Eureka by building 2 Cottages, complete a tech in `UITechTree` to unlock Watchtowers/Marksmen, slot a Policy Card and observe live stat/income changes in the Top Bar, and click a unit in the Empire Ledger to jump the camera directly to it.
+    - **Tab 1 — Live Empire Ledger (`UITable`):** Sortable, filterable virtualized table of all live Player units and buildings (Name, Category, HP, Status/Order, Yield/Upkeep); clicking a row focuses `RtsCamera` on that entity.
+    - **Tab 2 — Royal Policy Board (`UIDraggable` / `UIDropZone`):** 3 Policy Slots (`Military`, `Economy`, `Wildcard`) + Policy Deck (*Forced March*, *Taxation*, *Conscription*, *Timber Guild*, *Fortified Bastion*). Slotting a card immediately updates live `FactionModifiers`!
+    - **Tab 3 — Field Codex (`UISplitPane` + `UITreeView`):** In-game encyclopedia documenting every unit, building, resource, and tech with nested lockable keyword tooltips.
+- **Verification Milestone:** Trigger a Eureka by building 2 Cottages, finish a tech in `UITechTree`, slot a Policy Card and observe live stat/income changes in the Top Bar, and click a unit in the Empire Ledger to jump the camera directly to it.
 
 ---
 
-### Phase 8: Enemy AI Kingdom, Skirmish Loop, Victory/Defeat & Polish
-**Goal:** Turn the sandbox into a complete, replayable strategy match with an intelligent opponent, full game-flow UI, and visual/performance polish.
+### Phase 9: Enemy AI Kingdom (`AIGraphBuilder` + `AITactics`), Match Flow & Polish
+**Goal:** Turn the sandbox into a complete, replayable 1v1 skirmish game against an autonomous Crimson Kingdom powered by LuEngine's `AIModule` & `NavMeshModule`.
 
 - **Key Deliverables:**
-  - **Enemy AI Director (`EnemyAIModule`):**
-    - Starts on the opposite corner of the map with a Crimson Keep, starting Villagers, and a Rival Crimson `King.gltf`.
-    - **Economy Manager:** Keeps Villagers harvesting Wood/Stone/Gold and builds Cottages when near population cap.
-    - **Build & Tech Planner:** Constructs a Barracks and defensive Watchtowers around its Keep perimeter.
-    - **Tactical Commander:** Defends its base when attacked; assembles mixed Footman/Marksman squads and launches escalating raid waves toward Player outposts (with early warning toast alerts when raiders enter Player vision).
+  - **Enemy Unit Tactical Brains (`AIGraphBuilder("Strategy::EnemySoldierAI")`):**
+    - Hybrid HFSM + Utility AI states: `GuardBase` → `Investigate` (reacts to `AINoiseEvent` / `squadAlerted`) → `Assault` (marches in `AISquad` waves toward Player outposts) → `Engage` (`Attack` / `Chase`) → `TacticalRetreat` (critically injured units or ranged skirmishers query `AI::requestRandomFleePoint` to fall back toward their Keep / King!).
+  - **Enemy Kingdom Macro Director (`StrategyEnemyAI.hpp`):**
+    - **Economy Manager:** Keeps Enemy Villagers harvesting Wood/Stone/Gold and constructs Cottages when near population cap.
+    - **Base Planner:** Places Barracks and defensive Watchtowers around `kEnemyBasePos` using real `NavObstacle`-carving buildings.
+    - **Wave Coordinator:** Trains mixed Footman/Marksman squads, rallies them to the Crimson `King.gltf`, and launches escalating assault waves (emitting a Player `"Enemy Raid Spotted!"` toast when raiders enter Player vision).
   - **Match Flow & UI Modals:**
-    - **Skirmish Setup / Title Overlay:** Choose difficulty (*Calm*, *Standard*, *Aggressive*), starting resources, and UI Theme (`ImperialGold`, `ArcaneObsidian`, `GrimIron`, `TacticalSlate`).
+    - **Skirmish Setup / Pause Overlay:** Choose difficulty (*Calm*, *Standard*, *Aggressive*) and live UI Theme (`ImperialGold`, `ArcaneObsidian`, `GrimIron`, `TacticalSlate`).
     - **Victory / Defeat Conditions & Summary Modal:**
-      - *Conquest Victory:* Destroy the Enemy Keep (triggers dramatic Keep collapse!).
-      - *Dominion Victory:* Research *Imperial Wonder* and complete the Wonder structure.
+      - *Conquest Victory:* Destroy the Enemy Town Hall (dramatic Keep physics collapse!).
+      - *Dominion Victory:* Research *Imperial Wonder* and complete the Wonder.
       - *Defeat:* Player Town Hall is destroyed.
-      - Summary panel displays match time, units trained/lost, buildings constructed/razed, and resources gathered, with one-click **Play Again**.
+      - Displays match time, units trained/lost, buildings built/razed, and resources gathered, with one-click **Play Again** (cleanly resetting entities, `NavMesh` obstacles, and UI state).
   - **Polish & Performance Pass:**
-    - Verify zero entity/handle leaks on match restart (`world` cleanup of units, buildings, debris, projectiles, and UI state).
-    - Tune Jolt capsule/static collider counts and animation multi-threading (`App::threads(...)`) to hold smooth 60+ FPS with 80–120 active skinned units and 30+ modular buildings.
-- **Verification Milestone:** Complete a full end-to-end skirmish match from opening settlement to defeating the Enemy AI Kingdom (or losing your Town Hall), then click **Play Again** for a clean reset with stable frame times.
+    - Enable multi-threaded ECS animation evaluation (`App::threads(...)`), verify zero entity/handle leaks on match restart, and confirm smooth 60+ FPS during large skirmishes with `DetourCrowd` + `AIModule` active.
+- **Verification Milestone:** Play a complete end-to-end 1v1 skirmish from opening settlement to destroying the Enemy Keep (or losing your Town Hall), then click **Play Again** for a clean match restart.
 
 ---
 
-## 5. Recommended Phase Execution Order & Checkpoints
+## 5. Phase Execution Tracker & Checkpoints
 
-| Phase | Core Focus | Primary Reference Prototype | Playable Outcome |
-| :---: | :--- | :--- | :--- |
-| **1** | World, RTS Camera, Input Gating | `main14.cpp` + `main28.2.cpp` | Navigable 3D map with UI-safe mouse picking |
-| **2** | Unit Variants (`Adventurer`/`King`) & Squads | `main14.cpp` | Box-selectable, material-coded squads marching in formation |
-| **3** | Modular Buildings & Debris Collapse | `main17.cpp` | Snap-placeable construction sites & physics demolition |
-| **4** | Resource Nodes, Economy & Worker AI | `main14.cpp` + `main17.cpp` | Self-sustaining gather → build → train economy |
-| **5** | Tactical HUD, Drawers & Minimap | `main28.2.cpp` | Full AAA strategy HUD wired to live simulation |
-| **6** | Combat, Projectiles & Siege | `main14.cpp` + `main17.cpp` | Melee/ranged battles, Commander aura, destructive sieges |
-| **7** | Tech Tree, Policy Cards & Empire Suite | `main28.0.cpp` + `main28.2.cpp` | Working Ages, Eurekas, Policy slots & live Empire Ledger |
-| **8** | Enemy AI, Match Flow & Polish | All prototypes | Complete, replayable skirmish game with win/loss loop |
+| Phase | Core Focus | Key Engine Modules | Status |
+| :---: | :--- | :--- | :---: |
+| **1** | World, RTS Camera, Input Gating | `PhysicsModule`, `UIModule` | **DONE** |
+| **2** | Unit Variants (`Adventurer`/`King`) & Squads | `CharacterCapsuleModule`, `AnimationStateMachine` | **DONE** |
+| **3** | Modular Buildings & Debris Collapse | `PhysicsModule`, `MeshPipe` (Solid + OIT) | **DONE** |
+| **4** | NavMesh, Dynamic Carving & DetourCrowd | `NavMeshModule`, `NavAgentModule`, `NavDebugModule`, `AIModule` | Next |
+| **5** | Resource Nodes, Economy & Worker HFSM | `AIGraphBuilder`, `NavTarget`, `NavObstacle` | Pending |
+| **6** | Tactical HUD, Drawers, Minimap & Lenses | `UIDrawer`, `UIScrollMatrix`, `UIToastStack`, `UITooltip` | Pending |
+| **7** | Combat, AI Perception, Projectiles & Siege | `AIVisionSensor`, `AIHearingSensor`, `AINoiseEvent`, `AISquad` | Pending |
+| **8** | Tech Tree, Policy Cards & Empire Suite | `UITechTree`, `UITable`, `UIDragDrop`, `UISplitPane` | Pending |
+| **9** | Enemy AI Kingdom, Match Flow & Polish | `AIGraphBuilder` (HFSM+Utility), `NavQuery`, `AIDebugModule` | Pending |

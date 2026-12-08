@@ -18,6 +18,25 @@ struct StrategyBattlefieldModule {
         const auto ghostPipe   = world.lookup(kPipeGhost);
 
         // ---------------------------------------------------------------------
+        // 0. Tiled DetourTileCache NavMesh covering the 160 x 160 Battlefield
+        // ---------------------------------------------------------------------
+        const auto navMesh = world.entity("BattlefieldNavMesh")
+            .set<Lu::Component::NavMesh>({
+                .agentRadius     = 0.42f,
+                .agentHeight     = 1.85f,
+                .maxSlopeDegrees = 45.0f,
+                .maxClimb        = 0.40f,
+                .cellSize        = 0.40f,
+                .cellHeight      = 0.20f,
+                .tileSize        = 32u,
+                .maxAgents       = 256u
+            });
+
+        if (auto* gs = world.try_get_mut<StrategyGameState>()) {
+            gs->navMeshEntity = navMesh;
+        }
+
+        // ---------------------------------------------------------------------
         // 1. Main 160 x 160 Grass Battlefield Floor (top surface at y = 0.0)
         // ---------------------------------------------------------------------
         const auto floorEntity = spawnStaticProp(
@@ -30,7 +49,9 @@ struct StrategyBattlefieldModule {
             solidPipe,
             makeSolidMaterial(glm::vec3(0.24f, 0.46f, 0.23f), 0.84f, 0.02f),
             true,
-            glm::vec3(kMapHalfExtent, kFloorHalfHeight, kMapHalfExtent));
+            glm::vec3(kMapHalfExtent, kFloorHalfHeight, kMapHalfExtent),
+            true,
+            navMesh);
 
         if (auto* gs = world.try_get_mut<StrategyGameState>()) {
             gs->floorEntity = floorEntity;
@@ -75,7 +96,7 @@ struct StrategyBattlefieldModule {
                     glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
                     cylMesh, solidPipe,
                     makeSolidMaterial(glm::vec3(0.42f, 0.42f, 0.45f), 0.55f, 0.18f),
-                    true, glm::vec3(0.35f, 1.2f, 0.35f));
+                    true, glm::vec3(0.35f, 1.2f, 0.35f), true, navMesh);
                 spawnStaticProp(
                     world, "",
                     p + glm::vec3(0.0f, 2.7f, 0.0f),
@@ -124,7 +145,7 @@ struct StrategyBattlefieldModule {
                 world, "ValleyRock_" + std::to_string(rockIdx++),
                 r.pos, r.scale, rot,
                 pyramidMesh, solidPipe, rockMat,
-                true, r.scale * glm::vec3(0.85f, 1.0f, 0.85f));
+                true, r.scale * glm::vec3(0.85f, 1.0f, 0.85f), true, navMesh);
         }
 
         // ---------------------------------------------------------------------
@@ -150,7 +171,7 @@ struct StrategyBattlefieldModule {
                     pos, glm::vec3(w, h, w),
                     glm::angleAxis(glm::radians(static_cast<float>(k * 29 + side * 41)), glm::vec3(0.0f, 1.0f, 0.0f)),
                     pyramidMesh, solidPipe, cliffMat,
-                    true, glm::vec3(w * 0.8f, h, w * 0.8f));
+                    true, glm::vec3(w * 0.8f, h, w * 0.8f), true, navMesh);
             }
         }
 

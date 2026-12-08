@@ -354,6 +354,23 @@ inline flecs::entity spawnStrategyUnit(
         .set<Lu::Component::MeshTransform>(mtr)
         .set<Lu::Component::AnimationStateMachine>(anim)
         .set<Lu::Component::CharacterCapsule>(capsule)
+        .set<Lu::Component::NavAgent>({
+            .radius           = spec.capsuleRadius,
+            .height           = 1.85f,
+            .maxSpeed         = spec.moveSpeed,
+            .maxAcceleration  = 16.0f,
+            .turnSpeed        = 8.0f,
+            .stoppingDistance = 0.45f,
+            .separationWeight = 2.2f,
+            .avoidanceQuality = 2,
+            .locomotion       = Lu::NavLocomotion::DriveCharacterCapsule
+        })
+        .set<Lu::Component::NavQueryFilter>({})
+        .set<Lu::Component::AIPerceivable>({
+            .faction      = static_cast<uint32_t>(faction),
+            .targetOffset = {0.0f, 1.0f, 0.0f},
+            .visibility   = 1.0f
+        })
         .set<StrategyUnit>({
             .faction      = faction,
             .archetype    = archetype,
@@ -367,6 +384,10 @@ inline flecs::entity spawnStrategyUnit(
         .set<UnitAnimDriver>(driver)
         .set<UnitMarkers>({.factionRing = facRing, .selectionRing = selRing})
         .add<Lu::Component::PhysicsFocus>();
+
+    if (const auto* gs = world.try_get<StrategyGameState>(); gs && gs->navMeshEntity.is_alive()) {
+        unit.add<Lu::Component::NavMemberOf>(gs->navMeshEntity);
+    }
 
     return unit;
 }
@@ -411,6 +432,8 @@ inline void issueFormationMoveOrder(
         slot.y = kFloorTopY;
 
         alive[i].set<UnitMoveOrder>({.destination = slot, .active = true});
+        alive[i].set<Lu::Component::NavTarget>(
+            Lu::Component::NavTarget::toPoint(slot, 0.0f, 0.50f));
     }
 }
 
@@ -561,10 +584,12 @@ struct StrategyUnitModule {
                             }
                         }
                     }
-                    // 'S' stops selected units? No — WASD pans camera! Use 'H' (Hold/Stop) instead.
+                    // 'H' (Hold/Stop) cancels active navigation targets on selected units
                     if (input.wasKeyPressedThisFrame(Lu::KeyCode::keyH)) {
                         for (auto u : sel.selectedUnits) {
                             if (auto* ord = u.try_get_mut<UnitMoveOrder>()) ord->active = false;
+                            if (u.has<Lu::Component::NavTarget>()) u.remove<Lu::Component::NavTarget>();
+                            if (auto* cap = u.try_get_mut<Lu::Component::CharacterCapsule>()) cap->stop();
                         }
                     }
                 }
@@ -699,69 +724,46 @@ struct StrategyUnitModule {
             });
 
         // ---------------------------------------------------------------------
-        // System 2 (PrePhysics): Locomotion, Local Separation Steering & Animation
+        // System 2 (PrePhysics): Sync Sim Speed & Animation Blending with DetourCrowd NavAgent
         // ---------------------------------------------------------------------
         flecs::entity prePhysics = world.lookup("PrePhysics");
-        auto allUnitsPosQuery = world.query<const StrategyUnit, const Lu::Component::Transform>();
 
-        world.system<Lu::Component::CharacterCapsule, Lu::Component::AnimationStateMachine,
-                     const Lu::Component::Transform, UnitMoveOrder, const UnitAnimDriver, const StrategyUnit>("StrategyUnitLocomotion")
+        world.system<Lu::Component::CharacterCapsule, Lu::Component::NavAgent,
+                     Lu::Component::AnimationStateMachine, UnitMoveOrder,
+                     const UnitAnimDriver, const StrategyUnit>("StrategyUnitLocomotion")
             .kind(prePhysics)
-            .each([allUnitsPosQuery](flecs::iter& it, size_t idx,
-                                     Lu::Component::CharacterCapsule& capsule,
-                                     Lu::Component::AnimationStateMachine& anim,
-                                     const Lu::Component::Transform& tr,
-                                     UnitMoveOrder& order,
-                                     const UnitAnimDriver& drv,
-                                     const StrategyUnit& su) {
+            .each([](flecs::iter& it, size_t idx,
+                     Lu::Component::CharacterCapsule& capsule,
+                     Lu::Component::NavAgent& navAgent,
+                     Lu::Component::AnimationStateMachine& anim,
+                     UnitMoveOrder& order,
+                     const UnitAnimDriver& drv,
+                     const StrategyUnit& su) {
                 const auto* gs = it.world().try_get<StrategyGameState>();
                 const bool paused = gs && (gs->phase == MatchPhase::Paused);
                 const float simSpeed = gs ? gs->simSpeed : 1.0f;
+                const float baseRun = getArchetypeSpec(su.archetype).moveSpeed;
 
                 if (paused) {
                     capsule.stop();
+                    navAgent.maxSpeed = 0.01f;
                     anim.speed = 0.0f;
                     return;
                 }
+
                 anim.speed = std::max(0.1f, simSpeed);
-                const float baseRun = getArchetypeSpec(su.archetype).moveSpeed;
-                capsule.maxRunSpeed = baseRun * simSpeed;
+                const float effSpeed = baseRun * simSpeed;
+                navAgent.maxSpeed   = effSpeed;
+                capsule.maxRunSpeed = effSpeed;
 
-                if (!order.active) {
-                    capsule.stop();
-                } else {
-                    const glm::vec3 delta(order.destination.x - tr.position.x, 0.0f,
-                                          order.destination.z - tr.position.z);
-                    const float dist = glm::length(delta);
-                    if (dist < 0.30f) {
-                        capsule.stop();
-                        order.active = false;
-                    } else {
-                        glm::vec3 steer = delta / dist;
-
-                        // Lightweight local separation from nearby units so squads flow smoothly
-                        const flecs::entity selfEnt = it.entity(idx);
-                        glm::vec3 sep(0.0f);
-                        allUnitsPosQuery.each([&](flecs::entity other, const StrategyUnit&, const Lu::Component::Transform& otr) {
-                            if (other == selfEnt) return;
-                            glm::vec3 away(tr.position.x - otr.position.x, 0.0f, tr.position.z - otr.position.z);
-                            const float d = glm::length(away);
-                            if (d > 0.001f && d < 1.35f) {
-                                sep += (away / d) * ((1.35f - d) / 1.35f);
-                            }
-                        });
-
-                        if (glm::length(sep) > 0.01f) {
-                            steer = glm::normalize(steer + sep * 0.65f);
-                        }
-
-                        capsule.setMove(steer, true);
-                        capsule.yaw = std::atan2(steer.x, steer.z);
-                    }
+                // Keep UnitMoveOrder::active mirrored with NavMoving / NavArrived
+                const flecs::entity self = it.entity(idx);
+                if (self.has<Lu::Component::NavArrived>()) {
+                    order.active = false;
                 }
 
-                const float normSpeed = (capsule.maxRunSpeed > 0.01f)
-                    ? glm::clamp(capsule.moveSpeed / (capsule.maxRunSpeed * 0.85f), 0.0f, 1.0f)
+                const float normSpeed = (effSpeed > 0.01f)
+                    ? glm::clamp(capsule.moveSpeed / (effSpeed * 0.85f), 0.0f, 1.0f)
                     : 0.0f;
                 anim.setParam(drv.speedParam, normSpeed);
             });

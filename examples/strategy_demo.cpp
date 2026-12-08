@@ -1,8 +1,10 @@
 // Crown & Bastion — LuEngine Strategy Game Demo
-// Phase 3: Modular City Building, Construction Sites & Physics Demolition
+// Phase 4: Recast/Detour Pathfinding, Dynamic Building Carving & AI Perception Base
 #include "App.hpp"
 #include "Shape.hpp"
 #include "PhysicsModule.hpp"
+#include "AIModule.hpp"
+#include "NavDebugModule.hpp"
 #include "UITheme.hpp"
 
 #include "strategy/StrategyCore.hpp"
@@ -13,7 +15,12 @@
 #include "strategy/StrategyPhase1Hud.hpp"
 
 int main() {
-    Lu::App("Crown & Bastion — LuEngine Strategy Demo (Phase 3)", false, 1440, 860)
+    // Lift NavDebug wireframes cleanly above base plazas (y = 0.08)
+    Lu::GetNavDebugConfig().yOffset     = 0.14f;
+    Lu::GetNavDebugConfig().pathYOffset = 0.24f;
+    Lu::GetNavDebugConfig().capacity    = 65536u;
+
+    Lu::App("Crown & Bastion — LuEngine Strategy Demo (Phase 4)", false, 1440, 860)
         // 3D Pipelines (Solid PBR, OIT Transparent Ghosts/Markers, Skinned PBR Units)
         .registerMeshPipe(Lu::GraphicsPipelineConfig{
             .name           = Strategy::kPipeSolid,
@@ -37,19 +44,22 @@ int main() {
             .vertexShader   = "shader/skeleton_basic.vert.spv",
             .fragmentShader = "shader/skeleton_pbr.frag.spv"
         })
-        // Primitive Shapes (used for terrain, modular buildings, projectiles, markers)
-        .registerShape(Strategy::kMeshCube,      Lu::Shape::Cube     {.halfSize = glm::vec3(1.0f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
-        .registerShape(Strategy::kMeshSphere,    Lu::Shape::Sphere   {.radius = 1.0f, .latitudes = 18, .longitudes = 24, .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
-        .registerShape(Strategy::kMeshGableRoof, Lu::Shape::GableRoof{.halfSize = glm::vec3(1.0f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
-        .registerShape(Strategy::kMeshPyramid,   Lu::Shape::Pyramid  {.halfSize = glm::vec3(1.0f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
-        .registerShape(Strategy::kMeshCylinder,  Lu::Shape::Cylinder {.radius = 1.0f, .halfHeight = 1.0f, .segments = 24, .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
-        .registerShape(Strategy::kMeshCone,      Lu::Shape::Cone     {.radius = 1.0f, .halfHeight = 1.0f, .segments = 24, .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
+        // Primitive Shapes (keepForNav = true so Recast/Detour can bake NavSurfaces from them!)
+        .registerShape(Strategy::kMeshCube,      Lu::Shape::Cube     {.halfSize = glm::vec3(1.0f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)}, true)
+        .registerShape(Strategy::kMeshSphere,    Lu::Shape::Sphere   {.radius = 1.0f, .latitudes = 18, .longitudes = 24, .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)}, true)
+        .registerShape(Strategy::kMeshGableRoof, Lu::Shape::GableRoof{.halfSize = glm::vec3(1.0f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)}, true)
+        .registerShape(Strategy::kMeshPyramid,   Lu::Shape::Pyramid  {.halfSize = glm::vec3(1.0f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)}, true)
+        .registerShape(Strategy::kMeshCylinder,  Lu::Shape::Cylinder {.radius = 1.0f, .halfHeight = 1.0f, .segments = 24, .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)}, true)
+        .registerShape(Strategy::kMeshCone,      Lu::Shape::Cone     {.radius = 1.0f, .halfHeight = 1.0f, .segments = 24, .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)}, true)
         // Pre-load both character skeleton models (Adventurer & King) for Phase 2+
         .loadSkeletonModel(Strategy::kModelAdventurer, Strategy::kModelAdventurerFile, "Skeleton::", Strategy::kPipeSkeleton, 30.0f)
         .loadSkeletonModel(Strategy::kModelKing,       Strategy::kModelKingFile,       "Skeleton::", Strategy::kPipeSkeleton, 30.0f)
         // AAA 2-Pass SDF UI with ImperialGold Strategy Theme
         .useDefaultUI(Strategy::findSystemFont(), Lu::UI::Themes::ImperialGold())
-        // Phase 1 + Phase 2 + Phase 3 Modules
+        // Engine Navigation + Game AI Stack
+        .importModule<Lu::Module::AIModule>()
+        .importModule<Lu::Module::NavDebugModule>()
+        // Phase 1-4 Strategy Modules
         .importModule<Strategy::StrategyCoreModule>()
         .importModule<Strategy::StrategyBattlefieldModule>()
         .importModule<Strategy::StrategyCameraModule>()

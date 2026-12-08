@@ -456,7 +456,23 @@ inline flecs::entity spawnPlacedBuilding(
             .friction    = 0.80f,
             .restitution = 0.05f,
             .layer       = Lu::Layers::STATIC_ENVIRONMENT
+        })
+        .set<Lu::Component::AIPerceivable>({
+            .faction      = static_cast<uint32_t>(faction),
+            .targetOffset = {0.0f, bp.boundingHalfExtents.y * 0.5f, 0.0f},
+            .visibility   = 1.0f
         });
+
+    if (!bp.isWalkableRoad) {
+        if (const auto* gs = world.try_get<StrategyGameState>(); gs && gs->navMeshEntity.is_alive()) {
+            bEnt.set<Lu::Component::NavObstacle>({
+                    .shape       = Lu::NavObstacleShape::Box,
+                    .halfExtents = bp.boundingHalfExtents,
+                    .active      = true
+                })
+                .add<Lu::Component::NavMemberOf>(gs->navMeshEntity);
+        }
+    }
 
     PlacedBuilding pb{};
     pb.type              = bp.type;
@@ -532,7 +548,10 @@ inline void collapseBuildingIntoDebris(flecs::world& world, BuildingManagerState
     if (bm.selectedBuilding == targetEnt) bm.selectedBuilding = {};
 
     for (auto& p : pb.visualParts) destroyBuildingVisualPart(p);
-    targetEnt.destruct();
+    targetEnt.destruct(); // Also triggers NavObstacle OnRemove -> uncarves DetourTileCache!
+
+    // Emit audible collapse noise pulse for nearby AI hearing sensors
+    Lu::AI::emitNoise(world, pb.basePosition, 28.0f, 1.0f);
 
     uint32_t partIdx = 0;
     for (const auto& spec : bp.parts) {

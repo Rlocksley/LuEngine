@@ -7,6 +7,8 @@
 #include "component/Transform.hpp"
 #include "component/TransformGpu.hpp"
 #include "PhysicsComponents.hpp"
+#include "NavComponents.hpp"
+#include "AIComponents.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -59,12 +61,14 @@ struct StrategyGameState {
     float      simSpeed{1.0f};          // 0.0 = paused, 0.5, 1.0, 2.0
     double     elapsedSimSeconds{0.0};
     bool       edgePanEnabled{false};
-    bool       buildModeActive{false};  // Used by Phase 3+ to reserve 'R'+Scroll rotation
+    bool       buildModeActive{false};  // Reserves 'R'+Scroll rotation & clicks for building placement
+    bool       navDebugVisible{false};  // Runtime toggle for NavDebugModule wireframe overlay
 
     // Key world handles cached for cross-module lookup
     flecs::entity cameraEntity{};
     flecs::entity cursorAimEntity{};
     flecs::entity floorEntity{};
+    flecs::entity navMeshEntity{};
     flecs::entity solidPipeline{};
     flecs::entity ghostPipeline{};
 
@@ -124,7 +128,9 @@ inline flecs::entity spawnStaticProp(
     flecs::entity pipeline,
     const Lu::Component::Material& material,
     bool withCollider = true,
-    const glm::vec3& colliderHalfExtents = glm::vec3(0.0f))
+    const glm::vec3& colliderHalfExtents = glm::vec3(0.0f),
+    bool isNavSurface = false,
+    flecs::entity navMesh = {})
 {
     Lu::Component::Transform t{};
     t.position = position;
@@ -149,10 +155,16 @@ inline flecs::entity spawnStaticProp(
         });
     }
 
-    world.entity()
+    auto meshChild = world.entity()
         .set(flecs::Parent{root})
         .set<Lu::Component::Mesh>({.mesh = mesh, .pipeline = pipeline})
         .set<Lu::Component::Material>(material);
+
+    if (isNavSurface && navMesh.is_alive()) {
+        meshChild
+            .set<Lu::Component::NavSurface>({.area = Lu::NavArea::Walkable})
+            .add<Lu::Component::NavMemberOf>(navMesh);
+    }
 
     return root;
 }

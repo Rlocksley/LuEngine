@@ -4,6 +4,7 @@
 #include "StrategyCamera.hpp"
 #include "StrategyUnits.hpp"
 #include "StrategyBuildings.hpp"
+#include "NavDebugModule.hpp"
 
 #include "UITheme.hpp"
 #include "UIAnchor.hpp"
@@ -54,7 +55,7 @@ struct StrategyPhase1HudModule {
             .set<Transform2D>({.position = {14.f, 14.f}, .positionZ = 4u})
             .add<Transform2DGpu>()
             .set(UILabel{
-                .text     = "CROWN & BASTION  |  PHASE 3",
+                .text     = "CROWN & BASTION  |  PHASE 4",
                 .fontSize = 14.f,
                 .color    = Lu::UI::srgb(0.95f, 0.82f, 0.42f, 1.f)
             });
@@ -208,6 +209,10 @@ struct StrategyPhase1HudModule {
                 }
             });
 
+        // Start with NavDebug wireframe overlay OFF (toggled via NavMesh button)
+        if (auto s1 = world.lookup("SyncNavDebug"); s1.is_alive()) s1.disable();
+        if (auto s2 = world.lookup("SyncNavPathDebug"); s2.is_alive()) s2.disable();
+
         // Demolish Selected Building Button
         world.entity("StrategyDemolishBtn")
             .set(flecs::Parent{topBar})
@@ -218,7 +223,7 @@ struct StrategyPhase1HudModule {
                 .fontSize = 12.f,
                 .useStyle = true,
                 .variant  = UIButtonVariant::Danger,
-                .size     = {106.f, 30.f},
+                .size     = {102.f, 30.f},
                 .onClicked = [](flecs::entity e) {
                     flecs::world w = e.world();
                     if (auto* bm = w.try_get_mut<BuildingManagerState>()) {
@@ -227,6 +232,48 @@ struct StrategyPhase1HudModule {
                         }
                     }
                 }
+            });
+
+        // Toggle NavMesh / Agent Path Debug Overlay
+        world.entity("StrategyNavDebugBtn")
+            .set(flecs::Parent{topBar})
+            .set<Transform2D>({.position = {1326.f, 9.f}, .positionZ = 4u})
+            .add<Transform2DGpu>()
+            .set(UIButton{
+                .text     = "NavMesh",
+                .fontSize = 12.f,
+                .useStyle = true,
+                .variant  = UIButtonVariant::Secondary,
+                .mode     = UIButtonMode::Toggle,
+                .size     = {96.f, 30.f},
+                .onClicked = [](flecs::entity e) {
+                    flecs::world w = e.world();
+                    auto* b  = e.try_get_mut<UIButton>();
+                    auto* gs = w.try_get_mut<StrategyGameState>();
+                    if (!b || !gs) return;
+                    gs->navDebugVisible = b->selected;
+                    auto s1 = w.lookup("SyncNavDebug");
+                    auto s2 = w.lookup("SyncNavPathDebug");
+                    if (gs->navDebugVisible) {
+                        if (s1.is_alive()) s1.enable();
+                        if (s2.is_alive()) s2.enable();
+                    } else {
+                        if (s1.is_alive()) s1.disable();
+                        if (s2.is_alive()) s2.disable();
+                        w.each<Lu::Component::NavDebugHandle>([](flecs::entity ne, Lu::Component::NavDebugHandle&) {
+                            ne.remove<Lu::Component::NavDebugHandle>();
+                        });
+                        w.each<Lu::Component::NavDebugPathHandle>([](flecs::entity ae, Lu::Component::NavDebugPathHandle&) {
+                            ae.remove<Lu::Component::NavDebugPathHandle>();
+                        });
+                    }
+                }
+            })
+            .set(UITooltip{
+                .title    = "NavMesh & Path Debug Overlay",
+                .subtitle = "NavDebugModule (DetourTileCache)",
+                .body     = "Visualizes the baked tiled NavMesh, dynamic building cutouts, and live DetourCrowd unit paths.",
+                .delay    = 0.18f
             });
 
         // ---------------------------------------------------------------------
@@ -429,10 +476,17 @@ struct StrategyPhase1HudModule {
                 }
 
                 if (hud->gatingLabel.is_alive()) {
+                    uint32_t navPolys = 0u, navTiles = 0u;
+                    if (gs.navMeshEntity.is_alive()) {
+                        if (const auto* nms = gs.navMeshEntity.try_get<Lu::Component::NavMeshState>(); nms && nms->runtime) {
+                            navPolys = nms->runtime->polyCount;
+                            navTiles = nms->runtime->tileCount;
+                        }
+                    }
                     std::snprintf(buf, sizeof(buf),
-                                  "Gate  |  Pointer: %s   Keyboard: %s",
-                                  cw.pointerBlockedByUI ? "BLOCKED BY UI" : "3D WORLD",
-                                  cw.keyboardBlockedByUI ? "CAPTURED BY UI" : "3D WORLD");
+                                  "NavMesh: %u tiles / %u polys  |  Gate: %s",
+                                  navTiles, navPolys,
+                                  (cw.pointerBlockedByUI || cw.keyboardBlockedByUI) ? "UI" : "3D WORLD");
                     if (auto* l = hud->gatingLabel.try_get_mut<UILabel>()) {
                         l->text  = buf;
                         l->color = (cw.pointerBlockedByUI || cw.keyboardBlockedByUI)
