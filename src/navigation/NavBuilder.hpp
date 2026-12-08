@@ -71,6 +71,47 @@ public:
         const NavExtractedGeometry& geom,
         const NavBuildExtras& extras = {},
         uint32_t maxQueryNodes = 2048);
+
+    // Initializes an empty tiled dtNavMesh + query + crowd ready for incremental NavFocus streaming.
+    static NavBuildResult initEmptyTiled(
+        const Component::NavMesh& config,
+        const glm::vec3& boundsMin,
+        const glm::vec3& boundsMax,
+        int& outTilesX,
+        int& outTilesY,
+        float& outTileWorldSize,
+        uint32_t maxQueryNodes = 2048);
+
+    // Builds a single Detour tile blob (tx, ty) for background open-world streaming.
+    // Returns nullptr if the tile contains no walkable polygons; caller transfers ownership to dtNavMesh::addTile.
+    static unsigned char* buildSingleTileBlob(
+        const Component::NavMesh& config,
+        const NavExtractedGeometry& geom,
+        const NavBuildExtras& extras,
+        int tx,
+        int ty,
+        float tileWorldSize,
+        int& outDataSize,
+        uint32_t& outPolyCount);
+
+    // Computes a deterministic hash of NavMesh config + extracted geometry bounds/counts for cache validation.
+    static uint64_t computeConfigHash(
+        const Component::NavMesh& config,
+        const NavExtractedGeometry& geom,
+        const NavBuildExtras& extras = {}) noexcept;
+
+    // Serializes a baked dtNavMesh to a .lunav binary cache file.
+    static bool saveBinary(
+        const std::string& path,
+        const Component::NavMeshRuntime& runtime,
+        uint64_t configHash);
+
+    // Loads a baked dtNavMesh from a .lunav binary cache file (validating expectedConfigHash if non-zero).
+    static NavBuildResult loadBinary(
+        const std::string& path,
+        const Component::NavMesh& config,
+        uint64_t expectedConfigHash = 0,
+        uint32_t maxQueryNodes = 2048);
 };
 
 } // namespace Lu::Navigation

@@ -13,7 +13,9 @@
 #include <DetourTileCache.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <future>
 #include <memory>
 #include <random>
 #include <unordered_set>
@@ -222,6 +224,93 @@ inline Component::NavQueryResult executeSingleNavQuery(
     return res;
 }
 
+// ---- Phase 7: Async Bake & Streaming Internal States -----------------------
+
+struct NavAsyncBakeJob {
+    struct Shared {
+        std::future<NavBuildResult> future;
+        uint64_t configHash{0};
+        uint64_t targetVersion{1};
+        std::string cacheSavePath;
+    };
+    std::shared_ptr<Shared> job;
+};
+
+struct NavStreamingState {
+    struct CompletedTile {
+        int tx{0};
+        int ty{0};
+        unsigned char* data{nullptr};
+        int dataSize{0};
+        uint32_t polyCount{0};
+    };
+
+    struct Shared {
+        std::shared_ptr<const NavExtractedGeometry> geometry;
+        std::shared_ptr<const NavBuildExtras> extras;
+        Component::NavMesh config{};
+        int tilesX{0};
+        int tilesY{0};
+        float tileWorldSize{8.0f};
+        float scanTimer{999.0f}; // trigger immediate scan on first frame
+        std::unordered_set<int64_t> loadedTiles;
+        std::unordered_set<int64_t> pendingTiles;
+        std::vector<std::future<CompletedTile>> inflight;
+
+        static int64_t tileKey(int tx, int ty) noexcept {
+            return (static_cast<int64_t>(tx) << 32) ^ static_cast<int64_t>(static_cast<uint32_t>(ty));
+        }
+
+        ~Shared() {
+            for (auto& f : inflight) {
+                if (f.valid()) {
+                    CompletedTile ct = f.get();
+                    if (ct.data) dtFree(ct.data);
+                }
+            }
+        }
+    };
+    std::shared_ptr<Shared> state;
+};
+
+inline void installBuildResult(
+    flecs::entity navEntity,
+    NavBuildResult&& built,
+    uint64_t version,
+    const std::string& cacheSavePath = {},
+    uint64_t configHash = 0) {
+    if (built.valid()) {
+        auto rt = std::make_shared<Component::NavMeshRuntime>();
+        rt->navMesh          = std::move(built.navMesh);
+        rt->query            = std::move(built.query);
+        rt->crowd            = std::move(built.crowd);
+        rt->tileCache        = std::move(built.tileCache);
+        rt->tileCacheSupport = std::move(built.tileCacheSupport);
+        rt->version          = version;
+        rt->geometryVersion  = 1;
+        rt->tileCount        = built.tileCount;
+        rt->polyCount        = built.polyCount;
+        rt->maxAgents        = built.maxAgents;
+        rt->boundsMin        = built.boundsMin;
+        rt->boundsMax        = built.boundsMax;
+
+        if (!cacheSavePath.empty()) {
+            NavBuilder::saveBinary(cacheSavePath, *rt, configHash);
+        }
+
+        navEntity.set<Component::NavMeshState>({std::move(rt)});
+        navEntity.add<Component::NavMeshReady>();
+        navEntity.remove<Component::NavMeshDirty>();
+        navEntity.remove<Component::NavBakePending>();
+        return;
+    }
+
+    navEntity.remove<Component::NavMeshReady>();
+    navEntity.remove<Component::NavMeshState>();
+    navEntity.remove<Component::NavMeshDirty>();
+    navEntity.remove<Component::NavBakePending>();
+}
+
 // Synchronous helper to immediately bake/rebuild a NavMesh entity outside the ECS tick if needed.
 inline bool rebuildNavMeshNow(flecs::world& world, flecs::entity navEntity) {
     if (!navEntity || !navEntity.is_alive()) return false;
@@ -235,33 +324,76 @@ inline bool rebuildNavMeshNow(flecs::world& world, flecs::entity navEntity) {
 
     const NavExtractedGeometry geom = NavGeometryExtractor::extractForNavMesh(world, navEntity);
     const NavBuildExtras extras     = collectNavBuildExtras(world, navEntity);
-    NavBuildResult built = NavBuilder::build(*cfg, geom, extras);
+    const uint64_t hash             = NavBuilder::computeConfigHash(*cfg, geom, extras);
 
-    if (built.valid()) {
-        auto rt = std::make_shared<Component::NavMeshRuntime>();
-        rt->navMesh          = std::move(built.navMesh);
-        rt->query            = std::move(built.query);
-        rt->crowd            = std::move(built.crowd);
-        rt->tileCache        = std::move(built.tileCache);
-        rt->tileCacheSupport = std::move(built.tileCacheSupport);
-        rt->version          = nextVersion;
-        rt->geometryVersion  = 1;
-        rt->tileCount        = built.tileCount;
-        rt->polyCount        = built.polyCount;
-        rt->maxAgents        = built.maxAgents;
-        rt->boundsMin        = built.boundsMin;
-        rt->boundsMax        = built.boundsMax;
-
-        navEntity.set<Component::NavMeshState>({std::move(rt)});
-        navEntity.add<Component::NavMeshReady>();
-        navEntity.remove<Component::NavMeshDirty>();
-        return true;
+    // 1. Try loading from .lunav binary cache if configured
+    const auto* cacheCfg = navEntity.try_get<Component::NavCacheFile>();
+    if (cacheCfg && cacheCfg->autoLoad && !cacheCfg->path.empty()) {
+        NavBuildResult cached = NavBuilder::loadBinary(cacheCfg->path, *cfg, hash);
+        if (cached.valid()) {
+            installBuildResult(navEntity, std::move(cached), nextVersion);
+            return true;
+        }
     }
 
-    navEntity.remove<Component::NavMeshReady>();
-    navEntity.remove<Component::NavMeshState>();
+    // 2. Otherwise bake fresh
+    NavBuildResult built = NavBuilder::build(*cfg, geom, extras);
+    const std::string savePath = (cacheCfg && cacheCfg->autoSave) ? cacheCfg->path : std::string{};
+    const bool ok = built.valid();
+    installBuildResult(navEntity, std::move(built), nextVersion, savePath, hash);
+    return ok;
+}
+
+inline void initStreamingNavMesh(flecs::world& world, flecs::entity navEntity) {
+    if (!navEntity || !navEntity.is_alive()) return;
+    const auto* cfg = navEntity.try_get<Component::NavMesh>();
+    if (!cfg) return;
+
+    uint64_t nextVersion = 1;
+    if (const auto* prev = navEntity.try_get<Component::NavMeshState>(); prev && prev->runtime) {
+        nextVersion = prev->runtime->version + 1;
+    }
+
+    auto geomPtr   = std::make_shared<NavExtractedGeometry>(NavGeometryExtractor::extractForNavMesh(world, navEntity));
+    auto extrasPtr = std::make_shared<NavBuildExtras>(collectNavBuildExtras(world, navEntity));
+    if (geomPtr->empty()) {
+        navEntity.remove<Component::NavMeshDirty>();
+        return;
+    }
+
+    int tilesX = 0, tilesY = 0;
+    float tileWorldSize = 8.0f;
+    NavBuildResult emptyTiled = NavBuilder::initEmptyTiled(
+        *cfg, geomPtr->boundsMin, geomPtr->boundsMax, tilesX, tilesY, tileWorldSize);
+    if (!emptyTiled.navMesh || !emptyTiled.query) {
+        navEntity.remove<Component::NavMeshDirty>();
+        return;
+    }
+
+    auto rt = std::make_shared<Component::NavMeshRuntime>();
+    rt->navMesh         = std::move(emptyTiled.navMesh);
+    rt->query           = std::move(emptyTiled.query);
+    rt->crowd           = std::move(emptyTiled.crowd);
+    rt->version         = nextVersion;
+    rt->geometryVersion = 1;
+    rt->tileCount       = 0;
+    rt->polyCount       = 0;
+    rt->maxAgents       = emptyTiled.maxAgents;
+    rt->boundsMin       = emptyTiled.boundsMin;
+    rt->boundsMax       = emptyTiled.boundsMax;
+
+    auto stream = std::make_shared<NavStreamingState::Shared>();
+    stream->geometry      = std::move(geomPtr);
+    stream->extras        = std::move(extrasPtr);
+    stream->config        = *cfg;
+    stream->tilesX        = tilesX;
+    stream->tilesY        = tilesY;
+    stream->tileWorldSize = tileWorldSize;
+
+    navEntity.set<Component::NavMeshState>({std::move(rt)});
+    navEntity.set<NavStreamingState>({std::move(stream)});
+    navEntity.add<Component::NavMeshReady>();
     navEntity.remove<Component::NavMeshDirty>();
-    return false;
 }
 
 } // namespace Lu::Navigation
@@ -285,7 +417,13 @@ struct NavMeshModule {
         world.component<NavMemberOf>();
         world.component<NavMeshDirty>();
         world.component<NavMeshReady>();
+        world.component<NavBakePending>();
+        world.component<NavFocus>();
+        world.component<NavStreaming>();
+        world.component<NavCacheFile>();
         world.component<NavMeshState>();
+        world.component<Navigation::NavAsyncBakeJob>();
+        world.component<Navigation::NavStreamingState>();
         world.component<NavObstacle>();
         world.component<NavObstacleHandle>();
         world.component<NavAreaVolume>();
@@ -340,6 +478,9 @@ struct NavMeshModule {
                 e.remove<NavMeshState>();
                 e.remove<NavMeshReady>();
                 e.remove<NavMeshDirty>();
+                e.remove<NavBakePending>();
+                e.remove<Navigation::NavAsyncBakeJob>();
+                e.remove<Navigation::NavStreamingState>();
             });
 
         world.observer<const NavSurface>("NavSurfaceMarkDirty")
@@ -384,7 +525,7 @@ struct NavMeshModule {
                 }
             });
 
-        // ---- NavPreUpdate: Bake dirty NavMeshes ----------------------------
+        // ---- NavPreUpdate: Bake dirty NavMeshes (sync, async, cache, or streaming init) ----
         world.system<const NavMesh>("BuildNavMeshes")
             .with<NavMeshDirty>()
             .kind(navPreUpdate)
@@ -398,8 +539,214 @@ struct NavMeshModule {
                 }
                 flecs::world w = it.world();
                 for (flecs::entity navEntity : dirtyNavs) {
-                    if (!navEntity.is_alive() || !navEntity.has<NavMesh>()) continue;
+                    if (!navEntity.is_alive()) continue;
+                    const auto* cfg = navEntity.try_get<NavMesh>();
+                    if (!cfg) continue;
+
+                    // Mode 1: Open-world NavFocus streaming
+                    if (navEntity.has<NavStreaming>()) {
+                        Navigation::initStreamingNavMesh(w, navEntity);
+                        continue;
+                    }
+
+                    // Mode 2: Asynchronous full-mesh bake (with instant .lunav cache check first)
+                    if (cfg->asyncBake) {
+                        uint64_t nextVersion = 1;
+                        if (const auto* prev = navEntity.try_get<NavMeshState>(); prev && prev->runtime) {
+                            nextVersion = prev->runtime->version + 1;
+                        }
+                        auto geom   = std::make_shared<Navigation::NavExtractedGeometry>(
+                            Navigation::NavGeometryExtractor::extractForNavMesh(w, navEntity));
+                        auto extras = std::make_shared<Navigation::NavBuildExtras>(
+                            Navigation::collectNavBuildExtras(w, navEntity));
+                        const uint64_t hash = Navigation::NavBuilder::computeConfigHash(*cfg, *geom, *extras);
+
+                        const auto* cacheCfg = navEntity.try_get<NavCacheFile>();
+                        if (cacheCfg && cacheCfg->autoLoad && !cacheCfg->path.empty()) {
+                            Navigation::NavBuildResult cached = Navigation::NavBuilder::loadBinary(cacheCfg->path, *cfg, hash);
+                            if (cached.valid()) {
+                                Navigation::installBuildResult(navEntity, std::move(cached), nextVersion);
+                                continue;
+                            }
+                        }
+
+                        NavMesh cfgCopy = *cfg;
+                        auto job = std::make_shared<Navigation::NavAsyncBakeJob::Shared>();
+                        job->configHash    = hash;
+                        job->targetVersion = nextVersion;
+                        job->cacheSavePath = (cacheCfg && cacheCfg->autoSave) ? cacheCfg->path : std::string{};
+                        job->future = std::async(std::launch::async, [cfgCopy, geom, extras]() {
+                            return Navigation::NavBuilder::build(cfgCopy, *geom, *extras);
+                        });
+                        navEntity.set<Navigation::NavAsyncBakeJob>({std::move(job)});
+                        navEntity.add<NavBakePending>();
+                        navEntity.remove<NavMeshDirty>();
+                        continue;
+                    }
+
+                    // Mode 3: Synchronous bake (with .lunav cache load/save)
                     Navigation::rebuildNavMeshNow(w, navEntity);
+                }
+            });
+
+        // ---- NavPreUpdate: Poll completed async bake jobs ------------------
+        world.system<const Navigation::NavAsyncBakeJob>("PollAsyncNavBakes")
+            .with<NavBakePending>()
+            .kind(navPreUpdate)
+            .immediate()
+            .run([](flecs::iter& it) {
+                std::vector<flecs::entity> readyEntities;
+                while (it.next()) {
+                    auto jobs = it.field<const Navigation::NavAsyncBakeJob>(0);
+                    for (auto i : it) {
+                        if (jobs[i].job && jobs[i].job->future.valid() &&
+                            jobs[i].job->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                            readyEntities.push_back(it.entity(i));
+                        }
+                    }
+                }
+                for (flecs::entity navEntity : readyEntities) {
+                    if (!navEntity.is_alive()) continue;
+                    std::shared_ptr<Navigation::NavAsyncBakeJob::Shared> job;
+                    if (const auto* comp = navEntity.try_get<Navigation::NavAsyncBakeJob>()) {
+                        job = comp->job;
+                    }
+                    navEntity.remove<Navigation::NavAsyncBakeJob>();
+                    if (!job || !job->future.valid()) continue;
+
+                    Navigation::NavBuildResult built = job->future.get();
+                    Navigation::installBuildResult(
+                        navEntity, std::move(built), job->targetVersion, job->cacheSavePath, job->configHash);
+                }
+            });
+
+        // ---- NavPreUpdate: Open-World NavFocus Tile Streaming --------------
+        world.system<const NavStreaming, const NavMeshState, const Navigation::NavStreamingState>("UpdateNavStreaming")
+            .kind(navPreUpdate)
+            .immediate()
+            .run([](flecs::iter& it) {
+                const float dt = std::min(std::max(it.delta_time(), 0.0f), 0.1f);
+                struct StreamEntry {
+                    flecs::entity entity;
+                    NavStreaming cfg;
+                    std::shared_ptr<NavMeshRuntime> rt;
+                    std::shared_ptr<Navigation::NavStreamingState::Shared> stream;
+                };
+                std::vector<StreamEntry> entries;
+                while (it.next()) {
+                    auto cfgs    = it.field<const NavStreaming>(0);
+                    auto states  = it.field<const NavMeshState>(1);
+                    auto streams = it.field<const Navigation::NavStreamingState>(2);
+                    for (auto i : it) {
+                        if (states[i].runtime && states[i].runtime->navMesh && streams[i].state) {
+                            entries.push_back({it.entity(i), cfgs[i], states[i].runtime, streams[i].state});
+                        }
+                    }
+                }
+                if (entries.empty()) return;
+
+                // Collect all NavFocus world positions
+                flecs::world w = it.world();
+                std::vector<glm::vec3> foci;
+                w.each<const NavFocus>([&](flecs::entity fe, const NavFocus&) {
+                    if (const auto* wt = fe.try_get<Lu::Component::WorldTransform>()) {
+                        foci.push_back(wt->position);
+                    } else if (const auto* tf = fe.try_get<Lu::Component::Transform>()) {
+                        foci.push_back(tf->position);
+                    }
+                });
+
+                for (auto& entry : entries) {
+                    auto& rt = *entry.rt;
+                    auto& st = *entry.stream;
+                    bool modified = false;
+
+                    // 1. Drain up to maxTilesPerFrame completed background tiles
+                    uint32_t swapped = 0;
+                    for (auto fit = st.inflight.begin(); fit != st.inflight.end() && swapped < entry.cfg.maxTilesPerFrame; ) {
+                        if (fit->valid() && fit->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                            auto ct = fit->get();
+                            fit = st.inflight.erase(fit);
+                            const int64_t key = Navigation::NavStreamingState::Shared::tileKey(ct.tx, ct.ty);
+                            st.pendingTiles.erase(key);
+                            if (ct.data && ct.dataSize > 0) {
+                                rt.navMesh->removeTile(rt.navMesh->getTileRefAt(ct.tx, ct.ty, 0), nullptr, nullptr);
+                                if (dtStatusSucceed(rt.navMesh->addTile(ct.data, ct.dataSize, DT_TILE_FREE_DATA, 0, nullptr))) {
+                                    st.loadedTiles.insert(key);
+                                    modified = true;
+                                } else {
+                                    dtFree(ct.data);
+                                }
+                            }
+                            ++swapped;
+                        } else {
+                            ++fit;
+                        }
+                    }
+
+                    // 2. Periodically scan tile grid against NavFocus positions (with hysteresis)
+                    st.scanTimer += dt;
+                    if (!foci.empty() && st.scanTimer >= std::max(entry.cfg.updateInterval, 0.02f)) {
+                        st.scanTimer = 0.0f;
+                        const float s = st.tileWorldSize;
+                        const float actR   = std::max(entry.cfg.activateRadius, s);
+                        const float deactR = std::max(entry.cfg.deactivateRadius, actR + s * 0.5f);
+
+                        for (int ty = 0; ty < st.tilesY; ++ty) {
+                            for (int tx = 0; tx < st.tilesX; ++tx) {
+                                const glm::vec2 mn(
+                                    rt.boundsMin.x + static_cast<float>(tx) * s,
+                                    rt.boundsMin.z + static_cast<float>(ty) * s);
+                                const glm::vec2 mx = mn + glm::vec2(s);
+
+                                float bestDist = FLT_MAX;
+                                for (const auto& f : foci) {
+                                    const glm::vec2 p(f.x, f.z);
+                                    bestDist = std::min(bestDist, glm::length(p - glm::clamp(p, mn, mx)));
+                                }
+
+                                const int64_t key   = Navigation::NavStreamingState::Shared::tileKey(tx, ty);
+                                const bool isLoaded = st.loadedTiles.contains(key);
+                                const bool isPend   = st.pendingTiles.contains(key);
+
+                                if (!isLoaded && !isPend && bestDist <= actR) {
+                                    st.pendingTiles.insert(key);
+                                    auto geomPtr   = st.geometry;
+                                    auto extrasPtr = st.extras;
+                                    Component::NavMesh cfgCopy = st.config;
+                                    st.inflight.push_back(std::async(std::launch::async,
+                                        [cfgCopy, geomPtr, extrasPtr, tx, ty, s]() {
+                                            Navigation::NavStreamingState::CompletedTile ct{};
+                                            ct.tx = tx;
+                                            ct.ty = ty;
+                                            ct.data = Navigation::NavBuilder::buildSingleTileBlob(
+                                                cfgCopy, *geomPtr, *extrasPtr, tx, ty, s, ct.dataSize, ct.polyCount);
+                                            return ct;
+                                        }));
+                                } else if (isLoaded && bestDist > deactR) {
+                                    rt.navMesh->removeTile(rt.navMesh->getTileRefAt(tx, ty, 0), nullptr, nullptr);
+                                    st.loadedTiles.erase(key);
+                                    modified = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if (modified) {
+                        // Recompute active tile & polygon counts
+                        const dtNavMesh* cm = rt.navMesh.get();
+                        uint32_t tiles = 0, polys = 0;
+                        for (int i = 0; i < cm->getMaxTiles(); ++i) {
+                            const dtMeshTile* t = cm->getTile(i);
+                            if (t && t->header) {
+                                ++tiles;
+                                polys += static_cast<uint32_t>(t->header->polyCount);
+                            }
+                        }
+                        rt.tileCount = tiles;
+                        rt.polyCount = polys;
+                        ++rt.geometryVersion;
+                    }
                 }
             });
 

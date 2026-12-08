@@ -306,10 +306,19 @@ struct NavAgentModule {
                         : agent->maxSpeed;
                     const unsigned char filterSlot = configureCrowdFilterSlot(*rt.crowd, e, filter);
 
-                    // Register or re-register when NavMesh changed or rebuilt
+                    // Register or re-register when NavMesh changed, rebuilt, or a streaming tile finally loaded under an invalid agent
+                    const dtCrowdAgent* curCrowdAg = (crowdAgent->index >= 0 &&
+                        crowdAgent->navMesh == navEntity &&
+                        crowdAgent->navVersion == rt.version)
+                        ? rt.crowd->getAgent(crowdAgent->index)
+                        : nullptr;
+                    const bool invalidInCrowd = !curCrowdAg || !curCrowdAg->active ||
+                        (curCrowdAg->state == DT_CROWDAGENT_STATE_INVALID);
+
                     if (crowdAgent->index < 0 ||
                         crowdAgent->navMesh != navEntity ||
-                        crowdAgent->navVersion != rt.version) {
+                        crowdAgent->navVersion != rt.version ||
+                        invalidInCrowd) {
                         unregisterCrowdAgent(*crowdAgent);
                         const dtCrowdAgentParams params = makeCrowdParams(*agent, effectiveSpeed, filterSlot);
                         const int idx = rt.crowd->addAgent(&tf->position.x, &params);

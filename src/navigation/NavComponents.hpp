@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace Lu {
@@ -90,6 +91,26 @@ struct NavMemberOf {};
 // Lifecycle tags for NavMesh entities
 struct NavMeshDirty {};
 struct NavMeshReady {};
+struct NavBakePending {};
+
+// Mirroring PhysicsFocus: attach to player or camera so tiled NavMeshes with
+// NavStreaming automatically bake nearby tiles and unload distant tiles.
+struct NavFocus {};
+
+// Enables open-world tiled NavMesh streaming around NavFocus entities (requires tileSize > 0).
+struct NavStreaming {
+    float activateRadius{24.0f};    // tiles within this XZ distance of any NavFocus are baked & loaded
+    float deactivateRadius{32.0f};  // tiles further than this (hysteresis) are unloaded
+    float updateInterval{0.15f};    // seconds between streaming scans
+    uint32_t maxTilesPerFrame{2};   // max completed background tiles swapped per ECS frame
+};
+
+// Optional binary .lunav cache attached to a NavMesh entity for instant startup loads.
+struct NavCacheFile {
+    std::string path;
+    bool autoLoad{true};
+    bool autoSave{true};
+};
 
 // Opaque container keeping DetourTileCache allocator/compressor/mesh-process alive
 // for the lifetime of NavMeshRuntime.

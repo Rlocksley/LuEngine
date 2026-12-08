@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <vector>
 
@@ -570,6 +572,371 @@ NavBuildResult NavBuilder::buildTiled(
     result.maxAgents = std::max(1u, config.maxAgents);
     result.boundsMin = geom.boundsMin;
     result.boundsMax = geom.boundsMax;
+    return result;
+}
+
+NavBuildResult NavBuilder::initEmptyTiled(
+    const Component::NavMesh& config,
+    const glm::vec3& boundsMin,
+    const glm::vec3& boundsMax,
+    int& outTilesX,
+    int& outTilesY,
+    float& outTileWorldSize,
+    uint32_t maxQueryNodes) {
+    NavBuildResult result;
+    const rcConfig baseCfg = makeBaseConfig(config);
+    const int ts = std::max(8, static_cast<int>(config.tileSize > 0 ? config.tileSize : 32));
+    int gw = 0, gh = 0;
+    rcCalcGridSize(&boundsMin.x, &boundsMax.x, baseCfg.cs, &gw, &gh);
+    outTilesX = std::max(1, (gw + ts - 1) / ts);
+    outTilesY = std::max(1, (gh + ts - 1) / ts);
+    outTileWorldSize = static_cast<float>(ts) * baseCfg.cs;
+
+    const int tileBits = std::min(static_cast<int>(dtIlog2(dtNextPow2(static_cast<unsigned int>(std::max(1, outTilesX * outTilesY))))), 14);
+    const int polyBits = 22 - tileBits;
+    const int maxTiles = 1 << tileBits;
+    const int maxPolysPerTile = 1 << polyBits;
+
+    dtNavMeshParams navParams{};
+    rcVcopy(navParams.orig, &boundsMin.x);
+    navParams.tileWidth  = outTileWorldSize;
+    navParams.tileHeight = outTileWorldSize;
+    navParams.maxTiles   = maxTiles;
+    navParams.maxPolys   = maxPolysPerTile;
+
+    Core::NavMeshPtr navMesh(dtAllocNavMesh());
+    if (!navMesh || dtStatusFailed(navMesh->init(&navParams))) {
+        return result;
+    }
+
+    Core::NavMeshQueryPtr query(dtAllocNavMeshQuery());
+    if (!query || dtStatusFailed(query->init(navMesh.get(), static_cast<int>(maxQueryNodes)))) {
+        return result;
+    }
+
+    result.crowd = createCrowd(config, navMesh.get());
+    result.navMesh = std::move(navMesh);
+    result.query = std::move(query);
+    result.tileCount = 0;
+    result.polyCount = 0;
+    result.maxAgents = std::max(1u, config.maxAgents);
+    result.boundsMin = boundsMin;
+    result.boundsMax = boundsMax;
+    return result;
+}
+
+unsigned char* NavBuilder::buildSingleTileBlob(
+    const Component::NavMesh& config,
+    const NavExtractedGeometry& geom,
+    const NavBuildExtras& extras,
+    int tx,
+    int ty,
+    float tileWorldSize,
+    int& outDataSize,
+    uint32_t& outPolyCount) {
+    outDataSize = 0;
+    outPolyCount = 0;
+    if (geom.empty()) return nullptr;
+
+    Core::NavContext ctx(false);
+    rcConfig tileCfg = makeBaseConfig(config);
+    const int ts = std::max(8, static_cast<int>(config.tileSize > 0 ? config.tileSize : 32));
+    tileCfg.tileSize   = ts;
+    tileCfg.borderSize = tileCfg.walkableRadius + 3;
+    tileCfg.width      = ts + tileCfg.borderSize * 2;
+    tileCfg.height     = ts + tileCfg.borderSize * 2;
+
+    tileCfg.bmin[0] = geom.boundsMin.x + static_cast<float>(tx) * tileWorldSize - tileCfg.borderSize * tileCfg.cs;
+    tileCfg.bmin[1] = geom.boundsMin.y;
+    tileCfg.bmin[2] = geom.boundsMin.z + static_cast<float>(ty) * tileWorldSize - tileCfg.borderSize * tileCfg.cs;
+    tileCfg.bmax[0] = geom.boundsMin.x + static_cast<float>(tx + 1) * tileWorldSize + tileCfg.borderSize * tileCfg.cs;
+    tileCfg.bmax[1] = geom.boundsMax.y;
+    tileCfg.bmax[2] = geom.boundsMin.z + static_cast<float>(ty + 1) * tileWorldSize + tileCfg.borderSize * tileCfg.cs;
+
+    const int totalVerts = static_cast<int>(geom.vertexCount());
+    const int totalTris  = static_cast<int>(geom.triangleCount());
+
+    std::vector<int> tileTris;
+    std::vector<uint8_t> tileAreas;
+    for (int t = 0; t < totalTris; ++t) {
+        const int i0 = geom.indices[static_cast<size_t>(t) * 3 + 0];
+        const int i1 = geom.indices[static_cast<size_t>(t) * 3 + 1];
+        const int i2 = geom.indices[static_cast<size_t>(t) * 3 + 2];
+
+        const float x0 = geom.vertices[static_cast<size_t>(i0) * 3 + 0];
+        const float z0 = geom.vertices[static_cast<size_t>(i0) * 3 + 2];
+        const float x1 = geom.vertices[static_cast<size_t>(i1) * 3 + 0];
+        const float z1 = geom.vertices[static_cast<size_t>(i1) * 3 + 2];
+        const float x2 = geom.vertices[static_cast<size_t>(i2) * 3 + 0];
+        const float z2 = geom.vertices[static_cast<size_t>(i2) * 3 + 2];
+
+        if (std::max({x0, x1, x2}) < tileCfg.bmin[0] || std::min({x0, x1, x2}) > tileCfg.bmax[0] ||
+            std::max({z0, z1, z2}) < tileCfg.bmin[2] || std::min({z0, z1, z2}) > tileCfg.bmax[2]) {
+            continue;
+        }
+        tileTris.push_back(i0);
+        tileTris.push_back(i1);
+        tileTris.push_back(i2);
+        tileAreas.push_back(geom.triangleAreas[static_cast<size_t>(t)]);
+    }
+    if (tileTris.empty()) return nullptr;
+
+    RcHeightfieldPtr solid(rcAllocHeightfield());
+    if (!solid || !rcCreateHeightfield(&ctx, *solid, tileCfg.width, tileCfg.height, tileCfg.bmin, tileCfg.bmax, tileCfg.cs, tileCfg.ch)) {
+        return nullptr;
+    }
+
+    const int nTileTris = static_cast<int>(tileAreas.size());
+    std::vector<unsigned char> triAreas(static_cast<size_t>(nTileTris), RC_NULL_AREA);
+    rcMarkWalkableTriangles(&ctx, tileCfg.walkableSlopeAngle, geom.vertices.data(), totalVerts, tileTris.data(), nTileTris, triAreas.data());
+    for (int i = 0; i < nTileTris; ++i) {
+        if (triAreas[static_cast<size_t>(i)] == RC_WALKABLE_AREA) {
+            const uint8_t sArea = tileAreas[static_cast<size_t>(i)];
+            triAreas[static_cast<size_t>(i)] =
+                (sArea == static_cast<uint8_t>(NavArea::Blocked)) ? RC_NULL_AREA : sArea;
+        }
+    }
+
+    if (!rcRasterizeTriangles(&ctx, geom.vertices.data(), totalVerts, tileTris.data(), triAreas.data(), nTileTris, *solid, tileCfg.walkableClimb)) {
+        return nullptr;
+    }
+
+    rcFilterLowHangingWalkableObstacles(&ctx, tileCfg.walkableClimb, *solid);
+    rcFilterLedgeSpans(&ctx, tileCfg.walkableHeight, tileCfg.walkableClimb, *solid);
+    rcFilterWalkableLowHeightSpans(&ctx, tileCfg.walkableHeight, *solid);
+
+    RcCompactHeightfieldPtr chf(rcAllocCompactHeightfield());
+    if (!chf || !rcBuildCompactHeightfield(&ctx, tileCfg.walkableHeight, tileCfg.walkableClimb, *solid, *chf)) {
+        return nullptr;
+    }
+    solid.reset();
+
+    if (!rcErodeWalkableArea(&ctx, tileCfg.walkableRadius, *chf)) return nullptr;
+    applyAreaVolumes(ctx, *chf, extras.areaVolumes);
+
+    if (!rcBuildDistanceField(&ctx, *chf)) return nullptr;
+    if (!rcBuildRegions(&ctx, *chf, tileCfg.borderSize, tileCfg.minRegionArea, tileCfg.mergeRegionArea)) return nullptr;
+
+    RcContourSetPtr cset(rcAllocContourSet());
+    if (!cset || !rcBuildContours(&ctx, *chf, tileCfg.maxSimplificationError, tileCfg.maxEdgeLen, *cset) || cset->nconts == 0) {
+        return nullptr;
+    }
+
+    RcPolyMeshPtr pmesh(rcAllocPolyMesh());
+    if (!pmesh || !rcBuildPolyMesh(&ctx, *cset, tileCfg.maxVertsPerPoly, *pmesh) || pmesh->npolys == 0) {
+        return nullptr;
+    }
+
+    RcPolyMeshDetailPtr dmesh(rcAllocPolyMeshDetail());
+    if (!dmesh || !rcBuildPolyMeshDetail(&ctx, *pmesh, *chf, tileCfg.detailSampleDist, tileCfg.detailSampleMaxError, *dmesh)) {
+        return nullptr;
+    }
+
+    for (int i = 0; i < pmesh->npolys; ++i) {
+        pmesh->flags[i] = areaToPolyFlag(pmesh->areas[i]);
+    }
+
+    PackedOffMeshLinks offMesh;
+    offMesh.pack(extras.offMeshLinks);
+
+    dtNavMeshCreateParams params{};
+    params.verts = pmesh->verts;
+    params.vertCount = pmesh->nverts;
+    params.polys = pmesh->polys;
+    params.polyAreas = pmesh->areas;
+    params.polyFlags = pmesh->flags;
+    params.polyCount = pmesh->npolys;
+    params.nvp = pmesh->nvp;
+    params.detailMeshes = dmesh->meshes;
+    params.detailVerts = dmesh->verts;
+    params.detailVertsCount = dmesh->nverts;
+    params.detailTris = dmesh->tris;
+    params.detailTriCount = dmesh->ntris;
+    params.walkableHeight = config.agentHeight;
+    params.walkableRadius = config.agentRadius;
+    params.walkableClimb  = config.maxClimb;
+    params.tileX = tx;
+    params.tileY = ty;
+    params.tileLayer = 0;
+    rcVcopy(params.bmin, pmesh->bmin);
+    rcVcopy(params.bmax, pmesh->bmax);
+    params.cs = tileCfg.cs;
+    params.ch = tileCfg.ch;
+    params.buildBvTree = true;
+    offMesh.attachTo(params);
+
+    unsigned char* navData = nullptr;
+    int navDataSize = 0;
+    if (!dtCreateNavMeshData(&params, &navData, &navDataSize)) {
+        return nullptr;
+    }
+
+    outDataSize = navDataSize;
+    outPolyCount = static_cast<uint32_t>(pmesh->npolys);
+    return navData;
+}
+
+uint64_t NavBuilder::computeConfigHash(
+    const Component::NavMesh& config,
+    const NavExtractedGeometry& geom,
+    const NavBuildExtras& extras) noexcept {
+    // FNV-1a 64-bit hash over config + geometry summary + extras count
+    uint64_t h = 14695981039346656037ull;
+    auto mixBytes = [&](const void* data, size_t len) {
+        const auto* p = static_cast<const uint8_t*>(data);
+        for (size_t i = 0; i < len; ++i) {
+            h ^= p[i];
+            h *= 1099511628211ull;
+        }
+    };
+    auto mixVal = [&](const auto& v) { mixBytes(&v, sizeof(v)); };
+
+    mixVal(config.agentRadius);
+    mixVal(config.agentHeight);
+    mixVal(config.maxSlopeDegrees);
+    mixVal(config.maxClimb);
+    mixVal(config.cellSize);
+    mixVal(config.cellHeight);
+    mixVal(config.tileSize);
+    mixVal(config.maxAgents);
+
+    const size_t vc = geom.vertexCount();
+    const size_t tc = geom.triangleCount();
+    mixVal(vc);
+    mixVal(tc);
+    mixVal(geom.boundsMin);
+    mixVal(geom.boundsMax);
+
+    const size_t volCount  = extras.areaVolumes.size();
+    const size_t linkCount = extras.offMeshLinks.size();
+    mixVal(volCount);
+    mixVal(linkCount);
+    return h;
+}
+
+namespace {
+
+constexpr uint32_t kLuNavMagic   = 0x56414E4Cu; // 'LNAV'
+constexpr uint32_t kLuNavVersion = 1u;
+
+struct LuNavBinaryHeader {
+    uint32_t magic{kLuNavMagic};
+    uint32_t version{kLuNavVersion};
+    uint64_t configHash{0};
+    dtNavMeshParams navParams{};
+    uint32_t tileCount{0};
+    glm::vec3 boundsMin{0.0f};
+    glm::vec3 boundsMax{0.0f};
+};
+
+} // namespace
+
+bool NavBuilder::saveBinary(
+    const std::string& path,
+    const Component::NavMeshRuntime& runtime,
+    uint64_t configHash) {
+    if (path.empty() || !runtime.valid()) return false;
+
+    const std::filesystem::path fsPath(path);
+    if (fsPath.has_parent_path()) {
+        std::error_code ec;
+        std::filesystem::create_directories(fsPath.parent_path(), ec);
+    }
+
+    std::ofstream out(fsPath, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return false;
+
+    const dtNavMesh* mesh = runtime.navMesh.get();
+    uint32_t activeTiles = 0;
+    for (int i = 0; i < mesh->getMaxTiles(); ++i) {
+        const dtMeshTile* tile = mesh->getTile(i);
+        if (tile && tile->header && tile->dataSize > 0) {
+            ++activeTiles;
+        }
+    }
+
+    LuNavBinaryHeader header{};
+    header.configHash = configHash;
+    header.navParams  = *mesh->getParams();
+    header.tileCount  = activeTiles;
+    header.boundsMin  = runtime.boundsMin;
+    header.boundsMax  = runtime.boundsMax;
+
+    out.write(reinterpret_cast<const char*>(&header), sizeof(header));
+
+    for (int i = 0; i < mesh->getMaxTiles(); ++i) {
+        const dtMeshTile* tile = mesh->getTile(i);
+        if (!tile || !tile->header || tile->dataSize <= 0) continue;
+        const uint32_t sz = static_cast<uint32_t>(tile->dataSize);
+        out.write(reinterpret_cast<const char*>(&sz), sizeof(sz));
+        out.write(reinterpret_cast<const char*>(tile->data), sz);
+    }
+
+    return out.good();
+}
+
+NavBuildResult NavBuilder::loadBinary(
+    const std::string& path,
+    const Component::NavMesh& config,
+    uint64_t expectedConfigHash,
+    uint32_t maxQueryNodes) {
+    NavBuildResult result;
+    if (path.empty()) return result;
+
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) return result;
+
+    LuNavBinaryHeader header{};
+    in.read(reinterpret_cast<char*>(&header), sizeof(header));
+    if (!in.good() || header.magic != kLuNavMagic || header.version != kLuNavVersion) {
+        return result;
+    }
+    if (expectedConfigHash != 0 && header.configHash != expectedConfigHash) {
+        return result;
+    }
+
+    Core::NavMeshPtr navMesh(dtAllocNavMesh());
+    if (!navMesh || dtStatusFailed(navMesh->init(&header.navParams))) {
+        return result;
+    }
+
+    uint32_t loadedTiles = 0;
+    for (uint32_t i = 0; i < header.tileCount; ++i) {
+        uint32_t sz = 0;
+        in.read(reinterpret_cast<char*>(&sz), sizeof(sz));
+        if (!in.good() || sz == 0) return NavBuildResult{};
+
+        unsigned char* data = static_cast<unsigned char*>(dtAlloc(sz, DT_ALLOC_PERM));
+        if (!data) return NavBuildResult{};
+        in.read(reinterpret_cast<char*>(data), sz);
+        if (!in.good()) {
+            dtFree(data);
+            return NavBuildResult{};
+        }
+
+        if (dtStatusFailed(navMesh->addTile(data, static_cast<int>(sz), DT_TILE_FREE_DATA, 0, nullptr))) {
+            dtFree(data);
+            return NavBuildResult{};
+        }
+        ++loadedTiles;
+    }
+
+    const uint32_t totalPolys = countNavMeshPolys(navMesh.get());
+    if (loadedTiles == 0 || totalPolys == 0) return result;
+
+    Core::NavMeshQueryPtr query(dtAllocNavMeshQuery());
+    if (!query || dtStatusFailed(query->init(navMesh.get(), static_cast<int>(maxQueryNodes)))) {
+        return result;
+    }
+
+    result.crowd = createCrowd(config, navMesh.get());
+    result.navMesh = std::move(navMesh);
+    result.query = std::move(query);
+    result.tileCount = loadedTiles;
+    result.polyCount = totalPolys;
+    result.maxAgents = std::max(1u, config.maxAgents);
+    result.boundsMin = header.boundsMin;
+    result.boundsMax = header.boundsMax;
     return result;
 }
 
