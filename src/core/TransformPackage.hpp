@@ -81,7 +81,7 @@ namespace Lu{
 
             const TransformId getTransformId(const TransformEntity entity){
                 const TransformId id = entityToId.get(entity);
-                LU_ASSERT(id != entityToId.kInvalid, "TransformPackage", "getTransformId", "No TransformId for given TransformEntity");
+                LU_ASSERT(id != entityToId.kInvalid, "TransformPackage", "getTransformId", "No TransformId for given TransformEntity: " + std::to_string(entity));
                 return id;    
             }
 

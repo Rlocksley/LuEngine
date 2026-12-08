@@ -23,6 +23,7 @@
 #include "PhysicsModule.hpp"
 #include "NavMeshModule.hpp"
 #include "NavAgentModule.hpp"
+#include "AIModule.hpp"
 #include "component/Mesh.hpp"
 #include "component/CpuMeshGeometry.hpp"
 #include "component/Skeleton.hpp"
@@ -397,6 +398,7 @@ namespace Lu{
             world->import<Module::PhysicsModule>();
             world->import<Module::NavMeshModule>();
             world->import<Module::NavAgentModule>();
+            world->import<Module::AIModule>();
 
             #ifdef LU_DEBUG
             // 1. Enable the embedded REST API server (runs on default port 27750)

@@ -367,14 +367,44 @@ Every phase must compile cleanly, keep all prior examples green, and ship with a
 
 ---
 
-### Phase 8: Game AI Integration Layer & Reference Showcase
-**Goal:** Validate the AI-facing ergonomics of the pathfinding API with a clean, reusable ECS Game AI foundation.
+### Phase 8: Game AI Integration Layer & Reference Showcase (Phases 8.1 – 8.4)
+**Goal:** Build a decoupled, Flecs-native Game AI library (`lu_ai` / `Lu::Module::AIModule`) on top of `lu_navigation`, validating that all AI perception, memory, and decision-making drive pathfinding purely through ECS components (`NavTarget`, `NavQueryFilter`, `NavQuery`, `NavState`, and lifecycle tags).
 
+#### Phase 8.1: `lu_ai` Library Skeleton, `AIBlackboard` & AI Phase Wiring
+- **Goal:** Establish the `src/ai/` static library (`lu_ai`), ECS AI phases, and zero-allocation per-entity memory (`AIBlackboard`).
 - **Tasks:**
-  1. Define the decoupled AI core components (`AIBlackboard`, `AIVisionSensor`, `AIHearingSensor`, `(AIPerceives, target)` relation) and a data-driven **HFSM + Utility AI** module (`Lu::Module::AIModule`, with `AIGraphBuilder` modeled after `AnimationGraphBuilder`) in `src/ai/` (or `src/navigation/ai/`).
-  2. Connect sensors to `PhysicsRay` (line-of-sight) and `NavQuery` (reachability / tactical point selection).
-  3. Connect state actions purely to `NavTarget`, `NavQueryFilter`, and `AnimationStateMachine` — proving zero coupling between AI logic and Recast/Detour internals.
-- **Verification:** Runnable `examples/main_nav_ai_demo.cpp` showcasing patrolling guards that spot the player via vision cones + raycast LOS, chase with crowd avoidance, flank/repath around a closing gate, flee to a random safe navmesh point when injured, and return to patrol when the player escapes.
+  1. Create `src/ai/CMakeLists.txt` (`lu_ai` linking `lu_core`, `lu_physics`, `lu_navigation`, `flecs::flecs`, `glm::glm`), add `add_subdirectory(./src/ai)` in root `CMakeLists.txt`, and link into `lu_app`.
+  2. Define `Lu::Module::AIModule` with ordered ECS phases (`AISense` → `AIDecide` → `AIAct`) integrated cleanly inside `OnUpdate` (reading fresh `NavPostUpdate` + `PostPhysics` outputs and writing `NavTarget` / `NavQueryRequest` before the next `NavPreUpdate`).
+  3. Implement `Component::AIBlackboard` — a fixed-capacity typed key/value store (`float`, `bool`, `int32_t`, `glm::vec3`, `flecs::entity`) with cached `AIKeyId` lookups (mirroring `AnimationStateMachine::findParam`) and zero per-frame heap allocations.
+  4. Import `Lu::Module::AIModule` in `App::run()`.
+- **Verification:** Headless `examples/ai_phase8_1_core.cpp` verifying `AISense → AIDecide → AIAct` execution order relative to `NavPostUpdate` and `AIBlackboard` read/write/key-caching behavior.
+
+#### Phase 8.2: Perception & Sensors (`AIVisionSensor`, `AIHearingSensor` & `(AIPerceives, target)`)
+- **Goal:** Give AI entities spatial awareness via vision cones, Jolt line-of-sight, hearing radii, and persistent Flecs perception relations.
+- **Tasks:**
+  1. Define `Component::AIVisionSensor` (`range`, `fovDegrees`, `eyeOffset`, `losCheck`, `targetTag`), `Component::AIHearingSensor` (`range`, `minLoudness`), `Component::AINoiseEvent` (one-frame sound pulse with `origin`, `radius`, `loudness`, `source`), and `Component::AIPerceivable` (tag/metadata on detectable entities like the player).
+  2. Implement `AISense` systems evaluating vision cones (distance + dot-product FOV + optional Jolt `PhysicsRay` LOS occlusion) and hearing events, maintaining persistent `(AIPerceives, target)` relations and `Component::AIPerceptionInfo` (`lastSeenPos`, `timeSinceSeen`, `awareness` in `[0, 1]`, `stimulusKind`).
+  3. Sync primary perceived target facts (`target`, `lastKnownTargetPos`, `timeSinceTargetSeen`, `alertLevel`) automatically into `AIBlackboard`.
+- **Verification:** Headless `examples/ai_phase8_2_perception.cpp` testing vision cone FOV/range, wall occlusion via Jolt `PhysicsRay`, `AINoiseEvent` hearing, `(AIPerceives, target)` `OnAdd`/`OnRemove` observers, and awareness decay after losing sight.
+
+#### Phase 8.3: Hybrid HFSM + Utility AI Engine (`AIGraphBuilder` & `AIBrain`)
+- **Goal:** Provide a reusable, data-driven decision engine (mirroring `AnimationGraphBuilder`) where active states are reflected as Flecs tags.
+- **Tasks:**
+  1. Implement `Lu::Core::AILibrary` and fluent `Lu::AIGraphBuilder` supporting:
+     - Named states (and hierarchical parent/child sub-states) bound to Flecs state tags (`AIState::Idle`, `Patrol`, `Investigate`, `Chase`, `Attack`, `Flee`, or custom user tags).
+     - State lifecycle callbacks: `onEnter`, `onUpdate`, `onExit`, and navigation event hooks (`onEvent<NavArrived>`, `onEvent<NavBlocked>`, `onEvent<NavStuck>`).
+     - Utility-scored transitions (`when(...)` predicate + `utility(...)` score + hysteresis margin + `cooldown(seconds)` + `transitionAny(...)`).
+  2. Implement `Component::AIBrain` (`AIBrain::create("GuardAI", evalInterval)`) with staggered `evalInterval` ticking in `AIDecide` (so 100+ agents evaluate brains at 10 Hz while `dtCrowd` steers smoothly every frame) and Flecs 4.1 safe immediate-mode tag transitions (`remove<OldStateTag>()` → `add<NewStateTag>()`).
+  3. Wire `NavArrived` / `NavBlocked` / `NavStuck` observers to dispatch matching `onEvent<T>` handlers on active states.
+- **Verification:** Headless `examples/ai_phase8_3_brain.cpp` verifying `AIGraphBuilder` state tag transitions, utility tie-breaking & cooldowns, staggered `evalInterval`, and `NavArrived` / `NavBlocked` event-driven state changes.
+
+#### Phase 8.4: Tactical Navigation Integration, Squad Alerts & 3D Guard Showcase
+- **Goal:** Validate the complete `AIModule` + `NavMeshModule` + `PhysicsModule` stack in a full interactive 3D scenario.
+- **Tasks:**
+  1. Add reusable tactical helpers connecting `AIBlackboard` + `NavQuery` (`RandomPointInRadius` for safe flee/patrol points, `Raycast` for cover/line-of-walkability, `PathCost` for flanking) and squad alert propagation (guards spotting the player emit an `AINoiseEvent` alerting nearby squadmates).
+  2. Connect state actions purely to `NavTarget`, `NavQueryFilter`, and `CharacterCapsule` / `AnimationStateMachine` (zero direct Recast/Detour calls from AI code).
+  3. Build an optional `AIDebugModule` (or extend `NavDebugModule`) visualizing guard vision cones and color-coding agents by active `AIState::*` tag.
+- **Verification:** Runnable 3D showcase `examples/main_nav_ai_demo.cpp` featuring patrolling guards that spot a controllable player via vision cones + Jolt LOS, investigate footsteps/noises, chase with crowd avoidance, reroute around a toggleable dynamic gate, flee to a random safe navmesh point when injured, and return to patrol when the player escapes.
 
 ---
 

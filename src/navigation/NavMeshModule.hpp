@@ -460,9 +460,10 @@ struct NavMeshModule {
 
         world.entity(flecs::OnUpdate).depends_on(navPostUpdate);
 
-        world.use(navPreUpdate,  "NavPreUpdate");
-        world.use(navUpdate,     "NavUpdate");
-        world.use(navPostUpdate, "NavPostUpdate");
+        world.use(navPreUpdate,    "NavPreUpdate");
+        world.use(navObstacleSync, "NavObstacleSync");
+        world.use(navUpdate,       "NavUpdate");
+        world.use(navPostUpdate,   "NavPostUpdate");
 
         // ---- Flecs 4.1 Dirty-Tag Observers ---------------------------------
         world.observer<const NavMesh>("NavMeshMarkDirty")
