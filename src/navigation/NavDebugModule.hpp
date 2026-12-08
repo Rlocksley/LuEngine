@@ -48,6 +48,7 @@ struct NavDebugConfig {
     glm::vec4 mudColor{0.70f, 0.45f, 0.20f, 1.0f};
     glm::vec4 waterColor{0.20f, 0.45f, 1.00f, 1.0f};
     glm::vec4 hazardColor{1.00f, 0.20f, 0.20f, 1.0f};
+    glm::vec4 offMeshColor{0.95f, 0.25f, 0.95f, 1.0f};
     glm::vec4 pathColor{1.00f, 0.72f, 0.10f, 1.0f};
 };
 
@@ -61,6 +62,7 @@ namespace Component {
 struct NavDebugHandle {
     std::vector<flecs::entity> edges;
     uint64_t builtVersion{0};
+    uint64_t builtGeometryVersion{0};
 };
 
 struct NavDebugPathHandle {
@@ -160,6 +162,36 @@ inline void spawnSegment(
     outEdges.push_back(root);
 }
 
+inline void updateSegment(
+    flecs::entity root,
+    const glm::vec3& a,
+    const glm::vec3& b,
+    const glm::vec4& color) {
+    const glm::vec3 delta = b - a;
+    const float len = glm::length(delta);
+    Component::Transform t{};
+    if (len < 1e-4f) {
+        t.position = a;
+        t.scale = glm::vec3(0.0f);
+    } else {
+        t.position = a;
+        t.rotation = rotationFromZ(delta / len);
+        t.scale = glm::vec3(1.0f, 1.0f, len);
+    }
+    root.set<Component::Transform>(t);
+
+    Component::Material mat{};
+    mat.albedo = color;
+    mat.ambient = glm::vec4(glm::vec3(color) * 0.6f, color.a);
+    mat.emission = glm::vec4(glm::vec3(color) * 0.35f, 0.0f);
+    mat.roughness = 1.0f;
+    root.children([&](flecs::entity child) {
+        if (child.has<Component::Mesh>()) {
+            child.set<Component::Material>(mat);
+        }
+    });
+}
+
 inline void rebuildNavMeshDebug(
     flecs::world& world,
     flecs::entity navEntity,
@@ -167,53 +199,81 @@ inline void rebuildNavMeshDebug(
     const Component::NavMeshRuntime& runtime) {
     const auto& cfg = GetNavDebugConfig();
 
-    if (auto* existing = navEntity.try_get_mut<Component::NavDebugHandle>()) {
-        destroyHandle(*existing);
-    }
-
     Component::NavDebugHandle handle;
+    if (auto* existing = navEntity.try_get_mut<Component::NavDebugHandle>()) {
+        handle.edges = std::move(existing->edges);
+    }
     handle.builtVersion = runtime.version;
+    handle.builtGeometryVersion = runtime.geometryVersion;
+
+    struct EdgeSpec {
+        glm::vec3 a;
+        glm::vec3 b;
+        glm::vec4 color;
+    };
+    std::vector<EdgeSpec> desired;
 
     const dtNavMesh* mesh = runtime.navMesh.get();
-    if (!mesh) {
-        navEntity.set<Component::NavDebugHandle>(std::move(handle));
-        return;
-    }
+    if (mesh) {
+        const glm::vec3 lift(0.0f, cfg.yOffset, 0.0f);
+        const int maxTiles = mesh->getMaxTiles();
+        for (int ti = 0; ti < maxTiles && desired.size() < cfg.capacity; ++ti) {
+            const dtMeshTile* tile = mesh->getTile(ti);
+            if (!tile || !tile->header) continue;
 
-    const glm::vec3 lift(0.0f, cfg.yOffset, 0.0f);
-    const int maxTiles = mesh->getMaxTiles();
-    for (int ti = 0; ti < maxTiles; ++ti) {
-        const dtMeshTile* tile = mesh->getTile(ti);
-        if (!tile || !tile->header) continue;
-
-        for (int pi = 0; pi < tile->header->polyCount; ++pi) {
-            const dtPoly& poly = tile->polys[pi];
-            if (poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION) continue;
-
-            const unsigned char area = poly.getArea();
-            for (int vi = 0; vi < poly.vertCount; ++vi) {
-                const int vj = (vi + 1) % poly.vertCount;
-                const unsigned short aIdx = poly.verts[vi];
-                const unsigned short bIdx = poly.verts[vj];
-                const unsigned short nei  = poly.neis[vi];
-                const bool isBoundary = (nei == 0);
-
-                // Deduplicate shared internal edges within the same tile.
-                if (!isBoundary && (nei & DT_EXT_LINK) == 0 && aIdx > bIdx) {
+            for (int pi = 0; pi < tile->header->polyCount && desired.size() < cfg.capacity; ++pi) {
+                const dtPoly& poly = tile->polys[pi];
+                if (poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION) {
+                    const float* va = &tile->verts[poly.verts[0] * 3];
+                    const float* vb = &tile->verts[poly.verts[1] * 3];
+                    desired.push_back({
+                        glm::vec3(va[0], va[1], va[2]) + lift * 2.0f,
+                        glm::vec3(vb[0], vb[1], vb[2]) + lift * 2.0f,
+                        cfg.offMeshColor
+                    });
                     continue;
                 }
 
-                const float* va = &tile->verts[aIdx * 3];
-                const float* vb = &tile->verts[bIdx * 3];
-                const glm::vec3 pA(va[0], va[1], va[2]);
-                const glm::vec3 pB(vb[0], vb[1], vb[2]);
+                const unsigned char area = poly.getArea();
+                for (int vi = 0; vi < poly.vertCount && desired.size() < cfg.capacity; ++vi) {
+                    const int vj = (vi + 1) % poly.vertCount;
+                    const unsigned short aIdx = poly.verts[vi];
+                    const unsigned short bIdx = poly.verts[vj];
+                    const unsigned short nei  = poly.neis[vi];
+                    const bool isBoundary = (nei == 0);
 
-                spawnSegment(world, assets, pA + lift, pB + lift, colorForEdge(area, isBoundary), handle.edges);
-                if (handle.edges.size() >= cfg.capacity) break;
+                    if (!isBoundary && (nei & DT_EXT_LINK) == 0 && aIdx > bIdx) {
+                        continue;
+                    }
+
+                    const float* va = &tile->verts[aIdx * 3];
+                    const float* vb = &tile->verts[bIdx * 3];
+                    desired.push_back({
+                        glm::vec3(va[0], va[1], va[2]) + lift,
+                        glm::vec3(vb[0], vb[1], vb[2]) + lift,
+                        colorForEdge(area, isBoundary)
+                    });
+                }
             }
-            if (handle.edges.size() >= cfg.capacity) break;
         }
-        if (handle.edges.size() >= cfg.capacity) break;
+    }
+
+    // Pool & update edge entities in-place (zero DestroyMesh/CreateMesh churn on dynamic obstacle updates)
+    for (size_t i = 0; i < desired.size(); ++i) {
+        if (i < handle.edges.size() && handle.edges[i].is_alive()) {
+            updateSegment(handle.edges[i], desired[i].a, desired[i].b, desired[i].color);
+        } else {
+            spawnSegment(world, assets, desired[i].a, desired[i].b, desired[i].color, handle.edges);
+        }
+    }
+
+    // Hide any extra pooled edges by collapsing scale to 0
+    for (size_t i = desired.size(); i < handle.edges.size(); ++i) {
+        if (handle.edges[i].is_alive()) {
+            Component::Transform hidden{};
+            hidden.scale = glm::vec3(0.0f);
+            handle.edges[i].set<Component::Transform>(hidden);
+        }
     }
 
     navEntity.set<Component::NavDebugHandle>(std::move(handle));
@@ -357,7 +417,9 @@ struct NavDebugModule {
                         if (!rt || !rt->valid()) continue;
                         flecs::entity e = it.entity(i);
                         const auto* handle = e.try_get<NavDebugHandle>();
-                        if (!handle || handle->builtVersion != rt->version) {
+                        if (!handle ||
+                            handle->builtVersion != rt->version ||
+                            handle->builtGeometryVersion != rt->geometryVersion) {
                             batch.push_back({e, rt});
                         }
                     }

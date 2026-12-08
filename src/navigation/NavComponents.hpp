@@ -46,6 +46,23 @@ enum class NavTargetKind : uint8_t {
     Waypoints,
 };
 
+enum class NavObstacleShape : uint8_t {
+    Cylinder = 0,
+    Box      = 1,
+};
+
+enum class NavVolumeShape : uint8_t {
+    Box      = 0,
+    Cylinder = 1,
+};
+
+enum class NavQueryKind : uint8_t {
+    NearestPoint = 0,
+    Raycast,
+    RandomPointInRadius,
+    PathCost,
+};
+
 namespace Component {
 
 // ---- NavMesh space & surface geometry ---------------------------------------
@@ -74,13 +91,22 @@ struct NavMemberOf {};
 struct NavMeshDirty {};
 struct NavMeshReady {};
 
+// Opaque container keeping DetourTileCache allocator/compressor/mesh-process alive
+// for the lifetime of NavMeshRuntime.
+struct NavTileCacheSupport {
+    virtual ~NavTileCacheSupport() = default;
+};
+
 // Owned runtime state attached to a NavMesh entity once baked.
 // Stored behind std::shared_ptr so Flecs table moves stay O(1) and Phase 7 async swaps are safe.
 struct NavMeshRuntime {
     Core::NavMeshPtr navMesh;
     Core::NavMeshQueryPtr query;
     Core::CrowdPtr crowd;
+    Core::TileCachePtr tileCache;
+    std::shared_ptr<NavTileCacheSupport> tileCacheSupport;
     uint64_t version{0};
+    uint64_t geometryVersion{0}; // increments whenever dtTileCache re-bakes a tile (triggers debug refresh & repath)
     uint32_t tileCount{0};
     uint32_t polyCount{0};
     uint32_t maxAgents{256};
@@ -96,6 +122,65 @@ struct NavMeshState {
     std::shared_ptr<NavMeshRuntime> runtime;
 };
 
+// ---- Dynamic Obstacles, Area Volumes & Off-Mesh Links -----------------------
+
+// Runtime dynamic obstacle carved via DetourTileCache (requires NavMesh::tileSize > 0).
+struct NavObstacle {
+    NavObstacleShape shape{NavObstacleShape::Box};
+    glm::vec3 halfExtents{0.5f, 1.0f, 0.5f}; // Box: halfExtents; Cylinder: x = radius, y = halfHeight
+    bool active{true};
+};
+
+// Runtime handle maintained by NavMeshModule for an active dtTileCache obstacle.
+struct NavObstacleHandle {
+    dtObstacleRef ref{0};
+    flecs::entity navMesh{};
+    uint64_t navVersion{0};
+    std::weak_ptr<NavMeshRuntime> runtime;
+    glm::vec3 lastPos{0.0f};
+    float lastYaw{0.0f};
+    bool wasActive{false};
+};
+
+// Static/bake-time volume overriding the NavArea of walkable spans inside it (Road, Mud, Water, Hazard, Blocked).
+struct NavAreaVolume {
+    NavVolumeShape shape{NavVolumeShape::Box};
+    glm::vec3 halfExtents{2.0f, 1.0f, 2.0f}; // Cylinder: x = radius, y = halfHeight
+    NavArea area{NavArea::Mud};
+};
+
+// Connects two walkable NavMesh points across a gap or height change (jump pad, ladder, drop-down).
+struct NavOffMeshLink {
+    glm::vec3 start{0.0f};
+    glm::vec3 end{0.0f};
+    float radius{0.6f};
+    bool bidirectional{true};
+    NavArea area{NavArea::Jump};
+};
+
+// ---- ECS Spatial Queries (mirroring PhysicsRay / PhysicsRayCast / PhysicsRayHit) ----
+struct NavQuery {}; // Tag enabling execution in NavUpdate
+
+struct NavQueryRequest {
+    NavQueryKind kind{NavQueryKind::NearestPoint};
+    glm::vec3 origin{0.0f};
+    glm::vec3 target{0.0f};                  // Used by Raycast and PathCost
+    float radius{10.0f};                     // Used by RandomPointInRadius
+    glm::vec3 halfExtents{2.5f, 5.0f, 2.5f}; // Nearest-poly search box
+    bool oneShot{false};                     // If true, removes NavQuery tag after populating NavQueryResult
+};
+
+struct NavQueryResult {
+    bool valid{false};
+    bool hit{false};          // Raycast hit NavMesh boundary (fraction < 1.0)
+    bool partial{false};      // PathCost only reached a partial path
+    glm::vec3 point{0.0f};    // NearestPoint / Raycast hit point / RandomPointInRadius
+    glm::vec3 normal{0.0f};   // Raycast boundary normal
+    float fraction{1.0f};     // Raycast hit fraction in [0, 1]
+    float pathCost{0.0f};     // Weighted area cost (PathCost)
+    float pathDistance{0.0f}; // Geometric path length in meters (PathCost)
+};
+
 // Per-agent DetourCrowd registration handle maintained by NavAgentModule.
 struct NavCrowdAgent {
     int index{-1};
@@ -105,6 +190,7 @@ struct NavCrowdAgent {
     bool hasMoveTarget{false};
     glm::vec3 lastRequestedTarget{0.0f};
     float lastAppliedSpeed{0.0f};
+    unsigned char filterSlot{0};
 };
 
 // ---- Agent capability, command & feedback -----------------------------------
@@ -172,6 +258,7 @@ struct NavPath {
     size_t currentTargetWaypoint{0};
     glm::vec3 resolvedGoal{0.0f};
     uint64_t bakedNavVersion{0};
+    uint64_t bakedGeometryVersion{0};
     uint64_t pathVersion{0};
     float repathTimer{0.0f};
     float yaw{0.0f};
@@ -214,6 +301,9 @@ struct NavState {
     float remainingDistance{0.0f};
     float stuckTime{0.0f};
     bool onOffMeshLink{false};
+    glm::vec3 offMeshStart{0.0f};
+    glm::vec3 offMeshEnd{0.0f};
+    NavArea offMeshArea{NavArea::Jump};
 };
 
 // Agent lifecycle tags (for Flecs observers & Game AI state transitions)

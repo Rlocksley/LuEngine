@@ -4,6 +4,8 @@
 #include "FlyingCamera.hpp"
 #include "NavDebugModule.hpp"
 
+#include <iostream>
+#include <memory>
 #include <string>
 
 namespace {
@@ -88,12 +90,12 @@ struct NavCrowdDemoModule {
         spawnBox("WallS", {0.0f,  1.5f, -6.125f}, {1.2f,  3.0f, 7.75f}, {0.65f, 0.26f, 0.22f, 1.0f});
 
         auto spawnUnit = [&](const std::string& name, const glm::vec3& a, const glm::vec3& b, const glm::vec4& color) {
+            // Spawn frozen (no NavTarget until Space is pressed)
             auto u = world.entity(name.c_str())
                 .set<Lu::Component::Transform>(makeTransform(a))
                 .add<Lu::Component::TransformGpu>()
                 .set<Lu::Component::MeshTransform>(makeTransform({0.0f, 0.75f, 0.0f}, {0.0f, 0.0f, 0.0f}, {0.6f, 1.5f, 0.6f}))
                 .set<Lu::Component::NavAgent>({.radius = 0.35f, .maxSpeed = 4.2f, .stoppingDistance = 0.8f, .avoidanceQuality = 3})
-                .set<Lu::Component::NavTarget>(Lu::Component::NavTarget::toPoint(b, 0.0f, 0.8f))
                 .set<CrowdSquadTag>({a, b, true})
                 .add<Lu::Component::NavMemberOf>(nav);
 
@@ -117,11 +119,41 @@ struct NavCrowdDemoModule {
             spawnUnit("Orange_" + std::to_string(i), rightPos, leftPos,  {1.00f, 0.55f, 0.15f, 1.0f});
         }
 
-        // Continuously bounce each unit back across the doorway when it arrives!
+        struct CrowdControlState {
+            bool running{false};
+            bool spaceWasDown{false};
+        };
+        auto ctrl = std::make_shared<CrowdControlState>();
+        auto squadQuery = world.query<const CrowdSquadTag>();
+
+        // Press Space to start / freeze / resume all 40 crowd agents
+        world.system<const Lu::Component::InputState>("CrowdSpaceToggle")
+            .kind(flecs::OnUpdate)
+            .each([ctrl, squadQuery](flecs::entity, const Lu::Component::InputState& input) {
+                const bool spaceDown = input.isKeyDown(Lu::KeyCode::keySpace);
+                if (spaceDown && !ctrl->spaceWasDown) {
+                    ctrl->running = !ctrl->running;
+                    squadQuery.each([&](flecs::entity unit, const CrowdSquadTag& squad) {
+                        if (ctrl->running) {
+                            const glm::vec3 next = squad.headingToB ? squad.pointB : squad.pointA;
+                            unit.set<Lu::Component::NavTarget>(Lu::Component::NavTarget::toPoint(next, 0.0f, 0.8f));
+                        } else {
+                            unit.remove<Lu::Component::NavTarget>();
+                        }
+                    });
+                    std::cout << (ctrl->running ? "[CrowdDemo] STARTED (press Space to freeze)\n"
+                                                : "[CrowdDemo] FROZEN (press Space to resume)\n")
+                              << std::flush;
+                }
+                ctrl->spaceWasDown = spaceDown;
+            });
+
+        // Continuously bounce each unit back across the doorway when it arrives (while running)
         world.observer<CrowdSquadTag>("CrowdBounceOnArrive")
             .event(flecs::OnAdd)
             .with<Lu::Component::NavArrived>()
-            .each([](flecs::entity e, CrowdSquadTag& squad) {
+            .each([ctrl](flecs::entity e, CrowdSquadTag& squad) {
+                if (!ctrl->running) return;
                 squad.headingToB = !squad.headingToB;
                 const glm::vec3 next = squad.headingToB ? squad.pointB : squad.pointA;
                 e.set<Lu::Component::NavTarget>(Lu::Component::NavTarget::toPoint(next, 0.0f, 0.8f));
@@ -132,7 +164,7 @@ struct NavCrowdDemoModule {
 } // namespace
 
 int main() {
-    Lu::App("LuEngine — Phase 5 DetourCrowd Doorway Avoidance (40 Agents)", false, 1280, 720)
+    Lu::App("LuEngine — Phase 5 DetourCrowd (Press SPACE to Start / Freeze)", false, 1280, 720)
         .registerMeshPipe(Lu::GraphicsPipelineConfig{
             .name           = "MeshPipe::Simple",
             .capacity       = 4096,

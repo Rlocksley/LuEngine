@@ -74,7 +74,10 @@ inline void syncStatusTags(flecs::entity e, NavStatus status, bool stuck) {
     if (stuck       != e.has<Component::NavStuck>())   { if (stuck)       e.add<Component::NavStuck>();   else e.remove<Component::NavStuck>(); }
 }
 
-inline dtCrowdAgentParams makeCrowdParams(const Component::NavAgent& agent, float effectiveSpeed) {
+inline dtCrowdAgentParams makeCrowdParams(
+    const Component::NavAgent& agent,
+    float effectiveSpeed,
+    unsigned char filterSlot = 0) {
     dtCrowdAgentParams p{};
     p.radius = std::max(agent.radius, 0.05f);
     p.height = std::max(agent.height, 0.2f);
@@ -84,7 +87,7 @@ inline dtCrowdAgentParams makeCrowdParams(const Component::NavAgent& agent, floa
     p.pathOptimizationRange = p.radius * 30.0f;
     p.separationWeight = std::max(agent.separationWeight, 0.0f);
     p.obstacleAvoidanceType = std::min<unsigned char>(agent.avoidanceQuality, 3);
-    p.queryFilterType = 0;
+    p.queryFilterType = std::min<unsigned char>(filterSlot, static_cast<unsigned char>(DT_CROWD_MAX_QUERY_FILTER_TYPE - 1));
     p.updateFlags = DT_CROWD_ANTICIPATE_TURNS |
                     DT_CROWD_OPTIMIZE_VIS |
                     DT_CROWD_OPTIMIZE_TOPO |
@@ -93,6 +96,23 @@ inline dtCrowdAgentParams makeCrowdParams(const Component::NavAgent& agent, floa
         p.updateFlags |= DT_CROWD_OBSTACLE_AVOIDANCE;
     }
     return p;
+}
+
+inline unsigned char configureCrowdFilterSlot(
+    dtCrowd& crowd,
+    flecs::entity e,
+    const Component::NavQueryFilter* filter) {
+    if (!filter) return 0;
+    // Map entity into one of DetourCrowd's custom filter slots [1..15]
+    const unsigned char slot = static_cast<unsigned char>(1u + (e.id() % (DT_CROWD_MAX_QUERY_FILTER_TYPE - 1)));
+    if (dtQueryFilter* dtF = crowd.getEditableFilter(slot)) {
+        dtF->setIncludeFlags(filter->includeFlags);
+        dtF->setExcludeFlags(filter->excludeFlags);
+        for (size_t i = 0; i < filter->areaCosts.size(); ++i) {
+            dtF->setAreaCost(static_cast<int>(i), std::max(filter->areaCosts[i], 0.01f));
+        }
+    }
+    return slot;
 }
 
 inline void unregisterCrowdAgent(Component::NavCrowdAgent& ca) {
@@ -284,13 +304,14 @@ struct NavAgentModule {
                     const float effectiveSpeed = (target && target->desiredSpeed > 0.0f)
                         ? std::min(target->desiredSpeed, agent->maxSpeed)
                         : agent->maxSpeed;
+                    const unsigned char filterSlot = configureCrowdFilterSlot(*rt.crowd, e, filter);
 
                     // Register or re-register when NavMesh changed or rebuilt
                     if (crowdAgent->index < 0 ||
                         crowdAgent->navMesh != navEntity ||
                         crowdAgent->navVersion != rt.version) {
                         unregisterCrowdAgent(*crowdAgent);
-                        const dtCrowdAgentParams params = makeCrowdParams(*agent, effectiveSpeed);
+                        const dtCrowdAgentParams params = makeCrowdParams(*agent, effectiveSpeed, filterSlot);
                         const int idx = rt.crowd->addAgent(&tf->position.x, &params);
                         if (idx >= 0) {
                             crowdAgent->index = idx;
@@ -299,11 +320,15 @@ struct NavAgentModule {
                             crowdAgent->runtime = rtPtr;
                             crowdAgent->hasMoveTarget = false;
                             crowdAgent->lastAppliedSpeed = effectiveSpeed;
+                            crowdAgent->filterSlot = filterSlot;
                         }
-                    } else if (wasDirty || std::fabs(crowdAgent->lastAppliedSpeed - effectiveSpeed) > 1e-3f) {
-                        const dtCrowdAgentParams params = makeCrowdParams(*agent, effectiveSpeed);
+                    } else if (wasDirty ||
+                               std::fabs(crowdAgent->lastAppliedSpeed - effectiveSpeed) > 1e-3f ||
+                               crowdAgent->filterSlot != filterSlot) {
+                        const dtCrowdAgentParams params = makeCrowdParams(*agent, effectiveSpeed, filterSlot);
                         rt.crowd->updateAgentParameters(crowdAgent->index, &params);
                         crowdAgent->lastAppliedSpeed = effectiveSpeed;
+                        crowdAgent->filterSlot = filterSlot;
                     }
 
                     if (crowdAgent->index < 0) {
@@ -344,9 +369,10 @@ struct NavAgentModule {
                         continue;
                     }
 
-                    // If already Arrived or Blocked and target/navmesh did not change, hold state
+                    // If already Arrived or Blocked and target/navmesh/tilecache did not change, hold state
                     // (don't re-request or re-fire NavArrived / NavBlocked every frame).
-                    if (!wasDirty &&
+                    const bool tileCacheChanged = (path->bakedGeometryVersion != rt.geometryVersion);
+                    if (!wasDirty && !tileCacheChanged &&
                         (state->status == NavStatus::Arrived || state->status == NavStatus::Blocked) &&
                         path->bakedNavVersion == rt.version) {
                         const float finalAccept = std::max(target->acceptanceRadius, agent->stoppingDistance);
@@ -360,6 +386,7 @@ struct NavAgentModule {
                     // Decide whether to (re)request move target
                     path->repathTimer += dt;
                     bool needRequest = wasDirty ||
+                        tileCacheChanged ||
                         (path->bakedNavVersion != rt.version) ||
                         !crowdAgent->hasMoveTarget;
 
@@ -379,6 +406,7 @@ struct NavAgentModule {
 
                         NavPathResult res = NavPathfinder::findStraightPath(rt, startPos, goal, filter);
                         path->bakedNavVersion = rt.version;
+                        path->bakedGeometryVersion = rt.geometryVersion;
                         path->resolvedGoal = goal;
                         path->repathTimer = 0.0f;
 
@@ -483,7 +511,10 @@ struct NavAgentModule {
                         continue;
                     }
 
-                    // Extract crowd avoidance velocity
+                    // Extract crowd avoidance velocity & off-mesh link state
+                    const bool onOffMesh = (ag->state == DT_CROWDAGENT_STATE_OFFMESH);
+                    state->onOffMeshLink = onOffMesh;
+
                     glm::vec3 vel(ag->vel[0], 0.0f, ag->vel[2]);
                     if (glm::length(vel) < 1e-3f) {
                         vel = glm::vec3(ag->dvel[0], 0.0f, ag->dvel[2]);
@@ -491,7 +522,9 @@ struct NavAgentModule {
                     const float velLen = glm::length(vel);
                     const glm::vec3 dir = velLen > 1e-4f ? (vel / velLen) : glm::vec3(0.0f);
 
-                    state->status = path->partial ? NavStatus::PartialPath : NavStatus::Moving;
+                    state->status = onOffMesh
+                        ? NavStatus::OffMeshLink
+                        : (path->partial ? NavStatus::PartialPath : NavStatus::Moving);
                     state->desiredVelocity = vel;
                     state->remainingDistance = distToGoal;
                     if (ag->ncorners > 0) {
@@ -501,7 +534,10 @@ struct NavAgentModule {
                     }
 
                     if (capsule) {
-                        if (velLen > 1e-3f) {
+                        if (onOffMesh) {
+                            capsule->stop();
+                            capsule->teleport(glm::vec3(ag->npos[0], ag->npos[1], ag->npos[2]));
+                        } else if (velLen > 1e-3f) {
                             const bool wantsRun = velLen > (capsule->maxWalkSpeed * 1.05f);
                             capsule->setMove(dir, wantsRun);
                             const float targetYaw = std::atan2(dir.x, dir.z);
