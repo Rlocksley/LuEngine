@@ -278,7 +278,14 @@ namespace Lu
             vkGetPhysicalDeviceSurfacePresentModesKHR
             (vkPhysicalDevice, vkSurfaceKHR, &numberPresentModes, modes.data());
 
+            // Prefer tear-free low-latency MAILBOX when supported; fall back to guaranteed FIFO.
             vkPresentModeKHR = VK_PRESENT_MODE_FIFO_KHR;
+            for (const VkPresentModeKHR mode : modes) {
+                if (mode == VK_PRESENT_MODE_MAILBOX_KHR) {
+                    vkPresentModeKHR = VK_PRESENT_MODE_MAILBOX_KHR;
+                    break;
+                }
+            }
         }
 
         void getVkPhysicalDeviceProperties()

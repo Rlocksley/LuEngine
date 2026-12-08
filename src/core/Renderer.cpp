@@ -55,7 +55,7 @@ namespace Lu{
         }
 
         void Renderer::run(FramerateMonitor& framerateMonitor) {
-            while (Core::isRunning.load(std::memory_order_relaxed) && Core::updateCore()) {
+            while (Core::isRunning.load(std::memory_order_relaxed)) {
                 // Reuse the command buffer and frame-indexed resources only
                 // after this frame slot's previous submission has completed.
                 command[frameIndex].waitForFence();
@@ -63,7 +63,12 @@ namespace Lu{
                 if(acquireResult == VK_ERROR_OUT_OF_DATE_KHR)
                 {
                     recreateSwapchain();
+                    if (!Core::updateCore()) break;
                     continue;
+                }
+                // Poll OS/GLFW input right after VSync/acquire so input isn't aged by a full frame wait.
+                if (!Core::updateCore()) {
+                    break;
                 }
                 processEcsRequests();
                 record();

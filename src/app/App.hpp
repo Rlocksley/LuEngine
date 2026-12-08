@@ -1,5 +1,15 @@
 #pragma once
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "Global.hpp"
 #include "Constant.hpp"
 #include "Core.hpp"
@@ -421,23 +431,61 @@ namespace Lu{
 
             // flecs ecs thread
             std::thread ecsThread([&](){
-                std::chrono::duration<double> targetFrameTime(1.0 / Core::MAX_FRAMES_PER_SECOND_ECS);
+                using Clock = std::chrono::steady_clock;
+                const auto targetFrameTime = std::chrono::duration_cast<Clock::duration>(
+                    std::chrono::duration<double>(1.0 / Core::MAX_FRAMES_PER_SECOND_ECS));
 
+                #ifdef _WIN32
+                HANDLE hiResTimer = CreateWaitableTimerExW(
+                    nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+                #endif
+
+                auto nextDeadline = Clock::now();
                 while (Core::isRunning.load(std::memory_order_relaxed)) {
-                    auto frameStart = std::chrono::high_resolution_clock::now();
-                    
+                    nextDeadline += targetFrameTime;
+
                     if(!world->progress()){
                         break;
                     }
                     framerateMonitor.recordEcsFrame();
 
-                    // Sleep for the remaining ECS frame budget.
-                    auto frameEnd = std::chrono::high_resolution_clock::now();
-                    auto elapsed  = frameEnd - frameStart;
-                    if (elapsed < targetFrameTime) {
-                        std::this_thread::sleep_for(targetFrameTime - elapsed);
+                    const auto now = Clock::now();
+                    if (now > nextDeadline + targetFrameTime) {
+                        // Fell behind (e.g. heavy load / breakpoint); resync without burst catch-up.
+                        nextDeadline = now;
+                        continue;
+                    }
+
+                    // Hybrid high-resolution sleep + short yield spin to avoid Windows' 15.6ms sleep_for granularity.
+                    const auto spinMargin = std::chrono::microseconds(600);
+                    if (now + spinMargin < nextDeadline) {
+                        const auto sleepDuration = (nextDeadline - now) - spinMargin;
+                        #ifdef _WIN32
+                        if (hiResTimer) {
+                            const auto hundredNs = std::chrono::duration_cast<std::chrono::nanoseconds>(sleepDuration).count() / 100;
+                            if (hundredNs > 0) {
+                                LARGE_INTEGER li{};
+                                li.QuadPart = -hundredNs;
+                                SetWaitableTimer(hiResTimer, &li, 0, nullptr, nullptr, FALSE);
+                                WaitForSingleObject(hiResTimer, INFINITE);
+                            }
+                        } else {
+                            std::this_thread::sleep_for(sleepDuration);
+                        }
+                        #else
+                        std::this_thread::sleep_for(sleepDuration);
+                        #endif
+                    }
+                    while (Clock::now() < nextDeadline) {
+                        std::this_thread::yield();
                     }
                 }
+
+                #ifdef _WIN32
+                if (hiResTimer) {
+                    CloseHandle(hiResTimer);
+                }
+                #endif
                 
                 if(Core::isRunning.load(std::memory_order_relaxed)){
                     Core::isRunning.store(false, std::memory_order_relaxed);
