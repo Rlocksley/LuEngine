@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -118,6 +119,10 @@ struct BuildingManagerState {
     flecs::entity                   ghostPipeline{};
     flecs::entity                   floorEntity{};
     uint32_t                        nextBuildingId{1u};
+
+    // Economy hooks wired by StrategyEconomyModule (Phase 5+)
+    std::function<bool(flecs::world&, Faction, int32_t, int32_t, int32_t)>                canAffordBuilding{};
+    std::function<void(flecs::world&, Faction, int32_t, int32_t, int32_t, flecs::entity)> onBuildingPlaced{};
 };
 
 inline glm::vec3 factionBannerColor(Faction f) {
@@ -613,6 +618,7 @@ struct StrategyBuildingModule {
         // Spawn Starter Settlements (SW Player Stronghold & NE Enemy Stronghold)
         spawnPlacedBuilding(world, bm, static_cast<uint32_t>(BuildingType::TownHall),   Faction::Player, kPlayerBasePos + glm::vec3(-2.5f, 0.f,  1.5f), glm::radians( 45.0f), false);
         spawnPlacedBuilding(world, bm, static_cast<uint32_t>(BuildingType::Cottage),    Faction::Player, kPlayerBasePos + glm::vec3(-8.5f, 0.f, -2.5f), glm::radians( 45.0f), false);
+        spawnPlacedBuilding(world, bm, static_cast<uint32_t>(BuildingType::Barracks),   Faction::Player, kPlayerBasePos + glm::vec3( 5.5f, 0.f,  5.5f), glm::radians( 45.0f), false);
         spawnPlacedBuilding(world, bm, static_cast<uint32_t>(BuildingType::Watchtower), Faction::Player, kPlayerBasePos + glm::vec3( 7.5f, 0.f, -7.5f), glm::radians( 45.0f), false);
 
         spawnPlacedBuilding(world, bm, static_cast<uint32_t>(BuildingType::TownHall),   Faction::Enemy,  kEnemyBasePos  + glm::vec3( 2.5f, 0.f, -1.5f), glm::radians(-135.0f), false);
@@ -757,6 +763,11 @@ struct StrategyBuildingModule {
                             }
                         }
 
+                        if (!blocked && bm.canAffordBuilding &&
+                            !bm.canAffordBuilding(w, Faction::Player, bp.costWood, bp.costStone, bp.costGold)) {
+                            blocked = true;
+                        }
+
                         if (bm.ghostBlocked != blocked) {
                             bm.ghostBlocked = blocked;
                             for (size_t i = 0; i < bm.ghostParts.size() && i < bp.parts.size(); ++i) {
@@ -782,8 +793,11 @@ struct StrategyBuildingModule {
 
                         // Left-Click to place a new Construction Site!
                         if (!blocked && input.wasMouseButtonPressedThisFrame(Lu::MouseButton::mouseLeft)) {
-                            spawnPlacedBuilding(w, bm, bm.currentBlueprint, Faction::Player,
-                                                bm.ghostBasePos, bm.ghostYawRadians, true);
+                            flecs::entity site = spawnPlacedBuilding(w, bm, bm.currentBlueprint, Faction::Player,
+                                                                     bm.ghostBasePos, bm.ghostYawRadians, true);
+                            if (bm.onBuildingPlaced) {
+                                bm.onBuildingPlaced(w, Faction::Player, bp.costWood, bp.costStone, bp.costGold, site);
+                            }
                         }
                     } else {
                         for (auto& gp : bm.ghostParts) {
