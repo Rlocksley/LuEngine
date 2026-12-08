@@ -63,9 +63,11 @@ inline bool rebuildNavMeshNow(flecs::world& world, flecs::entity navEntity) {
         auto rt = std::make_shared<Component::NavMeshRuntime>();
         rt->navMesh   = std::move(built.navMesh);
         rt->query     = std::move(built.query);
+        rt->crowd     = std::move(built.crowd);
         rt->version   = nextVersion;
         rt->tileCount = built.tileCount;
         rt->polyCount = built.polyCount;
+        rt->maxAgents = built.maxAgents;
         rt->boundsMin = built.boundsMin;
         rt->boundsMax = built.boundsMax;
 

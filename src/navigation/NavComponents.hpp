@@ -79,9 +79,11 @@ struct NavMeshReady {};
 struct NavMeshRuntime {
     Core::NavMeshPtr navMesh;
     Core::NavMeshQueryPtr query;
+    Core::CrowdPtr crowd;
     uint64_t version{0};
     uint32_t tileCount{0};
     uint32_t polyCount{0};
+    uint32_t maxAgents{256};
     glm::vec3 boundsMin{0.0f};
     glm::vec3 boundsMax{0.0f};
 
@@ -92,6 +94,17 @@ struct NavMeshRuntime {
 
 struct NavMeshState {
     std::shared_ptr<NavMeshRuntime> runtime;
+};
+
+// Per-agent DetourCrowd registration handle maintained by NavAgentModule.
+struct NavCrowdAgent {
+    int index{-1};
+    flecs::entity navMesh{};
+    uint64_t navVersion{0};
+    std::weak_ptr<NavMeshRuntime> runtime;
+    bool hasMoveTarget{false};
+    glm::vec3 lastRequestedTarget{0.0f};
+    float lastAppliedSpeed{0.0f};
 };
 
 // ---- Agent capability, command & feedback -----------------------------------

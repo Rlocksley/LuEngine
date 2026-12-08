@@ -9,8 +9,11 @@
 #include "CharacterCapsule.hpp"
 #include "component/Transform.hpp"
 
+#include <DetourCrowd.h>
+
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 #include <vector>
 
 namespace Lu::Navigation {
@@ -71,13 +74,39 @@ inline void syncStatusTags(flecs::entity e, NavStatus status, bool stuck) {
     if (stuck       != e.has<Component::NavStuck>())   { if (stuck)       e.add<Component::NavStuck>();   else e.remove<Component::NavStuck>(); }
 }
 
-inline float computeRemainingDistance(const glm::vec3& pos, const Component::NavPath& path) {
-    if (!path.valid()) return 0.0f;
-    float total = horizDist(pos, path.corners[path.currentCorner]);
-    for (size_t i = path.currentCorner; i + 1 < path.corners.size(); ++i) {
-        total += horizDist(path.corners[i], path.corners[i + 1]);
+inline dtCrowdAgentParams makeCrowdParams(const Component::NavAgent& agent, float effectiveSpeed) {
+    dtCrowdAgentParams p{};
+    p.radius = std::max(agent.radius, 0.05f);
+    p.height = std::max(agent.height, 0.2f);
+    p.maxAcceleration = std::max(agent.maxAcceleration, 0.5f);
+    p.maxSpeed = std::max(effectiveSpeed, 0.05f);
+    p.collisionQueryRange = p.radius * 12.0f;
+    p.pathOptimizationRange = p.radius * 30.0f;
+    p.separationWeight = std::max(agent.separationWeight, 0.0f);
+    p.obstacleAvoidanceType = std::min<unsigned char>(agent.avoidanceQuality, 3);
+    p.queryFilterType = 0;
+    p.updateFlags = DT_CROWD_ANTICIPATE_TURNS |
+                    DT_CROWD_OPTIMIZE_VIS |
+                    DT_CROWD_OPTIMIZE_TOPO |
+                    DT_CROWD_SEPARATION;
+    if (agent.avoidanceQuality > 0) {
+        p.updateFlags |= DT_CROWD_OBSTACLE_AVOIDANCE;
     }
-    return total;
+    return p;
+}
+
+inline void unregisterCrowdAgent(Component::NavCrowdAgent& ca) {
+    if (ca.index >= 0) {
+        if (auto rt = ca.runtime.lock(); rt && rt->crowd) {
+            rt->crowd->removeAgent(ca.index);
+        }
+    }
+    ca.index = -1;
+    ca.navMesh = flecs::entity{};
+    ca.navVersion = 0;
+    ca.runtime.reset();
+    ca.hasMoveTarget = false;
+    ca.lastAppliedSpeed = 0.0f;
 }
 
 inline bool resolveGoalPoint(
@@ -117,9 +146,9 @@ inline bool resolveGoalPoint(
 
 namespace Lu::Module {
 
-// Manages NavAgent pathfinding (dtNavMeshQuery::findPath + findStraightPath),
-// lifecycle tags (NavMoving / NavArrived / NavBlocked / NavStuck), and
-// locomotion bridges for both DirectTransform and Jolt CharacterCapsule.
+// Manages NavAgent pathfinding, DetourCrowd RVO local avoidance, lifecycle tags
+// (NavMoving / NavArrived / NavBlocked / NavStuck), and locomotion bridges for
+// both DirectTransform and Jolt CharacterCapsule.
 struct NavAgentModule {
     explicit NavAgentModule(flecs::world& world) {
         using namespace Component;
@@ -133,11 +162,17 @@ struct NavAgentModule {
         world.component<NavQueryFilter>();
         world.component<NavState>();
         world.component<NavPath>();
+        world.component<NavCrowdAgent>();
         world.component<NavAgentDirty>();
         world.component<NavMoving>();
         world.component<NavArrived>();
         world.component<NavBlocked>();
         world.component<NavStuck>();
+
+        // Always remove agent from dtCrowd when NavCrowdAgent is removed or entity is destructed.
+        world.component<NavCrowdAgent>().on_remove([](flecs::entity, NavCrowdAgent& ca) {
+            unregisterCrowdAgent(ca);
+        });
 
         const flecs::entity navUpdate     = world.lookup("NavUpdate");
         const flecs::entity navPostUpdate = world.lookup("NavPostUpdate");
@@ -172,6 +207,7 @@ struct NavAgentModule {
         world.observer<const NavAgent>("NavAgentCleanup")
             .event(flecs::OnRemove)
             .each([](flecs::entity e, const NavAgent&) {
+                e.remove<NavCrowdAgent>();
                 e.remove<NavState>();
                 e.remove<NavPath>();
                 e.remove<NavAgentDirty>();
@@ -181,7 +217,7 @@ struct NavAgentModule {
                 e.remove<NavStuck>();
             });
 
-        // ---- NavUpdate: pathing + steering + CharacterCapsule input --------
+        // ---- NavUpdate: crowd sync, target requests, dtCrowd::update, capsule input ----
         world.system<const NavAgent, const Lu::Component::Transform>("NavAgentUpdate")
             .kind(navUpdate)
             .immediate()
@@ -195,24 +231,27 @@ struct NavAgentModule {
                 }
 
                 flecs::world w = it.world();
+                std::vector<std::shared_ptr<NavMeshRuntime>> activeCrowds;
+                std::unordered_set<const NavMeshRuntime*> seenCrowds;
+
+                // ---- Pass 1: register agents in dtCrowd & issue move targets ----
                 for (flecs::entity e : agents) {
                     if (!e.is_alive()) continue;
 
-                    // Perform structural mutations BEFORE acquiring component pointers
-                    // (in immediate mode, add/remove/set moves the entity between Flecs tables).
-                    if (!e.has<NavState>()) e.set<NavState>({});
-                    if (!e.has<NavPath>())  e.set<NavPath>({});
+                    // Structural mutations FIRST before acquiring component pointers.
+                    if (!e.has<NavState>())      e.set<NavState>({});
+                    if (!e.has<NavPath>())       e.set<NavPath>({});
+                    if (!e.has<NavCrowdAgent>()) e.set<NavCrowdAgent>({});
 
                     const bool wasDirty = e.has<NavAgentDirty>();
-                    if (wasDirty) {
-                        e.remove<NavAgentDirty>();
-                    }
+                    if (wasDirty) e.remove<NavAgentDirty>();
 
                     const auto* agent  = e.try_get<NavAgent>();
                     const auto* tf     = e.try_get<Lu::Component::Transform>();
                     auto* state        = e.try_get_mut<NavState>();
                     auto* path         = e.try_get_mut<NavPath>();
-                    if (!agent || !tf || !state || !path) continue;
+                    auto* crowdAgent   = e.try_get_mut<NavCrowdAgent>();
+                    if (!agent || !tf || !state || !path || !crowdAgent) continue;
 
                     const auto* target = e.try_get<NavTarget>();
                     const auto* filter = e.try_get<NavQueryFilter>();
@@ -224,8 +263,63 @@ struct NavAgentModule {
                         path->repathTimer = 0.0f;
                     }
 
-                    // No active target -> Idle
+                    // Resolve NavMesh + dtCrowd runtime
+                    const flecs::entity navEntity = resolveNavMeshForAgent(w, e);
+                    const auto* navState = navEntity ? navEntity.try_get<NavMeshState>() : nullptr;
+                    if (!navState || !navState->runtime || !navState->runtime->valid() || !navState->runtime->crowd) {
+                        unregisterCrowdAgent(*crowdAgent);
+                        state->status = NavStatus::NoNavMesh;
+                        state->desiredVelocity = glm::vec3(0.0f);
+                        if (capsule) capsule->stop();
+                        syncStatusTags(e, state->status, false);
+                        continue;
+                    }
+                    const std::shared_ptr<NavMeshRuntime>& rtPtr = navState->runtime;
+                    const NavMeshRuntime& rt = *rtPtr;
+
+                    if (seenCrowds.insert(rtPtr.get()).second) {
+                        activeCrowds.push_back(rtPtr);
+                    }
+
+                    const float effectiveSpeed = (target && target->desiredSpeed > 0.0f)
+                        ? std::min(target->desiredSpeed, agent->maxSpeed)
+                        : agent->maxSpeed;
+
+                    // Register or re-register when NavMesh changed or rebuilt
+                    if (crowdAgent->index < 0 ||
+                        crowdAgent->navMesh != navEntity ||
+                        crowdAgent->navVersion != rt.version) {
+                        unregisterCrowdAgent(*crowdAgent);
+                        const dtCrowdAgentParams params = makeCrowdParams(*agent, effectiveSpeed);
+                        const int idx = rt.crowd->addAgent(&tf->position.x, &params);
+                        if (idx >= 0) {
+                            crowdAgent->index = idx;
+                            crowdAgent->navMesh = navEntity;
+                            crowdAgent->navVersion = rt.version;
+                            crowdAgent->runtime = rtPtr;
+                            crowdAgent->hasMoveTarget = false;
+                            crowdAgent->lastAppliedSpeed = effectiveSpeed;
+                        }
+                    } else if (wasDirty || std::fabs(crowdAgent->lastAppliedSpeed - effectiveSpeed) > 1e-3f) {
+                        const dtCrowdAgentParams params = makeCrowdParams(*agent, effectiveSpeed);
+                        rt.crowd->updateAgentParameters(crowdAgent->index, &params);
+                        crowdAgent->lastAppliedSpeed = effectiveSpeed;
+                    }
+
+                    if (crowdAgent->index < 0) {
+                        state->status = NavStatus::Blocked;
+                        state->desiredVelocity = glm::vec3(0.0f);
+                        if (capsule) capsule->stop();
+                        syncStatusTags(e, state->status, false);
+                        continue;
+                    }
+
+                    // No active target -> Idle & resetMoveTarget
                     if (!target || target->kind == NavTargetKind::None) {
+                        if (crowdAgent->hasMoveTarget) {
+                            rt.crowd->resetMoveTarget(crowdAgent->index);
+                            crowdAgent->hasMoveTarget = false;
+                        }
                         if (!path->corners.empty()) path->clear();
                         state->status = NavStatus::Idle;
                         state->desiredVelocity = glm::vec3(0.0f);
@@ -236,20 +330,12 @@ struct NavAgentModule {
                         continue;
                     }
 
-                    // Resolve NavMesh runtime
-                    const flecs::entity navEntity = resolveNavMeshForAgent(w, e);
-                    const auto* navState = navEntity ? navEntity.try_get<NavMeshState>() : nullptr;
-                    if (!navState || !navState->runtime || !navState->runtime->valid()) {
-                        state->status = NavStatus::NoNavMesh;
-                        state->desiredVelocity = glm::vec3(0.0f);
-                        if (capsule) capsule->stop();
-                        syncStatusTags(e, state->status, false);
-                        continue;
-                    }
-                    const NavMeshRuntime& rt = *navState->runtime;
-
                     glm::vec3 goal(0.0f);
                     if (!resolveGoalPoint(*target, *path, goal)) {
+                        if (crowdAgent->hasMoveTarget) {
+                            rt.crowd->resetMoveTarget(crowdAgent->index);
+                            crowdAgent->hasMoveTarget = false;
+                        }
                         if (!path->corners.empty()) path->clear();
                         state->status = NavStatus::Blocked;
                         state->desiredVelocity = glm::vec3(0.0f);
@@ -258,26 +344,47 @@ struct NavAgentModule {
                         continue;
                     }
 
-                    // Determine if a new path must be computed
-                    path->repathTimer += dt;
-                    bool needRepath = wasDirty ||
-                        (path->bakedNavVersion != rt.version) ||
-                        !path->valid();
+                    // If already Arrived or Blocked and target/navmesh did not change, hold state
+                    // (don't re-request or re-fire NavArrived / NavBlocked every frame).
+                    if (!wasDirty &&
+                        (state->status == NavStatus::Arrived || state->status == NavStatus::Blocked) &&
+                        path->bakedNavVersion == rt.version) {
+                        const float finalAccept = std::max(target->acceptanceRadius, agent->stoppingDistance);
+                        const bool targetMovedAway = (target->kind == NavTargetKind::Entity) &&
+                            (horizDist(goal, tf->position) > finalAccept + target->repathDistanceThreshold);
+                        if (!targetMovedAway) {
+                            continue;
+                        }
+                    }
 
-                    if (!needRepath && target->kind == NavTargetKind::Entity &&
+                    // Decide whether to (re)request move target
+                    path->repathTimer += dt;
+                    bool needRequest = wasDirty ||
+                        (path->bakedNavVersion != rt.version) ||
+                        !crowdAgent->hasMoveTarget;
+
+                    if (!needRequest && target->kind == NavTargetKind::Entity &&
                         path->repathTimer >= std::max(target->repathInterval, 0.02f)) {
-                        if (horizDist(goal, path->resolvedGoal) >= target->repathDistanceThreshold) {
-                            needRepath = true;
+                        if (horizDist(goal, crowdAgent->lastRequestedTarget) >= target->repathDistanceThreshold) {
+                            needRequest = true;
                         }
                         path->repathTimer = 0.0f;
                     }
 
-                    if (needRepath) {
-                        NavPathResult res = NavPathfinder::findStraightPath(rt, tf->position, goal, filter);
+                    if (needRequest) {
+                        const dtCrowdAgent* curAg = rt.crowd->getAgent(crowdAgent->index);
+                        const glm::vec3 startPos = (curAg && curAg->active)
+                            ? glm::vec3(curAg->npos[0], curAg->npos[1], curAg->npos[2])
+                            : tf->position;
+
+                        NavPathResult res = NavPathfinder::findStraightPath(rt, startPos, goal, filter);
                         path->bakedNavVersion = rt.version;
                         path->resolvedGoal = goal;
                         path->repathTimer = 0.0f;
+
                         if (!res.found || res.corners.empty()) {
+                            rt.crowd->resetMoveTarget(crowdAgent->index);
+                            crowdAgent->hasMoveTarget = false;
                             path->clear();
                             state->status = NavStatus::Blocked;
                             state->desiredVelocity = glm::vec3(0.0f);
@@ -286,32 +393,71 @@ struct NavAgentModule {
                             syncStatusTags(e, state->status, false);
                             continue;
                         }
+
+                        const dtQueryFilter dtFilter = NavPathfinder::buildFilter(filter);
+                        const float ext[3] = {2.5f, 5.0f, 2.5f};
+                        dtPolyRef endRef = 0;
+                        float nearestEnd[3]{};
+                        if (dtStatusSucceed(rt.query->findNearestPoly(&res.snappedEnd.x, ext, &dtFilter, &endRef, nearestEnd)) && endRef) {
+                            rt.crowd->requestMoveTarget(crowdAgent->index, endRef, nearestEnd);
+                            crowdAgent->hasMoveTarget = true;
+                            crowdAgent->lastRequestedTarget = goal;
+                        }
+
                         path->corners = std::move(res.corners);
                         path->currentCorner = 0;
                         path->partial = res.partial;
                         ++path->pathVersion;
                     }
+                }
 
-                    // Advance through reached intermediate corners
-                    const float finalAccept = std::max(target->acceptanceRadius, agent->stoppingDistance);
-                    const float cornerAccept = std::max(0.15f, agent->radius * 0.6f);
-
-                    while (path->currentCorner + 1 < path->corners.size() &&
-                           horizDist(tf->position, path->corners[path->currentCorner]) <= cornerAccept) {
-                        ++path->currentCorner;
+                // ---- Pass 2: step each active dtCrowd once ---------------------
+                if (dt > 0.0f) {
+                    for (const auto& rtPtr : activeCrowds) {
+                        if (rtPtr && rtPtr->crowd) {
+                            rtPtr->crowd->update(dt, nullptr);
+                        }
                     }
+                }
 
-                    const float distToFinal = computeRemainingDistance(tf->position, *path);
-                    const bool atEndOfPath = (path->currentCorner + 1 >= path->corners.size()) &&
-                                             (horizDist(tf->position, path->corners.back()) <= finalAccept);
+                // ---- Pass 3: read crowd steering, arrival & feed CharacterCapsule ----
+                for (flecs::entity e : agents) {
+                    if (!e.is_alive()) continue;
+                    const auto* agent      = e.try_get<NavAgent>();
+                    const auto* tf         = e.try_get<Lu::Component::Transform>();
+                    const auto* target     = e.try_get<NavTarget>();
+                    auto* state            = e.try_get_mut<NavState>();
+                    auto* path             = e.try_get_mut<NavPath>();
+                    auto* crowdAgent       = e.try_get_mut<NavCrowdAgent>();
+                    if (!agent || !tf || !state || !path || !crowdAgent) continue;
+                    if (!target || target->kind == NavTargetKind::None) continue;
+                    if (crowdAgent->index < 0 || !crowdAgent->hasMoveTarget) continue;
 
-                    if (atEndOfPath) {
+                    auto rtPtr = crowdAgent->runtime.lock();
+                    if (!rtPtr || !rtPtr->crowd) continue;
+                    const dtCrowdAgent* ag = rtPtr->crowd->getAgent(crowdAgent->index);
+                    if (!ag || !ag->active) continue;
+
+                    const bool useCap = usesCharacterCapsule(e, *agent);
+                    auto* capsule     = useCap ? e.try_get_mut<CharacterCapsule>() : nullptr;
+
+                    const glm::vec3 curPos = useCap
+                        ? tf->position
+                        : glm::vec3(ag->npos[0], ag->npos[1], ag->npos[2]);
+
+                    const glm::vec3 finalGoal = path->corners.empty() ? path->resolvedGoal : path->corners.back();
+                    const float finalAccept   = std::max(target->acceptanceRadius, agent->stoppingDistance);
+                    // Partial paths end on a NavMesh boundary edge where crowd radius prevents reaching exact edge.
+                    const float reachAccept   = path->partial ? (finalAccept + agent->radius) : finalAccept;
+                    const float distToGoal    = horizDist(curPos, finalGoal);
+
+                    if (distToGoal <= reachAccept) {
                         if (target->kind == NavTargetKind::Waypoints && !target->waypoints.empty()) {
                             const bool hasNext = (path->currentTargetWaypoint + 1 < target->waypoints.size());
                             if (hasNext || target->loopWaypoints) {
                                 path->currentTargetWaypoint = (path->currentTargetWaypoint + 1) % target->waypoints.size();
+                                crowdAgent->hasMoveTarget = false;
                                 path->clear();
-                                // Will repath immediately on next tick; keep Moving to avoid flicker
                                 state->status = NavStatus::Moving;
                                 state->desiredVelocity = glm::vec3(0.0f);
                                 syncStatusTags(e, state->status, false);
@@ -319,10 +465,15 @@ struct NavAgentModule {
                             }
                         }
 
-                        // If partial path ended far from requested goal -> Blocked, else Arrived
                         const bool unreachablePartial = path->partial &&
-                            (horizDist(path->corners.back(), goal) > finalAccept + agent->radius);
+                            (horizDist(finalGoal, path->resolvedGoal) > finalAccept + agent->radius);
 
+                        rtPtr->crowd->resetMoveTarget(crowdAgent->index);
+                        if (dtCrowdAgent* editAg = rtPtr->crowd->getEditableAgent(crowdAgent->index)) {
+                            editAg->vel[0] = editAg->vel[1] = editAg->vel[2] = 0.0f;
+                            editAg->dvel[0] = editAg->dvel[1] = editAg->dvel[2] = 0.0f;
+                        }
+                        crowdAgent->hasMoveTarget = false;
                         state->status = unreachablePartial ? NavStatus::Blocked : NavStatus::Arrived;
                         state->desiredVelocity = glm::vec3(0.0f);
                         state->remainingDistance = 0.0f;
@@ -332,35 +483,31 @@ struct NavAgentModule {
                         continue;
                     }
 
-                    // Compute desired horizontal velocity toward next corner
-                    const glm::vec3 nextCorner = path->corners[path->currentCorner];
-                    glm::vec3 toCorner = nextCorner - tf->position;
-                    toCorner.y = 0.0f;
-                    const float cornerLen = glm::length(toCorner);
-                    const glm::vec3 dir = cornerLen > 1e-4f ? (toCorner / cornerLen) : glm::vec3(0.0f);
-
-                    float desiredSpeed = (target->desiredSpeed > 0.0f)
-                        ? std::min(target->desiredSpeed, agent->maxSpeed)
-                        : agent->maxSpeed;
-
-                    // Gentle deceleration when approaching final waypoint
-                    const float slowRadius = std::max(finalAccept * 2.0f, 0.8f);
-                    if (distToFinal < slowRadius && slowRadius > 1e-4f) {
-                        const float factor = std::clamp(distToFinal / slowRadius, 0.25f, 1.0f);
-                        desiredSpeed *= factor;
+                    // Extract crowd avoidance velocity
+                    glm::vec3 vel(ag->vel[0], 0.0f, ag->vel[2]);
+                    if (glm::length(vel) < 1e-3f) {
+                        vel = glm::vec3(ag->dvel[0], 0.0f, ag->dvel[2]);
                     }
+                    const float velLen = glm::length(vel);
+                    const glm::vec3 dir = velLen > 1e-4f ? (vel / velLen) : glm::vec3(0.0f);
 
                     state->status = path->partial ? NavStatus::PartialPath : NavStatus::Moving;
-                    state->nextCorner = nextCorner;
-                    state->remainingDistance = distToFinal;
-                    state->desiredVelocity = dir * desiredSpeed;
+                    state->desiredVelocity = vel;
+                    state->remainingDistance = distToGoal;
+                    if (ag->ncorners > 0) {
+                        state->nextCorner = glm::vec3(ag->cornerVerts[0], ag->cornerVerts[1], ag->cornerVerts[2]);
+                    } else {
+                        state->nextCorner = finalGoal;
+                    }
 
                     if (capsule) {
-                        const bool wantsRun = desiredSpeed > (capsule->maxWalkSpeed * 1.05f);
-                        capsule->setMove(dir, wantsRun);
-                        if (cornerLen > 1e-4f) {
+                        if (velLen > 1e-3f) {
+                            const bool wantsRun = velLen > (capsule->maxWalkSpeed * 1.05f);
+                            capsule->setMove(dir, wantsRun);
                             const float targetYaw = std::atan2(dir.x, dir.z);
                             capsule->yaw = moveAngleTowards(capsule->yaw, targetYaw, agent->turnSpeed * dt);
+                        } else {
+                            capsule->stop();
                         }
                     }
 
@@ -368,8 +515,8 @@ struct NavAgentModule {
                 }
             });
 
-        // ---- NavPostUpdate: integrate DirectTransform & sync physics state --
-        world.system<const NavAgent, Lu::Component::Transform, NavState, NavPath>("NavAgentPostUpdate")
+        // ---- NavPostUpdate: write DirectTransform & hybrid-sync CharacterCapsule ----
+        world.system<const NavAgent, Lu::Component::Transform, NavState, NavPath, NavCrowdAgent>("NavAgentPostUpdate")
             .kind(navPostUpdate)
             .immediate()
             .run([](flecs::iter& it) {
@@ -381,44 +528,50 @@ struct NavAgentModule {
                     }
                 }
 
-                flecs::world w = it.world();
                 for (flecs::entity e : agents) {
                     if (!e.is_alive()) continue;
                     const auto* agent = e.try_get<NavAgent>();
                     auto* tf          = e.try_get_mut<Lu::Component::Transform>();
                     auto* state       = e.try_get_mut<NavState>();
                     auto* path        = e.try_get_mut<NavPath>();
-                    if (!agent || !tf || !state || !path) continue;
+                    auto* crowdAgent  = e.try_get_mut<NavCrowdAgent>();
+                    if (!agent || !tf || !state || !path || !crowdAgent) continue;
 
                     const bool isMoving = (state->status == NavStatus::Moving ||
                                            state->status == NavStatus::PartialPath);
                     const bool useCap = usesCharacterCapsule(e, *agent);
+
+                    auto rtPtr = crowdAgent->runtime.lock();
+                    const dtCrowdAgent* ag = (rtPtr && rtPtr->crowd && crowdAgent->index >= 0)
+                        ? rtPtr->crowd->getAgent(crowdAgent->index)
+                        : nullptr;
 
                     if (useCap) {
                         if (const auto* capsule = e.try_get<CharacterCapsule>()) {
                             state->actualVelocity = capsule->velocity;
                             state->speed = capsule->moveSpeed;
                         }
-                    } else if (isMoving && dt > 0.0f) {
-                        const glm::vec3 step = state->desiredVelocity * dt;
-                        tf->position.x += step.x;
-                        tf->position.z += step.z;
-
-                        // Clamp Y to NavMesh surface so agent walks smoothly up ramps & terrain
-                        const flecs::entity navEntity = resolveNavMeshForAgent(w, e);
-                        if (const auto* navState = navEntity ? navEntity.try_get<NavMeshState>() : nullptr) {
-                            if (navState->runtime && navState->runtime->valid()) {
-                                float sampledY = tf->position.y;
-                                if (NavPathfinder::sampleHeight(*navState->runtime, tf->position, sampledY,
-                                                                e.try_get<NavQueryFilter>())) {
-                                    tf->position.y = sampledY;
-                                }
+                        // Hybrid drift sync: if Jolt pushed/blocked the capsule far from dtCrowd,
+                        // snap the crowd agent back to the physical capsule feet.
+                        if (ag && ag->active && rtPtr && rtPtr->crowd) {
+                            const glm::vec3 crowdPos(ag->npos[0], ag->npos[1], ag->npos[2]);
+                            if (horizDist(tf->position, crowdPos) > std::max(agent->radius * 2.0f, 0.75f)) {
+                                const float spd = crowdAgent->lastAppliedSpeed > 0.0f
+                                    ? crowdAgent->lastAppliedSpeed
+                                    : agent->maxSpeed;
+                                rtPtr->crowd->removeAgent(crowdAgent->index);
+                                const dtCrowdAgentParams params = makeCrowdParams(*agent, spd);
+                                crowdAgent->index = rtPtr->crowd->addAgent(&tf->position.x, &params);
+                                crowdAgent->hasMoveTarget = false; // re-request on next NavUpdate
                             }
                         }
-
-                        const float horizSpeed = glm::length(glm::vec2(state->desiredVelocity.x, state->desiredVelocity.z));
-                        if (horizSpeed > 1e-4f) {
-                            const float targetYaw = std::atan2(state->desiredVelocity.x, state->desiredVelocity.z);
+                    } else if (ag && ag->active) {
+                        // DirectTransform: dtCrowd integrates position with RVO avoidance & height clamping
+                        tf->position = glm::vec3(ag->npos[0], ag->npos[1], ag->npos[2]);
+                        const glm::vec3 vel(ag->vel[0], ag->vel[1], ag->vel[2]);
+                        const float horizSpeed = std::hypot(vel.x, vel.z);
+                        if (horizSpeed > 0.05f && dt > 0.0f) {
+                            const float targetYaw = std::atan2(vel.x, vel.z);
                             if (!path->hasYaw) {
                                 path->yaw = targetYaw;
                                 path->hasYaw = true;
@@ -427,8 +580,7 @@ struct NavAgentModule {
                             }
                             tf->rotation = glm::angleAxis(path->yaw, glm::vec3(0.0f, 1.0f, 0.0f));
                         }
-
-                        state->actualVelocity = state->desiredVelocity;
+                        state->actualVelocity = vel;
                         state->speed = horizSpeed;
                     } else {
                         state->actualVelocity = glm::vec3(0.0f);
@@ -436,7 +588,7 @@ struct NavAgentModule {
                     }
 
                     // Stuck detection
-                    const float desiredSpd = glm::length(glm::vec2(state->desiredVelocity.x, state->desiredVelocity.z));
+                    const float desiredSpd = std::hypot(state->desiredVelocity.x, state->desiredVelocity.z);
                     if (isMoving && desiredSpd > 0.2f && state->speed < 0.08f) {
                         state->stuckTime += dt;
                     } else {

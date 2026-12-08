@@ -12,8 +12,10 @@ namespace Lu::Navigation {
 struct NavBuildResult {
     Core::NavMeshPtr navMesh;
     Core::NavMeshQueryPtr query;
+    Core::CrowdPtr crowd;
     uint32_t tileCount{0};
     uint32_t polyCount{0};
+    uint32_t maxAgents{256};
     glm::vec3 boundsMin{0.0f};
     glm::vec3 boundsMax{0.0f};
 

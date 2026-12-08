@@ -60,6 +60,52 @@ unsigned short areaToPolyFlag(unsigned char area) {
     return static_cast<unsigned short>(1u << bit);
 }
 
+Core::CrowdPtr createCrowd(const Component::NavMesh& config, dtNavMesh* navMesh) {
+    if (!navMesh) return nullptr;
+    Core::CrowdPtr crowd(dtAllocCrowd());
+    if (!crowd) return nullptr;
+
+    const int maxAgents = std::max(1, static_cast<int>(config.maxAgents));
+    const float maxRadius = std::max(config.agentRadius * 2.0f, 0.6f);
+    if (!crowd->init(maxAgents, maxRadius, navMesh)) {
+        return nullptr;
+    }
+
+    // Configure 4 obstacle avoidance quality presets (0 = Low .. 3 = High)
+    dtObstacleAvoidanceParams params{};
+    params.velBias = 0.4f;
+    params.weightDesVel = 2.0f;
+    params.weightCurVel = 0.75f;
+    params.weightSide = 0.75f;
+    params.weightToi = 2.5f;
+    params.horizTime = 2.5f;
+    params.gridSize = 33;
+
+    // 0: Low
+    params.adaptiveDivs = 5; params.adaptiveRings = 2; params.adaptiveDepth = 1;
+    crowd->setObstacleAvoidanceParams(0, &params);
+    // 1: Medium
+    params.adaptiveDivs = 5; params.adaptiveRings = 2; params.adaptiveDepth = 2;
+    crowd->setObstacleAvoidanceParams(1, &params);
+    // 2: Good (default)
+    params.adaptiveDivs = 7; params.adaptiveRings = 2; params.adaptiveDepth = 3;
+    crowd->setObstacleAvoidanceParams(2, &params);
+    // 3: High
+    params.adaptiveDivs = 7; params.adaptiveRings = 3; params.adaptiveDepth = 3;
+    crowd->setObstacleAvoidanceParams(3, &params);
+
+    if (dtQueryFilter* filter = crowd->getEditableFilter(0)) {
+        filter->setIncludeFlags(0xFFFF);
+        filter->setExcludeFlags(0);
+        const Component::NavQueryFilter defaultFilter{};
+        for (size_t i = 0; i < defaultFilter.areaCosts.size(); ++i) {
+            filter->setAreaCost(static_cast<int>(i), defaultFilter.areaCosts[i]);
+        }
+    }
+
+    return crowd;
+}
+
 // Rasterizes `verts` / `tris` / `surfaceAreas` into a Detour tile blob.
 // Returns nullptr if the region contains no walkable polygons.
 unsigned char* buildDetourTileData(
@@ -231,10 +277,12 @@ NavBuildResult NavBuilder::buildSingleMesh(
         return result;
     }
 
+    result.crowd = createCrowd(config, navMesh.get());
     result.navMesh = std::move(navMesh);
     result.query = std::move(query);
     result.tileCount = 1;
     result.polyCount = polyCount;
+    result.maxAgents = std::max(1u, config.maxAgents);
     result.boundsMin = geom.boundsMin;
     result.boundsMax = geom.boundsMax;
     return result;
@@ -357,10 +405,12 @@ NavBuildResult NavBuilder::buildTiled(
         return result;
     }
 
+    result.crowd = createCrowd(config, navMesh.get());
     result.navMesh = std::move(navMesh);
     result.query = std::move(query);
     result.tileCount = builtTiles;
     result.polyCount = totalPolys;
+    result.maxAgents = std::max(1u, config.maxAgents);
     result.boundsMin = geom.boundsMin;
     result.boundsMax = geom.boundsMax;
     return result;

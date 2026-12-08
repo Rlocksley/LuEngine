@@ -109,9 +109,9 @@ int main() {
 
     // ---- Test 4: Unreachable island -> NavBlocked ---------------------------
     auto blockedAgent = world.entity("BlockedAgent")
-        .set<Lu::Component::Transform>(makeTransform({-7.0f, 0.0f, 7.0f}))
+        .set<Lu::Component::Transform>(makeTransform({-7.0f, 0.0f, -7.0f}))
         .set<Lu::Component::NavAgent>({.maxSpeed = 5.0f})
-        .set<Lu::Component::NavTarget>(Lu::Component::NavTarget::toPoint({40.0f, 0.0f, 0.0f}));
+        .set<Lu::Component::NavTarget>(Lu::Component::NavTarget::toPoint({40.0f, 0.0f, -7.0f}));
 
     // ---- Test 5: Jolt CharacterCapsule locomotion bridge --------------------
     auto hero = world.entity("HeroCapsule")
@@ -167,7 +167,14 @@ int main() {
 
     // Verify Test 4: BlockedAgent detected unreachable island
     if (!blockedAgent.has<Lu::Component::NavBlocked>()) {
-        std::cerr << "[FAIL] Test 4 (BlockedAgent): expected NavBlocked tag.\n";
+        const auto& bp = blockedAgent.get<Lu::Component::Transform>().position;
+        const auto* bs = blockedAgent.try_get<Lu::Component::NavState>();
+        const auto* bpath = blockedAgent.try_get<Lu::Component::NavPath>();
+        std::cerr << "[FAIL] Test 4 (BlockedAgent): expected NavBlocked tag. status="
+                  << (bs ? (int)bs->status : -1) << " partial=" << (bpath ? (int)bpath->partial : -1)
+                  << " pos=(" << bp.x << "," << bp.z << ") goal=("
+                  << (bpath && !bpath->corners.empty() ? bpath->corners.back().x : -999.f) << ","
+                  << (bpath && !bpath->corners.empty() ? bpath->corners.back().z : -999.f) << ")\n";
         return 4;
     }
 
