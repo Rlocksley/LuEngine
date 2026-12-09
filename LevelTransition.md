@@ -188,7 +188,7 @@ Currently, `UIButtonModule`, `UILabelModule`, `UITextInputModule`, `UIMultiLineT
 
 ---
 
-### Phase 4: Extract `RenderScene` & `RenderSceneConfig` (Twin GPU Worlds Inside `Renderer`)
+### Phase 4: Extract `RenderScene` & `RenderSceneConfig` (Twin GPU Worlds Inside `Renderer`) `[DONE]`
 **Goal:** Refactor `Renderer` into a thin coordinator owning two self-contained `RenderScene` instances (`gameScene` and `loadingScene`) with configurable VRAM budgets.
 
 #### Key Files Affected

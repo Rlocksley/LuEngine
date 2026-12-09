@@ -50,6 +50,9 @@ Window.hpp
 Window.cpp
 Renderer.hpp
 Renderer.cpp
+RenderSceneConfig.hpp
+RenderScene.hpp
+RenderScene.cpp
 PipelineConfig.hpp
 PipelineBase.hpp
 PipelineBase.cpp

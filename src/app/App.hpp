@@ -67,6 +67,7 @@ namespace Lu{
 
     class App{
         std::unique_ptr<Core::WorldRenderBridge> gameBridge;
+        std::unique_ptr<Core::WorldRenderBridge> loadingBridge;
         Core::Renderer* renderer;
         flecs::world* world;
 
@@ -76,7 +77,9 @@ namespace Lu{
         App(const std::string& windowTitle, 
             bool fullscreen = false,
             const uint32_t windowWidth = 1000, const uint32_t windowHeight = 700,
-            const VkSampleCountFlagBits vkSampleCountFlagBits = VK_SAMPLE_COUNT_4_BIT
+            const VkSampleCountFlagBits vkSampleCountFlagBits = VK_SAMPLE_COUNT_4_BIT,
+            const Core::RenderSceneConfig& gameSceneConfig = Core::RenderSceneConfig::GameDefault(),
+            const Core::RenderSceneConfig& loadingSceneConfig = Core::RenderSceneConfig::LoadingPreset()
         ) {
             Core::windowTitle = windowTitle;
             Core::windowWidth = windowWidth;
@@ -86,9 +89,10 @@ namespace Lu{
             Core::createCore();
 
             gameBridge = std::make_unique<Core::WorldRenderBridge>(Core::WorldRole::Game);
-            Core::SetInputRoutingBridges(gameBridge.get(), nullptr);
+            loadingBridge = std::make_unique<Core::WorldRenderBridge>(Core::WorldRole::Loading);
+            Core::SetInputRoutingBridges(gameBridge.get(), loadingBridge.get());
 
-            renderer = new Core::Renderer(*gameBridge);
+            renderer = new Core::Renderer(*gameBridge, *loadingBridge, gameSceneConfig, loadingSceneConfig);
             world = new flecs::world();
             Core::AttachWorldBridge(*world, *gameBridge);
         }
@@ -97,6 +101,7 @@ namespace Lu{
             delete world;
             delete renderer;
             Core::SetInputRoutingBridges(nullptr, nullptr);
+            loadingBridge.reset();
             gameBridge.reset();
             Core::destroyCore();
         }

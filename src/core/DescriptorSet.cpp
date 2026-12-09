@@ -54,12 +54,14 @@ namespace Lu {
         }
 
         void DescriptorSet::resetVulkanObjects() {
+            VkDescriptorPool pool = (ownerPool != VK_NULL_HANDLE) ? ownerPool : vkDescriptorPool;
             for (auto& descriptorSet : descriptorSets) {
                 if (descriptorSet != VK_NULL_HANDLE) {
-                    LU_CHECK_VULKAN(vkFreeDescriptorSets(vkDevice, vkDescriptorPool, 1, &descriptorSet), "DescriptorSet::resetVulkanObjects", "vkFreeDescriptorSets")
+                    LU_CHECK_VULKAN(vkFreeDescriptorSets(vkDevice, pool, 1, &descriptorSet), "DescriptorSet::resetVulkanObjects", "vkFreeDescriptorSets")
                     descriptorSet = VK_NULL_HANDLE;
                 }
             }
+            ownerPool = VK_NULL_HANDLE;
             if (pipelineLayout != VK_NULL_HANDLE) {
                 vkDestroyPipelineLayout(vkDevice, pipelineLayout, nullptr);
                 pipelineLayout = VK_NULL_HANDLE;
@@ -72,6 +74,7 @@ namespace Lu {
 
         void DescriptorSet::build() {
             resetVulkanObjects();
+            ownerPool = (gActiveDescriptorPool != VK_NULL_HANDLE) ? gActiveDescriptorPool : vkDescriptorPool;
             std::vector<VkDescriptorSetLayoutBinding> bindings;
             bindings.reserve(descriptorResources.size());
             for (const auto& resource : descriptorResources) {
@@ -86,7 +89,7 @@ namespace Lu {
             std::array<VkDescriptorSetLayout, MAX_FRAMES_IN_FLIGHT> layouts{};
             layouts.fill(descriptorSetLayout);
             VkDescriptorSetAllocateInfo allocateInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-            allocateInfo.descriptorPool = vkDescriptorPool;
+            allocateInfo.descriptorPool = ownerPool;
             allocateInfo.descriptorSetCount = MAX_FRAMES_IN_FLIGHT;
             allocateInfo.pSetLayouts = layouts.data();
             LU_CHECK_VULKAN(vkAllocateDescriptorSets(vkDevice, &allocateInfo, descriptorSets.data()), "DescriptorSet::build", "vkAllocateDescriptorSets")

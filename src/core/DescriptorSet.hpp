@@ -144,6 +144,7 @@ namespace Lu {
             std::vector<std::unique_ptr<DescriptorResource>> descriptorResources;
             std::vector<VkPushConstantRange> pushConstantRanges;
             std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> descriptorSets{};
+            VkDescriptorPool ownerPool{VK_NULL_HANDLE};
             VkDescriptorSetLayout descriptorSetLayout{VK_NULL_HANDLE};
             VkPipelineLayout pipelineLayout{VK_NULL_HANDLE};
         };

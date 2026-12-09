@@ -64,5 +64,34 @@ namespace Lu
             vkDescriptorPool = VK_NULL_HANDLE;
         }
 
+        SceneDescriptorPool::SceneDescriptorPool(uint32_t maxSets, uint32_t maxUniforms,
+                                                 uint32_t maxStorages, uint32_t maxSamplers)
+        {
+            std::vector<VkDescriptorPoolSize> sizes;
+            if (maxUniforms > 0) sizes.push_back({VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, maxUniforms});
+            if (maxStorages > 0) sizes.push_back({VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, maxStorages});
+            if (maxSamplers > 0) sizes.push_back({VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, maxSamplers});
+
+            VkDescriptorPoolCreateInfo createInfo{};
+            createInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            createInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+            createInfo.poolSizeCount = static_cast<uint32_t>(sizes.size());
+            createInfo.pPoolSizes = sizes.data();
+            createInfo.maxSets = maxSets;
+
+            LU_CHECK_VULKAN(
+                vkCreateDescriptorPool(vkDevice, &createInfo, nullptr, &pool),
+                "SceneDescriptorPool::SceneDescriptorPool",
+                "vkCreateDescriptorPool")
+        }
+
+        SceneDescriptorPool::~SceneDescriptorPool()
+        {
+            if (pool != VK_NULL_HANDLE) {
+                vkDestroyDescriptorPool(vkDevice, pool, nullptr);
+                pool = VK_NULL_HANDLE;
+            }
+        }
+
     }
 }
