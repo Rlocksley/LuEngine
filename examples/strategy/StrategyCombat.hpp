@@ -260,14 +260,17 @@ inline bool triggerCommanderRallyAura(flecs::world& world, Faction faction) {
     }
 
     const glm::vec3 origin = tr->position;
-    constexpr float kAuraRadius = 14.0f;
+    const auto* gsRead = world.try_get<StrategyGameState>();
+    const float auraRadius = 14.0f + ((faction == Faction::Player && gsRead) ? gsRead->playerMods.rallyRadiusBonus : 0.0f);
+    const bool  heals      = (faction == Faction::Player && gsRead) && gsRead->playerMods.rallyHeals;
 
     // Buff all nearby friendly units
-    world.each([&](flecs::entity, const StrategyUnit& su, const Lu::Component::Transform& utr, CombatComponent& ucc) {
+    world.each([&](flecs::entity, StrategyUnit& su, const Lu::Component::Transform& utr, CombatComponent& ucc) {
         if (su.faction != faction || ucc.dying) return;
         const float d = glm::length(glm::vec2(utr.position.x - origin.x, utr.position.z - origin.z));
-        if (d <= kAuraRadius) {
+        if (d <= auraRadius) {
             ucc.rallyBuffTimer = 8.0f;
+            if (heals) su.hp = std::min(su.maxHp, su.hp + 25.0f);
         }
     });
 
@@ -288,7 +291,7 @@ inline bool triggerCommanderRallyAura(flecs::world& world, Faction faction) {
         ringRoot.set<RallyRingEffect>({
             .elapsed   = 0.0f,
             .duration  = 0.85f,
-            .maxRadius = kAuraRadius,
+            .maxRadius = auraRadius,
             .origin    = origin,
             .meshChild = ringMesh
         });
@@ -296,7 +299,8 @@ inline bool triggerCommanderRallyAura(flecs::world& world, Faction faction) {
 
     if (faction == Faction::Player) {
         if (auto* gs = world.try_get_mut<StrategyGameState>()) {
-            gs->pushAlert("Royal Rally!", "+25% Damage & +20% Speed for 8s", origin, true, 1u);
+            gs->rallyUsedEver = true;
+            gs->pushAlert("Royal Rally!", heals ? "+25% Dmg, +20% Spd & +25 HP!" : "+25% Damage & +20% Speed for 8s", origin, true, 1u);
         }
     }
     Lu::AI::emitNoise(world, origin, 22.0f, 0.9f, cmdr);
@@ -520,9 +524,10 @@ struct StrategyCombatModule {
                     if (cc.rallyCooldown > 0.0f)   cc.rallyCooldown   = std::max(0.0f, cc.rallyCooldown - dt);
                     if (cc.rallyBuffTimer > 0.0f)  cc.rallyBuffTimer  = std::max(0.0f, cc.rallyBuffTimer - dt);
 
-                    // Apply Rally Aura speed boost
+                    // Apply Rally Aura + Tech/Policy speed boost
                     const float baseSpeed = getArchetypeSpec(su.archetype).moveSpeed * gs.simSpeed;
-                    const float boosted   = baseSpeed * (cc.rallyBuffTimer > 0.0f ? 1.20f : 1.0f);
+                    const float techSpd   = (su.faction == Faction::Player) ? gs.playerMods.unitSpeedMult : 1.0f;
+                    const float boosted   = baseSpeed * techSpd * (cc.rallyBuffTimer > 0.0f ? 1.20f : 1.0f);
                     if (auto* na = e.try_get_mut<Lu::Component::NavAgent>()) na->maxSpeed = boosted;
                     if (auto* cap = e.try_get_mut<Lu::Component::CharacterCapsule>()) cap->maxRunSpeed = boosted;
 
@@ -581,7 +586,9 @@ struct StrategyCombatModule {
 
                     // Engage current target
                     const glm::vec3 tgtPos = getTargetWorldPos(cc.targetEntity);
-                    const float effRange   = su.attackRange + getTargetExtraRadius(cc.targetEntity);
+                    const float bonusRng   = (su.faction == Faction::Player && su.archetype == UnitArchetype::Marksman)
+                                           ? gs.playerMods.marksmanRangeBonus : 0.0f;
+                    const float effRange   = su.attackRange + bonusRng + getTargetExtraRadius(cc.targetEntity);
                     const glm::vec2 delta(tgtPos.x - tr.position.x, tgtPos.z - tr.position.z);
                     const float dist = glm::length(delta);
 
@@ -603,7 +610,12 @@ struct StrategyCombatModule {
 
                         if (cc.attackCooldown <= 0.0f) {
                             cc.attackCooldown = cc.attackInterval;
-                            const float dmg = su.attackDamage * (cc.rallyBuffTimer > 0.0f ? 1.25f : 1.0f);
+                            float dmg = su.attackDamage * (cc.rallyBuffTimer > 0.0f ? 1.25f : 1.0f);
+                            if (su.faction == Faction::Player) {
+                                if (su.archetype == UnitArchetype::Footman)  dmg *= gs.playerMods.footmanDmgMult;
+                                if (su.archetype == UnitArchetype::Marksman) dmg *= gs.playerMods.marksmanDmgMult;
+                                if (cc.targetEntity.has<PlacedBuilding>())   dmg *= gs.playerMods.siegeDmgMult;
+                            }
 
                             if (su.archetype == UnitArchetype::Marksman) {
                                 if (auto* anim = e.try_get_mut<Lu::Component::AnimationStateMachine>()) {

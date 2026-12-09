@@ -526,6 +526,11 @@ inline void finalizeBuildingConstruction(flecs::world& world, BuildingManagerSta
     const glm::vec3 facCol = factionBannerColor(pb.faction);
     pb.underConstruction = false;
     pb.buildProgress     = 1.0f;
+    if (pb.faction == Faction::Player) {
+        if (const auto* gs = world.try_get<StrategyGameState>()) {
+            pb.maxHp = bp.maxHp * gs->playerMods.buildingHpMult;
+        }
+    }
     pb.hp                = pb.maxHp;
     pb.isHighlighted     = false;
 

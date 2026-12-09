@@ -322,28 +322,42 @@ struct StrategyHudModule {
                 });
         };
 
-        addTopBtn("HudBaseBtn", 898.f, 76.f, "Base", UIButtonVariant::Secondary, [](flecs::entity e) {
+        addTopBtn("HudBaseBtn", 896.f, 58.f, "Base", UIButtonVariant::Secondary, [](flecs::entity e) {
             const auto* gs = e.world().try_get<StrategyGameState>();
             if (gs && gs->cameraEntity.is_alive()) {
                 if (auto* cam = gs->cameraEntity.try_get_mut<RtsCamera>()) cam->focusOn(kPlayerBasePos, 28.0f);
             }
         });
-        addTopBtn("HudEnemyBtn", 980.f, 82.f, "Enemy", UIButtonVariant::Secondary, [](flecs::entity e) {
+        addTopBtn("HudTechBtn", 960.f, 86.f, "Tech (T)", UIButtonVariant::Primary, [](flecs::entity e) {
+            flecs::world w = e.world();
+            const auto* gs = w.try_get<StrategyGameState>();
+            if (gs && gs->techWindowEntity.is_alive()) {
+                if (auto* win = gs->techWindowEntity.try_get_mut<UIWindow>()) {
+                    win->visible = !win->visible;
+                    if (win->visible) Lu::Module::UIWindowDetail::focusWindow(w, gs->techWindowEntity);
+                }
+            }
+        });
+        addTopBtn("HudEmpireBtn", 1052.f, 102.f, "Empire (C)", UIButtonVariant::Primary, [](flecs::entity e) {
+            flecs::world w = e.world();
+            const auto* gs = w.try_get<StrategyGameState>();
+            if (gs && gs->empireWindowEntity.is_alive()) {
+                if (auto* win = gs->empireWindowEntity.try_get_mut<UIWindow>()) {
+                    win->visible = !win->visible;
+                    if (win->visible) Lu::Module::UIWindowDetail::focusWindow(w, gs->empireWindowEntity);
+                }
+            }
+        });
+        addTopBtn("HudBuildDrawerBtn", 1160.f, 114.f, "Build & Train", UIButtonVariant::Secondary, [hud](flecs::entity) {
+            if (hud->buildDrawer.is_alive()) Lu::UI::toggleDrawer(hud->buildDrawer);
+        });
+        addTopBtn("HudLensesDrawerBtn", 1280.f, 82.f, "Lenses", UIButtonVariant::Secondary, [hud](flecs::entity) {
+            if (hud->lensesDrawer.is_alive()) Lu::UI::toggleDrawer(hud->lensesDrawer);
+        });
+        addTopBtn("HudEnemyBtn", 1368.f, 62.f, "Enemy", UIButtonVariant::Danger, [](flecs::entity e) {
             const auto* gs = e.world().try_get<StrategyGameState>();
             if (gs && gs->cameraEntity.is_alive()) {
                 if (auto* cam = gs->cameraEntity.try_get_mut<RtsCamera>()) cam->focusOn(kEnemyBasePos, 28.0f);
-            }
-        });
-        addTopBtn("HudBuildDrawerBtn", 1070.f, 122.f, "Build & Train", UIButtonVariant::Primary, [hud](flecs::entity) {
-            if (hud->buildDrawer.is_alive()) Lu::UI::toggleDrawer(hud->buildDrawer);
-        });
-        addTopBtn("HudLensesDrawerBtn", 1198.f, 94.f, "Lenses", UIButtonVariant::Primary, [hud](flecs::entity) {
-            if (hud->lensesDrawer.is_alive()) Lu::UI::toggleDrawer(hud->lensesDrawer);
-        });
-        addTopBtn("HudDemolishTopBtn", 1298.f, 118.f, "Demolish (X)", UIButtonVariant::Danger, [](flecs::entity e) {
-            flecs::world w = e.world();
-            if (auto* bm = w.try_get_mut<BuildingManagerState>(); bm && bm->selectedBuilding.is_alive()) {
-                collapseBuildingIntoDebris(w, *bm, bm->selectedBuilding);
             }
         });
 

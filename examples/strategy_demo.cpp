@@ -1,5 +1,5 @@
 // Crown & Bastion — LuEngine Strategy Game Demo
-// Phase 7: Real-Time Combat, AI Perception, Projectiles & Siege Destruction
+// Phase 8: Tech Tree, Policy Cards & Empire Command Suite
 #include "App.hpp"
 #include "Shape.hpp"
 #include "PhysicsModule.hpp"
@@ -15,6 +15,7 @@
 #include "strategy/StrategyBuildings.hpp"
 #include "strategy/StrategyEconomy.hpp"
 #include "strategy/StrategyCombat.hpp"
+#include "strategy/StrategyProgression.hpp"
 #include "strategy/StrategyHud.hpp"
 
 int main() {
@@ -23,7 +24,7 @@ int main() {
     Lu::GetNavDebugConfig().pathYOffset = 0.24f;
     Lu::GetNavDebugConfig().capacity    = 65536u;
 
-    Lu::App("Crown & Bastion — LuEngine Strategy Demo (Phase 7)", false, 1440, 860)
+    Lu::App("Crown & Bastion — LuEngine Strategy Demo (Phase 8)", false, 1440, 860)
         // 3D Pipelines (Solid PBR, OIT Transparent Ghosts/Markers, Skinned PBR Units)
         .registerMeshPipe(Lu::GraphicsPipelineConfig{
             .name           = Strategy::kPipeSolid,
@@ -63,7 +64,7 @@ int main() {
         .importModule<Lu::Module::AIModule>()
         .importModule<Lu::Module::NavDebugModule>()
         .importModule<Lu::Module::AIDebugModule>()
-        // Phase 1-7 Strategy Modules
+        // Phase 1-8 Strategy Modules
         .importModule<Strategy::StrategyCoreModule>()
         .importModule<Strategy::StrategyBattlefieldModule>()
         .importModule<Strategy::StrategyCameraModule>()
@@ -71,6 +72,7 @@ int main() {
         .importModule<Strategy::StrategyBuildingModule>()
         .importModule<Strategy::StrategyEconomyModule>()
         .importModule<Strategy::StrategyCombatModule>()
+        .importModule<Strategy::StrategyProgressionModule>()
         .importModule<Strategy::StrategyHudModule>()
         .run();
 

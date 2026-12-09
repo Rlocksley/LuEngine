@@ -65,6 +65,21 @@ struct StrategyAlert {
     uint8_t     severity{0u}; // 0=Info, 1=Success, 2=Warning, 3=Danger
 };
 
+struct FactionModifiers {
+    float woodGatherMult{1.0f};
+    float goldTaxMult{1.0f};
+    float scienceMult{1.0f};
+    float buildingHpMult{1.0f};
+    float footmanDmgMult{1.0f};
+    float marksmanDmgMult{1.0f};
+    float marksmanRangeBonus{0.0f};
+    float unitSpeedMult{1.0f};
+    float siegeDmgMult{1.0f};
+    float rallyRadiusBonus{0.0f};
+    bool  rallyHeals{false};
+    bool  imperialWonderUnlocked{false};
+};
+
 struct StrategyGameState {
     MatchPhase phase{MatchPhase::Playing};
     float      simSpeed{1.0f};          // 0.0 = paused, 0.5, 1.0, 2.0
@@ -74,6 +89,8 @@ struct StrategyGameState {
     bool       navDebugVisible{false};  // Runtime toggle for NavDebugModule wireframe overlay
     bool       debugStripVisible{false};
     std::string currentAgeName{"SETTLEMENT"};
+    FactionModifiers playerMods{};
+    bool       rallyUsedEver{false};
 
     // Key world handles cached for cross-module lookup
     flecs::entity cameraEntity{};
@@ -82,6 +99,8 @@ struct StrategyGameState {
     flecs::entity navMeshEntity{};
     flecs::entity solidPipeline{};
     flecs::entity ghostPipeline{};
+    flecs::entity techWindowEntity{};
+    flecs::entity empireWindowEntity{};
 
     // Event queue drained by StrategyHudModule into UIToastStack StrategyBadges
     std::vector<StrategyAlert> pendingAlerts{};

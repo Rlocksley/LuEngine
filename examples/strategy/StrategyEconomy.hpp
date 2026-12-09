@@ -667,6 +667,11 @@ struct StrategyEconomyModule {
                             if (pb->type == BuildingType::LumberCamp && wc->carryType == ResourceType::Wood) {
                                 amt = static_cast<int32_t>(std::round(amt * 1.15f)); // +15% Lumber Camp bonus
                             }
+                            if (su->faction == Faction::Player && wc->carryType == ResourceType::Wood) {
+                                if (const auto* gs = w.try_get<StrategyGameState>()) {
+                                    amt = static_cast<int32_t>(std::round(amt * gs->playerMods.woodGatherMult));
+                                }
+                            }
                             if (auto* eco = w.try_get_mut<EconomyManagerState>()) {
                                 eco->get(su->faction).deposit(wc->carryType, amt);
                             }
@@ -1009,13 +1014,16 @@ struct StrategyEconomyModule {
 
                 if (dt <= 0.0f) return;
 
-                // Passive income: Cottages yield Gold (+2/5s), Town Halls yield Science (+1.5/s)
+                // Passive income: Cottages yield Gold, Town Halls yield Science (scaled by Tech/Policy modifiers)
                 for (uint8_t f = 1; f <= 2; ++f) {
-                    eco.factions[f].science += static_cast<float>(townHalls[f]) * 1.5f * dt;
+                    const float sciMult  = (f == static_cast<uint8_t>(Faction::Player)) ? gs.playerMods.scienceMult : 1.0f;
+                    const float goldMult = (f == static_cast<uint8_t>(Faction::Player)) ? gs.playerMods.goldTaxMult : 1.0f;
+                    eco.factions[f].science += static_cast<float>(townHalls[f]) * 2.2f * sciMult * dt;
                     eco.factions[f].passiveTimer += dt;
                     if (eco.factions[f].passiveTimer >= 5.0f) {
                         eco.factions[f].passiveTimer -= 5.0f;
-                        eco.factions[f].gold += cottages[f] * 4 + townHalls[f] * 5;
+                        const int32_t tax = static_cast<int32_t>(std::round((cottages[f] * 4 + townHalls[f] * 5) * goldMult));
+                        eco.factions[f].gold += tax;
                     }
                 }
 
