@@ -118,8 +118,9 @@ namespace Lu{
                 entityToLocalId.erase(e);
             }
 
-            void updateTransforms() {
-                auto& tripleBuffer = GetTransformTripleBuffer();
+            void updateTransforms(
+                TripleBuffer<std::vector<EcsRequest::UpdateTransform>>& tripleBuffer,
+                TripleBuffer<std::vector<EcsRequest::UpdateMeshTransform>>& meshTripleBuffer) {
                 if(tripleBuffer.update()){
                     for (const auto& u : tripleBuffer.read_slot()) {
                         const TransformId id = entityToId.get(u.entity);
@@ -129,7 +130,6 @@ namespace Lu{
                     }
                 }
 
-                auto& meshTripleBuffer = GetMeshTransformTripleBuffer();
                 if(meshTripleBuffer.update()){
                     for (const auto& u : meshTripleBuffer.read_slot()) {
                         const TransformId id = entityToLocalId.get(u.entity);

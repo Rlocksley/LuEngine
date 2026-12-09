@@ -48,6 +48,7 @@ namespace Lu{
             ComputePipeline cullPipe;
             DescriptorSet meshDescrSet;
             uint32_t pipeArraySize{0};
+            std::vector<Mesh2DPipeId> freePipeIds;
             std::array<uint32_t, MAX_MESH2D_PIPELINES> indirectDrawCapacity{};
             std::array<GraphicsPipeline<Vertex::Vertex2D>, MAX_MESH2D_PIPELINES> meshPipes{};
             std::array<bool, MAX_MESH2D_PIPELINES> isTransparentPipe{};
@@ -160,7 +161,14 @@ namespace Lu{
                 LU_ASSERT(entityToPipeId.find(entity) == entityToPipeId.end(), "Mesh2DPackage", "createMesh2DPipeline", "Entity already is a Mesh2D pipeline.")
                 LU_ASSERT(config.capacity > 0, "Mesh2DPackage", "createMesh2DPipeline", "Graphics2DPipelineConfig::capacity must be bigger 0")
 
-                const Mesh2DPipeId pipeId = pipeArraySize++;
+                Mesh2DPipeId pipeId;
+                if (!freePipeIds.empty()) {
+                    pipeId = freePipeIds.back();
+                    freePipeIds.pop_back();
+                } else {
+                    LU_ASSERT(pipeArraySize < MAX_MESH2D_PIPELINES, "Mesh2DPackage", "createMesh2DPipeline", "Mesh2DPipelineArray size overflow")
+                    pipeId = pipeArraySize++;
+                }
                 indirectBufferArray[pipeId] = std::make_shared<BufferGpu<VkDrawIndexedIndirectCommand>>(
                     config.capacity,
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -186,11 +194,17 @@ namespace Lu{
 
             // App::registerTransparentMesh2DPipe (blended; Z-sorted back-to-front Pass 2 via Transparent2DPackage)
             void createTransparentMesh2DPipeline(const Mesh2DPipeEntity entity, const TransparentGraphics2DPipelineConfig& config) {
-                LU_ASSERT(pipeArraySize < MAX_MESH2D_PIPELINES, "Mesh2DPackage", "createTransparentMesh2DPipeline", "Mesh2DPipelineArray size overflow")
                 LU_ASSERT(entityToPipeId.find(entity) == entityToPipeId.end(), "Mesh2DPackage", "createTransparentMesh2DPipeline", "Entity already is a Mesh2D pipeline.")
                 LU_ASSERT(config.capacity > 0, "Mesh2DPackage", "createTransparentMesh2DPipeline", "TransparentGraphics2DPipelineConfig::capacity must be bigger 0")
 
-                const Mesh2DPipeId pipeId = pipeArraySize++;
+                Mesh2DPipeId pipeId;
+                if (!freePipeIds.empty()) {
+                    pipeId = freePipeIds.back();
+                    freePipeIds.pop_back();
+                } else {
+                    LU_ASSERT(pipeArraySize < MAX_MESH2D_PIPELINES, "Mesh2DPackage", "createTransparentMesh2DPipeline", "Mesh2DPipelineArray size overflow")
+                    pipeId = pipeArraySize++;
+                }
                 indirectDrawCapacity[pipeId] = config.capacity;
                 isTransparentPipe[pipeId] = true;
                 hasTransparentPipes = true;
@@ -206,6 +220,46 @@ namespace Lu{
 
                 entityToPipeId[entity] = pipeId;
                 meshPipes[pipeId].createTransparent2D(meshDescrSet.getVkPipelineLayout(), config);
+            }
+
+            bool destroyMesh2DPipeline(const Mesh2DPipeEntity entity, uint32_t frameIndex, DeferredDeletionQueue& deletionQueue) {
+                const auto it = entityToPipeId.find(entity);
+                if (it == entityToPipeId.end()) return false;
+
+                const Mesh2DPipeId pipeId = it->second;
+                entityToPipeId.erase(it);
+
+                if (VkPipeline old = meshPipes[pipeId].detach(); old != VK_NULL_HANDLE) {
+                    deletionQueue.enqueue(frameIndex, [old]() { vkDestroyPipeline(vkDevice, old, nullptr); });
+                }
+                if (!isTransparentPipe[pipeId]) {
+                    auto oldIndirect = std::move(indirectBufferArray[pipeId]);
+                    indirectBufferArray[pipeId] = initDummyIndirectBuffer();
+                    if (oldIndirect) {
+                        deletionQueue.enqueue(frameIndex, [buf = std::move(oldIndirect)]() mutable { buf.reset(); });
+                    }
+                    cullDescrSet.updateDescriptorSetWrites();
+                }
+                indirectDrawCapacity[pipeId] = 0;
+                isTransparentPipe[pipeId] = false;
+
+                command.begin();
+                capacityBuffer.upload(pipeId, 0u, command);
+                command.end();
+                command.submit();
+                command.waitForFence();
+                command.resetFence();
+
+                freePipeIds.push_back(pipeId);
+                hasOpaquePipes = false;
+                hasTransparentPipes = false;
+                for (uint32_t i = 0; i < pipeArraySize; ++i) {
+                    if (meshPipes[i].getVkPipeline() != VK_NULL_HANDLE) {
+                        if (isTransparentPipe[i]) hasTransparentPipes = true;
+                        else hasOpaquePipes = true;
+                    }
+                }
+                return true;
             }
 
             // EcsRequest::CreateMesh2D (upsert)
@@ -332,7 +386,7 @@ namespace Lu{
                     &meshDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
 
                 for (uint32_t pipeId = 0; pipeId < pipeArraySize; ++pipeId) {
-                    if (isTransparentPipe[pipeId]) {
+                    if (meshPipes[pipeId].getVkPipeline() == VK_NULL_HANDLE || isTransparentPipe[pipeId]) {
                         continue;
                     }
                     vkCmdBindPipeline(command.vkCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,

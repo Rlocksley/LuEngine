@@ -35,27 +35,34 @@ namespace Lu{
             std::vector<GeometryInfo> geometryInfos;
             using VertexRange = typename BufferRanges<Vertex>::Range;
             using IndexRange = typename BufferRanges<uint32_t>::Range;
+            struct GeometryAllocation {
+                VertexRange vertexRange{};
+                IndexRange indexRange{};
+                bool alive{false};
+            };
+            std::vector<GeometryAllocation> geometryAllocations;
             struct GeometryCopy {
+                GeometryInfoId infoId;
                 VertexRange vertexRange;
                 IndexRange indexRange;
                 std::vector<Vertex> vertices;
                 std::vector<uint32_t> indices;
             };
             std::vector<GeometryCopy> pendingGeometryCopies;
+            std::vector<GeometryInfoId> dirtyInfoIds;
             struct StagingBatch {
                 BufferInterface<Vertex> vertexInterface;
                 BufferInterface<uint32_t> indexInterface;
                 BufferInterface<GeometryInfo> infoInterface;
 
                 StagingBatch(uint32_t vertexCount, uint32_t indexCount, uint32_t infoCount)
-                    : vertexInterface(vertexCount, VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
-                      indexInterface(indexCount, VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
-                      infoInterface(infoCount, VK_BUFFER_USAGE_TRANSFER_SRC_BIT) {}
+                    : vertexInterface(std::max(1u, vertexCount), VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
+                      indexInterface(std::max(1u, indexCount), VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
+                      infoInterface(std::max(1u, infoCount), VK_BUFFER_USAGE_TRANSFER_SRC_BIT) {}
             };
             std::array<std::optional<StagingBatch>, MAX_FRAMES_IN_FLIGHT> frameStaging;
             uint32_t maxSubVertexBufferSize;
             uint32_t maxSubIndexBufferSize;
-            uint32_t uploadedGeometryInfoCount{0};
             
         public:
                 GeometryPackage(uint32_t vertexBufferSize, uint32_t indexBufferSize,
@@ -116,13 +123,36 @@ namespace Lu{
                             info.boundingSphere = glm::vec4(center, radius);
                         }
 
-                        if(infoId >= geometryInfos.size()) geometryInfos.resize(std::size_t{infoId} + 1);
+                        if(infoId >= geometryInfos.size()) {
+                            geometryInfos.resize(std::size_t{infoId} + 1);
+                            geometryAllocations.resize(std::size_t{infoId} + 1);
+                        }
                         geometryInfos[infoId] = info;
+                        geometryAllocations[infoId] = {vertexRange, indexRange, true};
                         pendingGeometryCopies.push_back({
-                            vertexRange, indexRange, vertices, indices
+                            infoId, vertexRange, indexRange, vertices, indices
                         });
+                        dirtyInfoIds.push_back(infoId);
 
                         entityToGeometryInfoId.emplace(entity, infoId);
+                }
+
+                void removeGeometry(const flecs::entity_t entity) {
+                    const auto it = entityToGeometryInfoId.find(entity);
+                    if (it == entityToGeometryInfoId.end()) return;
+
+                    const GeometryInfoId infoId = it->second;
+                    entityToGeometryInfoId.erase(it);
+
+                    std::erase_if(pendingGeometryCopies, [&](const GeometryCopy& c) { return c.infoId == infoId; });
+                    std::erase(dirtyInfoIds, infoId);
+
+                    if (infoId < geometryAllocations.size() && geometryAllocations[infoId].alive) {
+                        vertexBuffer.free(geometryAllocations[infoId].vertexRange);
+                        indexBuffer.free(geometryAllocations[infoId].indexRange);
+                        geometryAllocations[infoId].alive = false;
+                    }
+                    infoBuffer.free(infoId);
                 }
 
                 template<typename Cmd>
@@ -131,10 +161,7 @@ namespace Lu{
                         "GeometryPackage", "recordCopies", "Frame index is out of range.")
                     frameStaging[frameIndex].reset();
 
-                    const uint32_t geometryInfoCount = static_cast<uint32_t>(geometryInfos.size());
-                    const uint32_t newGeometryInfoCount =
-                        geometryInfoCount - uploadedGeometryInfoCount;
-                    if(pendingGeometryCopies.empty() && newGeometryInfoCount == 0) return;
+                    if(pendingGeometryCopies.empty() && dirtyInfoIds.empty()) return;
 
                     uint32_t vertexCount = 0;
                     uint32_t indexCount = 0;
@@ -144,7 +171,7 @@ namespace Lu{
                     }
 
                     frameStaging[frameIndex].emplace(
-                        vertexCount, indexCount, newGeometryInfoCount);
+                        vertexCount, indexCount, static_cast<uint32_t>(dirtyInfoIds.size()));
                     StagingBatch& staging = *frameStaging[frameIndex];
 
                     uint32_t vertexSourceOffset = 0;
@@ -164,15 +191,13 @@ namespace Lu{
                         indexSourceOffset += copy.indexRange.size;
                     }
 
-                    if(newGeometryInfoCount > 0) {
-                        std::memcpy(staging.infoInterface.pMemory,
-                            geometryInfos.data() + uploadedGeometryInfoCount,
-                            sizeof(GeometryInfo) * newGeometryInfoCount);
-                        infoBuffer.recordCopyFrom(staging.infoInterface, 0,
-                            uploadedGeometryInfoCount, newGeometryInfoCount, cmd);
+                    for(uint32_t i = 0; i < static_cast<uint32_t>(dirtyInfoIds.size()); ++i) {
+                        const GeometryInfoId id = dirtyInfoIds[i];
+                        staging.infoInterface.pMemory[i] = geometryInfos[id];
+                        infoBuffer.recordCopyFrom(staging.infoInterface, i, id, 1, cmd);
                     }
 
-                    uploadedGeometryInfoCount = geometryInfoCount;
+                    dirtyInfoIds.clear();
                     pendingGeometryCopies.clear();
                 }
 

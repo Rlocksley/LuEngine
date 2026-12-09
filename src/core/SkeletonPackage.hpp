@@ -81,6 +81,7 @@ namespace Lu{
             GraphicsPipeline<Vertex::Skeleton> depthPipe;
             DescriptorSet drawDescrSet;
             uint32_t pipeArraySize{0};
+            std::vector<PipeId> freePipeIds;
             std::array<uint32_t, MAX_SKELETON_MESH_PIPELINES> indirectDrawCapacity{};
             std::array<GraphicsPipeline<Vertex::Skeleton>, MAX_SKELETON_MESH_PIPELINES> pipes{};
             std::array<bool, MAX_SKELETON_MESH_PIPELINES> isTransparentPipe{};
@@ -112,6 +113,7 @@ namespace Lu{
             uint32_t frameStamp{0};
 
             std::unordered_map<flecs::entity_t, SkeletonAssetId> entityToAsset;
+            std::vector<SkeletonAssetId> freeAssetIds;
             std::vector<uint32_t> assetNodeCount;
             std::vector<std::vector<NodePose>> assetRest;
             struct PendingAssetUpload { SkeletonAssetId id; std::vector<SkeletonNodeGpu> nodes; };
@@ -283,8 +285,6 @@ namespace Lu{
             //  skeleton assets (static data: inverse bind matrices, hierarchy, rest pose)
             // ------------------------------------------------------------------------------------
             void createSkeletonAsset(const flecs::entity_t entity, const SkeletonAsset& asset) {
-                LU_ASSERT(entityToAsset.size() < MAX_SKELETON_ASSETS, "SkeletonPackage", "createSkeletonAsset",
-                    "Too many skeleton assets (MAX_SKELETON_ASSETS)")
                 LU_ASSERT(!entityToAsset.contains(entity), "SkeletonPackage", "createSkeletonAsset",
                     "Skeleton asset entity already registered")
                 LU_ASSERT(asset.nodeCount() > 0 && asset.nodeCount() <= MAX_BONES_PER_SKELETON,
@@ -292,9 +292,20 @@ namespace Lu{
                     "Skeleton '" + asset.name + "' has " + std::to_string(asset.nodeCount()) +
                     " nodes, MAX_BONES_PER_SKELETON is " + std::to_string(MAX_BONES_PER_SKELETON))
 
-                const SkeletonAssetId id = static_cast<SkeletonAssetId>(entityToAsset.size());
+                SkeletonAssetId id;
+                if (!freeAssetIds.empty()) {
+                    id = freeAssetIds.back();
+                    freeAssetIds.pop_back();
+                } else {
+                    LU_ASSERT(assetNodeCount.size() < MAX_SKELETON_ASSETS, "SkeletonPackage", "createSkeletonAsset",
+                        "Too many skeleton assets (MAX_SKELETON_ASSETS)")
+                    id = static_cast<SkeletonAssetId>(assetNodeCount.size());
+                    assetNodeCount.push_back(0);
+                    assetRest.emplace_back();
+                }
+
                 entityToAsset[entity] = id;
-                assetNodeCount.push_back(asset.nodeCount());
+                assetNodeCount[id] = asset.nodeCount();
 
                 std::vector<NodePose> rest(asset.nodeCount());
                 std::vector<SkeletonNodeGpu> gpu(asset.nodeCount());
@@ -305,8 +316,21 @@ namespace Lu{
                     gpu[i].parent = node.parent;
                     gpu[i].isBone = node.isBone ? 1u : 0u;
                 }
-                assetRest.push_back(std::move(rest));
+                assetRest[id] = std::move(rest);
                 pendingAssetUploads.push_back({id, std::move(gpu)});
+            }
+
+            bool destroySkeletonAsset(const flecs::entity_t entity) {
+                const auto it = entityToAsset.find(entity);
+                if (it == entityToAsset.end()) return false;
+
+                const SkeletonAssetId id = it->second;
+                entityToAsset.erase(it);
+                std::erase_if(pendingAssetUploads, [&](const PendingAssetUpload& p) { return p.id == id; });
+                assetNodeCount[id] = 0;
+                assetRest[id].clear();
+                freeAssetIds.push_back(id);
+                return true;
             }
 
             SkeletonAssetId getSkeletonAssetId(const flecs::entity_t entity) const {
@@ -400,7 +424,7 @@ namespace Lu{
 
             // Called on the render thread after the ECS requests were processed.
             // Fills the mapped staging buffers of `frameIndex`.
-            void updatePoses(const uint32_t frameIndex) {
+            void updatePoses(const uint32_t frameIndex, TripleBuffer<SkeletonPoseSnapshot>& tripleBuffer) {
                 ++frameStamp;
                 uploadCount = 0;
                 poseUploadCount = 0;
@@ -412,7 +436,6 @@ namespace Lu{
                 // of the other frames would show an older pose (flicker). So after a new
                 // snapshot arrived it is uploaded again for MAX_FRAMES_IN_FLIGHT-1 frames
                 // (the reader slot of the triple buffer stays valid until the next update()).
-                auto& tripleBuffer = GetSkeletonPoseTripleBuffer();
                 bool useSnapshot = false;
                 if(tripleBuffer.update()) {
                     resendRemaining = MAX_FRAMES_IN_FLIGHT - 1;
@@ -569,11 +592,54 @@ namespace Lu{
                 drawDescrSet.updateDescriptorSetWrites();
             }
 
+            bool destroySkeletonPipeline(const PipeEntity entity, uint32_t frameIndex, DeferredDeletionQueue& deletionQueue) {
+                const auto it = entityToPipeId.find(entity);
+                if (it == entityToPipeId.end()) return false;
+
+                const PipeId pipeId = it->second;
+                entityToPipeId.erase(it);
+
+                if (VkPipeline old = pipes[pipeId].detach(); old != VK_NULL_HANDLE) {
+                    deletionQueue.enqueue(frameIndex, [old]() { vkDestroyPipeline(vkDevice, old, nullptr); });
+                }
+                auto oldIndirect = std::move(indirectBufferArray[pipeId]);
+                indirectBufferArray[pipeId] = initDummyIndirectBuffer();
+                if (oldIndirect) {
+                    deletionQueue.enqueue(frameIndex, [buf = std::move(oldIndirect)]() mutable { buf.reset(); });
+                }
+                indirectDrawCapacity[pipeId] = 0;
+                isTransparentPipe[pipeId] = false;
+                cullDescrSet.updateDescriptorSetWrites();
+
+                command.begin();
+                capacityBuffer.upload(pipeId, 0u, command);
+                command.end();
+                command.submit();
+                command.waitForFence();
+                command.resetFence();
+
+                freePipeIds.push_back(pipeId);
+                hasTransparentPipes = false;
+                for (uint32_t i = 0; i < pipeArraySize; ++i) {
+                    if (pipes[i].getVkPipeline() != VK_NULL_HANDLE && isTransparentPipe[i]) {
+                        hasTransparentPipes = true;
+                        break;
+                    }
+                }
+                return true;
+            }
+
         private:
             PipeId allocateSkeletonPipelineSlot(const PipeEntity entity, uint32_t capacity, bool skipDepthPrepass, bool transparent) {
-                LU_ASSERT(pipeArraySize < MAX_SKELETON_MESH_PIPELINES, "SkeletonPackage", "allocateSkeletonPipelineSlot",
-                    "Skeleton pipeline array size overflow")
-                const PipeId pipeId = pipeArraySize++;
+                PipeId pipeId;
+                if (!freePipeIds.empty()) {
+                    pipeId = freePipeIds.back();
+                    freePipeIds.pop_back();
+                } else {
+                    LU_ASSERT(pipeArraySize < MAX_SKELETON_MESH_PIPELINES, "SkeletonPackage", "allocateSkeletonPipelineSlot",
+                        "Skeleton pipeline array size overflow")
+                    pipeId = pipeArraySize++;
+                }
                 indirectBufferArray[pipeId] = std::make_shared<BufferGpu<VkDrawIndexedIndirectCommand>>(
                     capacity,
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -602,7 +668,7 @@ namespace Lu{
                 if(meshBuffer.size() == 0) return;
                 bool boundState = false;
                 for (uint32_t pipeId = 0; pipeId < pipeArraySize; ++pipeId) {
-                    if (isTransparentPipe[pipeId] != transparentPass) {
+                    if (pipes[pipeId].getVkPipeline() == VK_NULL_HANDLE || isTransparentPipe[pipeId] != transparentPass) {
                         continue;
                     }
                     if (!boundState) {

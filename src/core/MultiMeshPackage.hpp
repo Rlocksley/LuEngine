@@ -8,6 +8,7 @@
 #include "DescriptorSet.hpp"
 #include "GeometryPackage.hpp"
 #include "GraphicsPipeline.hpp"
+#include "DeferredDeletionQueue.hpp"
 #include "PipelineConfig.hpp"
 #include "Time.hpp"
 #include "TransformPackage.hpp"
@@ -83,9 +84,11 @@ namespace Lu{
             DescriptorSet computeDescrSet;
             DescriptorSet meshDescrSet;
             uint32_t compPipeArraySize{0};
+            std::vector<MultiMeshComputePipeId> freeCompPipeIds;
             std::array<ComputePipeline, MAX_MULTI_MESH_COMPUTE_PIPELINES> compPipes{};
             std::array<VkIndirectCommandsLayoutEXT, MAX_MULTI_MESH_COMPUTE_PIPELINES> indirectCommandsLayouts{};
             uint32_t meshPipeArraySize{0};
+            std::vector<MultiMeshPipeId> freeMeshPipeIds;
             std::array<GraphicsPipeline<Vertex::Mesh>, MAX_MULTI_MESH_PIPELINES> meshPipes{};
             std::array<bool, MAX_MULTI_MESH_PIPELINES> isTransparentPipe{};
             bool hasTransparentPipes{false};
@@ -172,12 +175,18 @@ namespace Lu{
             }
 
             void createComputePipeline(MultiMeshComputePipeEntity entity, const ComputePipelineConfig& config){
-                LU_ASSERT(compPipeArraySize < MAX_MULTI_MESH_COMPUTE_PIPELINES,
-                    "MultiMeshPackage", "createComputePipeline", "Compute pipeline array capacity exceeded.")
                 LU_ASSERT(entityToComputePipeId.find(entity) == entityToComputePipeId.end(),
                     "MultiMeshPackage", "createComputePipeline", "Compute pipeline entity is already registered.")
 
-                const MultiMeshComputePipeId pipeId = compPipeArraySize++;
+                MultiMeshComputePipeId pipeId;
+                if (!freeCompPipeIds.empty()) {
+                    pipeId = freeCompPipeIds.back();
+                    freeCompPipeIds.pop_back();
+                } else {
+                    LU_ASSERT(compPipeArraySize < MAX_MULTI_MESH_COMPUTE_PIPELINES,
+                        "MultiMeshPackage", "createComputePipeline", "Compute pipeline array capacity exceeded.")
+                    pipeId = compPipeArraySize++;
+                }
                 createIndirectCommandsLayout(pipeId);
                 compPipes[pipeId].create(computeDescrSet.getVkPipelineLayout(), config, true);
                 entityToComputePipeId.emplace(entity, pipeId);
@@ -193,6 +202,39 @@ namespace Lu{
                 createPreprocessBuffer(pipeId);
             }
 
+            bool destroyComputePipeline(MultiMeshComputePipeEntity entity, uint32_t frameIndex, DeferredDeletionQueue& deletionQueue) {
+                const auto it = entityToComputePipeId.find(entity);
+                if (it == entityToComputePipeId.end()) return false;
+
+                const MultiMeshComputePipeId pipeId = it->second;
+                entityToComputePipeId.erase(it);
+
+                if (VkPipeline oldPipe = compPipes[pipeId].detach(); oldPipe != VK_NULL_HANDLE) {
+                    deletionQueue.enqueue(frameIndex, [oldPipe]() { vkDestroyPipeline(vkDevice, oldPipe, nullptr); });
+                }
+                if (VkIndirectCommandsLayoutEXT oldLayout = indirectCommandsLayouts[pipeId]; oldLayout != VK_NULL_HANDLE) {
+                    indirectCommandsLayouts[pipeId] = VK_NULL_HANDLE;
+                    deletionQueue.enqueue(frameIndex, [oldLayout]() {
+                        vkDestroyIndirectCommandsLayoutEXT(vkDevice, oldLayout, nullptr);
+                    });
+                }
+                auto oldDispatch = std::move(indirectDispatchBufferArray[pipeId]);
+                indirectDispatchBufferDescriptorArray[pipeId] = initDummyIndirectDispatchBuffer();
+                if (oldDispatch) {
+                    deletionQueue.enqueue(frameIndex, [buf = std::move(oldDispatch)]() mutable { buf.reset(); });
+                }
+                auto oldPreprocess = std::move(preprocessBufferArray[pipeId]);
+                preprocessBufferSizes[pipeId] = 0;
+                if (oldPreprocess) {
+                    auto sharedPreprocess = std::shared_ptr<BufferGpu<uint8_t>>(std::move(oldPreprocess));
+                    deletionQueue.enqueue(frameIndex, [buf = std::move(sharedPreprocess)]() mutable { buf.reset(); });
+                }
+                transferDescrSet.updateDescriptorSetWrites();
+                cullDescrSet.updateDescriptorSetWrites();
+                freeCompPipeIds.push_back(pipeId);
+                return true;
+            }
+
             void createGraphicsPipeline(MultiMeshPipeEntity entity, const GraphicsPipelineConfig& config){
                 const MultiMeshPipeId pipeId = allocateMultiMeshPipelineSlot(entity, false);
                 meshPipes[pipeId].createOpaque(meshDescrSet.getVkPipelineLayout(), config);
@@ -202,6 +244,36 @@ namespace Lu{
                 const MultiMeshPipeId pipeId = allocateMultiMeshPipelineSlot(entity, true);
                 hasTransparentPipes = true;
                 meshPipes[pipeId].createTransparentWboit(meshDescrSet.getVkPipelineLayout(), config);
+            }
+
+            bool destroyGraphicsPipeline(MultiMeshPipeEntity entity, uint32_t frameIndex, DeferredDeletionQueue& deletionQueue) {
+                const auto it = entityToMeshPipeId.find(entity);
+                if (it == entityToMeshPipeId.end()) return false;
+
+                const MultiMeshPipeId pipeId = it->second;
+                entityToMeshPipeId.erase(it);
+
+                if (VkPipeline oldPipe = meshPipes[pipeId].detach(); oldPipe != VK_NULL_HANDLE) {
+                    deletionQueue.enqueue(frameIndex, [oldPipe]() { vkDestroyPipeline(vkDevice, oldPipe, nullptr); });
+                }
+                auto oldIndirect = std::move(indirectBufferArray[pipeId]);
+                indirectBufferDescriptorArray[pipeId] = initDummyIndirectBuffer();
+                if (oldIndirect) {
+                    deletionQueue.enqueue(frameIndex, [buf = std::move(oldIndirect)]() mutable { buf.reset(); });
+                }
+                isTransparentPipe[pipeId] = false;
+                transferDescrSet.updateDescriptorSetWrites();
+                cullDescrSet.updateDescriptorSetWrites();
+                freeMeshPipeIds.push_back(pipeId);
+
+                hasTransparentPipes = false;
+                for (MultiMeshPipeId i = 0; i < meshPipeArraySize; ++i) {
+                    if (meshPipes[i].getVkPipeline() != VK_NULL_HANDLE && isTransparentPipe[i]) {
+                        hasTransparentPipes = true;
+                        break;
+                    }
+                }
+                return true;
             }
 
             void createMultiMesh(const MultiMeshEntity entity, const MultiMeshComputePipeEntity computePipeEntity,
@@ -424,6 +496,7 @@ namespace Lu{
 
             void move(uint32_t frameIndex, const Command& command) const{
                 for(MultiMeshComputePipeId pipeId = 0; pipeId < compPipeArraySize; ++pipeId){
+                    if (compPipes[pipeId].getVkPipeline() == VK_NULL_HANDLE) continue;
                     vkCmdBindPipeline
                     (command.vkCommandBuffer, 
                     VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -471,12 +544,18 @@ namespace Lu{
 
         private:
             MultiMeshPipeId allocateMultiMeshPipelineSlot(MultiMeshPipeEntity entity, bool transparent){
-                LU_ASSERT(meshPipeArraySize < MAX_MULTI_MESH_PIPELINES,
-                    "MultiMeshPackage", "allocateMultiMeshPipelineSlot", "Graphics pipeline array capacity exceeded.")
                 LU_ASSERT(entityToMeshPipeId.find(entity) == entityToMeshPipeId.end(),
                     "MultiMeshPackage", "allocateMultiMeshPipelineSlot", "Graphics pipeline entity is already registered.")
 
-                const MultiMeshPipeId pipeId = meshPipeArraySize++;
+                MultiMeshPipeId pipeId;
+                if (!freeMeshPipeIds.empty()) {
+                    pipeId = freeMeshPipeIds.back();
+                    freeMeshPipeIds.pop_back();
+                } else {
+                    LU_ASSERT(meshPipeArraySize < MAX_MULTI_MESH_PIPELINES,
+                        "MultiMeshPackage", "allocateMultiMeshPipelineSlot", "Graphics pipeline array capacity exceeded.")
+                    pipeId = meshPipeArraySize++;
+                }
                 indirectBufferArray[pipeId] = std::make_shared<BufferGpu<VkDrawIndexedIndirectCommand>>(
                     MAX_MULTI_MESHES,
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
@@ -497,7 +576,7 @@ namespace Lu{
                 if(multiMeshBuffer.size() == 0) return;
                 bool boundState = false;
                 for(MultiMeshPipeId pipeId = 0; pipeId < meshPipeArraySize; ++pipeId){
-                    if(isTransparentPipe[pipeId] != transparentPass){
+                    if(meshPipes[pipeId].getVkPipeline() == VK_NULL_HANDLE || isTransparentPipe[pipeId] != transparentPass){
                         continue;
                     }
                     if(!boundState){

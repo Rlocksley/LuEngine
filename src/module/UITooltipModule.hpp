@@ -6,7 +6,7 @@
 #include "UIAnchorModule.hpp"
 #include "UILabel.hpp"
 #include "ClickBox2D.hpp"
-#include "AssetManager.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Transform2D.hpp"
 #include "component/Transform2DGpu.hpp"
 #include "component/Mesh2D.hpp"
@@ -277,21 +277,20 @@ namespace UITooltipDetail {
             layer.isCustomContent = false;
             float maxW = 0.f;
             float totalH = tip.padding.y * 2.f;
-            auto& am = Core::GetAssetManager();
             if (!tip.title.empty()) {
-                const auto m = am.measureText(font, tip.title, 15.f, 1.15f, maxTextW);
+                const auto m = MeasureText(w, font, tip.title, 15.f, 1.15f, maxTextW);
                 maxW = std::max(maxW, m.size.x);
                 titleH = m.size.y;
                 totalH += titleH;
             }
             if (!tip.subtitle.empty()) {
-                const auto m = am.measureText(font, tip.subtitle, 12.f, 1.15f, maxTextW);
+                const auto m = MeasureText(w, font, tip.subtitle, 12.f, 1.15f, maxTextW);
                 maxW = std::max(maxW, m.size.x);
                 subH = m.size.y;
                 totalH += (titleH > 0.f ? 3.f : 0.f) + subH;
             }
             if (!tip.body.empty()) {
-                const auto m = am.measureText(font, tip.body, 13.f, 1.25f, maxTextW);
+                const auto m = MeasureText(w, font, tip.body, 13.f, 1.25f, maxTextW);
                 maxW = std::max(maxW, m.size.x);
                 bodyH = m.size.y;
                 totalH += ((titleH > 0.f || subH > 0.f) ? 8.f : 0.f) + bodyH;

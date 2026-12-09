@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Global.hpp"
-#include "Channel.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Transform.hpp"
 #include "component/InputState.hpp"
 #include "ClickBox2D.hpp"
@@ -28,7 +28,8 @@ namespace Lu
             glm::vec3 targetOffset{0.0f, 1.5f, 0.0f};
 
             void update(Transform& cameraTransform, const InputState& input,
-                        const Component::UIInputContext* uiCtx = nullptr)
+                        const Component::UIInputContext* uiCtx = nullptr,
+                        Channel* channel = nullptr)
             {
                 if (!target.is_alive() || !target.has<Transform>()) return;
 
@@ -59,7 +60,7 @@ namespace Lu
                 cameraTransform.position = cameraPosition;
                 cameraTransform.rotation = orientation;
 
-                GetChannel().send(EcsRequest::UpdateCamera{
+                (channel ? *channel : GetChannel()).send(EcsRequest::UpdateCamera{
                     CameraData{
                         .position = cameraPosition,
                         .direction = direction,
@@ -83,7 +84,7 @@ namespace Lu
                     .each([](flecs::iter& it, size_t, Component::CharacterCamera& camera, Component::Transform& transform, const Component::InputState& input)
                     {
                         const auto* uiCtx = it.world().try_get<Component::UIInputContext>();
-                        camera.update(transform, input, uiCtx);
+                        camera.update(transform, input, uiCtx, &GetChannel(it.world()));
                     });
             }
         };

@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <variant>
 #include <mutex>
+#include <atomic>
 #include <typeindex>
 #include <chrono>
 

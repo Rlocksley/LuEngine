@@ -1,18 +1,11 @@
 #include "FontPackage.hpp"
 
-#include <ft2build.h>
-#include FT_FREETYPE_H
-
 namespace Lu{
     namespace Core{
 
         FontPackage::FontPackage(const Camera2DPackage& camera2D, const Transform2DPackage& transforms2D, const Clip2DPackage& clips2D, const TexturePackage& textures)
             : fontBuffer(MAX_FONT_GLYPHS, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
         {
-            FT_Library library = nullptr;
-            LU_ASSERT(FT_Init_FreeType(&library) == 0, "FontPackage", "FontPackage", "FT_Init_FreeType failed.")
-            ftLibrary = library;
-
             // Zero the FontBuffer: valid == 0 everywhere, so slots that were never written draw nothing.
             {
                 Command command;
@@ -42,51 +35,84 @@ namespace Lu{
             .build();
         }
 
-        FontPackage::~FontPackage(){
-            if(ftLibrary != nullptr){
-                FT_Done_FreeType(static_cast<FT_Library>(ftLibrary));
-                ftLibrary = nullptr;
-            }
-        }
-
         FontPipeId FontPackage::createFontPipe(const FontPipeEntity entity, const TransparentGraphics2DPipelineConfig& config){
-            LU_ASSERT(pipeArraySize < MAX_FONT_PIPELINES, "FontPackage", "createFontPipe", "FontPipelineArray size overflow")
             LU_ASSERT(entityToPipeId.find(entity) == entityToPipeId.end(), "FontPackage", "createFontPipe", "Entity already is a font pipeline.")
 
-            const FontPipeId pipeId = pipeArraySize++;
+            FontPipeId pipeId;
+            if (!freePipeIds.empty()) {
+                pipeId = freePipeIds.back();
+                freePipeIds.pop_back();
+            } else {
+                LU_ASSERT(pipeArraySize < MAX_FONT_PIPELINES, "FontPackage", "createFontPipe", "FontPipelineArray size overflow")
+                pipeId = pipeArraySize++;
+            }
             entityToPipeId[entity] = pipeId;
             fontPipes[pipeId].createTransparent2D(fontDescrSet.getVkPipelineLayout(), config);
             return pipeId;
         }
 
+        bool FontPackage::destroyFontPipe(const FontPipeEntity entity, uint32_t frameIndex, DeferredDeletionQueue& deletionQueue) {
+            const auto it = entityToPipeId.find(entity);
+            if (it == entityToPipeId.end()) return false;
+
+            const FontPipeId pipeId = it->second;
+            entityToPipeId.erase(it);
+            if (VkPipeline old = fontPipes[pipeId].detach(); old != VK_NULL_HANDLE) {
+                deletionQueue.enqueue(frameIndex, [old]() { vkDestroyPipeline(vkDevice, old, nullptr); });
+            }
+            freePipeIds.push_back(pipeId);
+            return true;
+        }
+
         FontId FontPackage::createFont(const FontEntity entity, const TextureEntity atlasEntity,
-                                       const FontConfig& config, TexturePackage& textures)
+                                       FontAtlas&& prebuiltAtlas, const std::string& debugName, TexturePackage& textures)
         {
             LU_ASSERT(entityToFontId.find(entity) == entityToFontId.end(), "FontPackage", "createFont", "Entity already is a font.")
-            LU_ASSERT(fonts.size() < MAX_FONTS, "FontPackage", "createFont", "Font capacity exceeded.")
-            LU_ASSERT(config.pixelSize > 0, "FontPackage", "createFont", "FontConfig::pixelSize must be bigger 0.")
-            LU_ASSERT(!config.codepointRanges.empty(), "FontPackage", "createFont", "FontConfig::codepointRanges is empty.")
+            LU_ASSERT(prebuiltAtlas.width > 0 && prebuiltAtlas.height > 0 && prebuiltAtlas.pixels != nullptr,
+                "FontPackage", "createFont", "Prebuilt FontAtlas is empty.")
 
-            FontAtlas atlas = buildFontAtlas(ftLibrary, config);
-            const uint32_t atlasWidth = atlas.width;
-            const uint32_t atlasHeight = atlas.height;
-            FontData font = std::move(atlas.font);
-            font.id = static_cast<FontId>(fonts.size());
+            FontId id;
+            if (!freeFontIds.empty()) {
+                id = freeFontIds.back();
+                freeFontIds.pop_back();
+            } else {
+                LU_ASSERT(fonts.size() < MAX_FONTS, "FontPackage", "createFont", "Font capacity exceeded.")
+                id = static_cast<FontId>(fonts.size());
+                fonts.emplace_back();
+            }
+
+            const uint32_t atlasWidth = prebuiltAtlas.width;
+            const uint32_t atlasHeight = prebuiltAtlas.height;
+            FontData font = std::move(prebuiltAtlas.font);
+            font.id = id;
 
             // atlas -> global texture array
-            textures.createTexture(atlasEntity, TextureCpu(atlasWidth, atlasHeight, atlas.pixels));
+            textures.createTexture(atlasEntity, TextureCpu(atlasWidth, atlasHeight, std::move(prebuiltAtlas.pixels)));
             font.textureId = textures.getTextureId(atlasEntity);
 
-            const FontId id = font.id;
             const size_t glyphCount = font.glyphs.size();
-            fonts.push_back(std::move(font));
+            const bool isSdf = font.sdf;
+            fonts[id] = std::move(font);
             entityToFontId[entity] = id;
 
 #ifdef LU_DEBUG
-            LU_LOGI("FontPackage", "createFont", config.name + ": " + std::to_string(glyphCount) + " glyphs, atlas " +
-                std::to_string(atlasWidth) + "x" + std::to_string(atlasHeight) + (config.sdf ? " (sdf)" : ""))
+            LU_LOGI("FontPackage", "createFont", debugName + ": " + std::to_string(glyphCount) + " glyphs, atlas " +
+                std::to_string(atlasWidth) + "x" + std::to_string(atlasHeight) + (isSdf ? " (sdf)" : ""))
 #endif
             return id;
+        }
+
+        bool FontPackage::destroyFont(const FontEntity entity, const TextureEntity atlasEntity,
+                                      TexturePackage& textures, uint32_t frameIndex, DeferredDeletionQueue& deletionQueue)
+        {
+            const auto it = entityToFontId.find(entity);
+            if (it == entityToFontId.end()) return false;
+
+            const FontId id = it->second;
+            entityToFontId.erase(it);
+            fonts[id] = FontData{};
+            freeFontIds.push_back(id);
+            return textures.destroyTexture(atlasEntity, frameIndex, deletionQueue);
         }
     }
 }

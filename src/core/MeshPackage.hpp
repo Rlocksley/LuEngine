@@ -41,6 +41,7 @@ namespace Lu{
             GraphicsPipeline<Vertex::Mesh> depthPipe;
             DescriptorSet meshDescrSet;
             uint32_t pipeArraySize{0};
+            std::vector<uint32_t> freePipeIds;
             std::array<uint32_t, MAX_MESH_PIPELINES> indirectDrawCapacity{};
             std::array<GraphicsPipeline<Vertex::Mesh>, MAX_MESH_PIPELINES> meshPipes{};
             std::array<bool, MAX_MESH_PIPELINES> isTransparentPipe{};
@@ -385,15 +386,58 @@ namespace Lu{
             meshDescrSet.updateDescriptorSetWrites();
         }
 
+        bool destroyMeshPipeline(const MeshPipeEntity entity, uint32_t frameIndex, DeferredDeletionQueue& deletionQueue) {
+            const auto it = entityToPipeId.find(entity);
+            if (it == entityToPipeId.end()) return false;
+
+            const MeshPipeId pipeId = it->second;
+            entityToPipeId.erase(it);
+
+            if (VkPipeline old = meshPipes[pipeId].detach(); old != VK_NULL_HANDLE) {
+                deletionQueue.enqueue(frameIndex, [old]() { vkDestroyPipeline(vkDevice, old, nullptr); });
+            }
+            auto oldIndirect = std::move(indirectBufferArray[pipeId]);
+            indirectBufferArray[pipeId] = initDummyIndirectBuffer();
+            if (oldIndirect) {
+                deletionQueue.enqueue(frameIndex, [buf = std::move(oldIndirect)]() mutable { buf.reset(); });
+            }
+            indirectDrawCapacity[pipeId] = 0;
+            isTransparentPipe[pipeId] = false;
+            cullDescrSet.updateDescriptorSetWrites();
+
+            command.begin();
+            capacityBuffer.upload(pipeId, 0u, command);
+            command.end();
+            command.submit();
+            command.waitForFence();
+            command.resetFence();
+
+            freePipeIds.push_back(pipeId);
+            hasTransparentPipes = false;
+            for (uint32_t i = 0; i < pipeArraySize; ++i) {
+                if (meshPipes[i].getVkPipeline() != VK_NULL_HANDLE && isTransparentPipe[i]) {
+                    hasTransparentPipes = true;
+                    break;
+                }
+            }
+            return true;
+        }
+
         private:
         MeshPipeId allocateMeshPipelineSlot(const MeshPipeEntity entity, uint32_t capacity, bool skipDepthPrepass, bool transparent) {
-            LU_ASSERT(
-                pipeArraySize < MAX_MESH_PIPELINES,
-                "MeshPackage",
-                "allocateMeshPipelineSlot",
-                "MeshPipelineArray size overflow"
-            );
-            const MeshPipeId pipeId = pipeArraySize++;
+            MeshPipeId pipeId;
+            if (!freePipeIds.empty()) {
+                pipeId = freePipeIds.back();
+                freePipeIds.pop_back();
+            } else {
+                LU_ASSERT(
+                    pipeArraySize < MAX_MESH_PIPELINES,
+                    "MeshPackage",
+                    "allocateMeshPipelineSlot",
+                    "MeshPipelineArray size overflow"
+                );
+                pipeId = pipeArraySize++;
+            }
             indirectBufferArray[pipeId] = std::make_shared<BufferGpu<VkDrawIndexedIndirectCommand>>(
                 capacity,
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -422,7 +466,7 @@ namespace Lu{
         void drawPipelines(const uint32_t frameIndex, const GeometryPackage<Vertex::Mesh>& geometry, const Command& command, bool transparentPass) const {
             bool boundState = false;
             for (uint32_t pipeId = 0; pipeId < pipeArraySize; ++pipeId) {
-                if (isTransparentPipe[pipeId] != transparentPass) {
+                if (meshPipes[pipeId].getVkPipeline() == VK_NULL_HANDLE || isTransparentPipe[pipeId] != transparentPass) {
                     continue;
                 }
                 if (!boundState) {

@@ -1,7 +1,7 @@
 #pragma once
 #include "Global.hpp"
 #include "flecs.h"
-#include "Channel.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Mesh2D.hpp"
 #include "component/Clip2D.hpp"
 #include "component/Transform2D.hpp"
@@ -93,7 +93,7 @@ namespace Module {
                         }
                     }
 
-                    if (!requests.empty()) GetChannel().send(std::move(requests));
+                    if (!requests.empty()) GetChannel(it.world()).send(std::move(requests));
                 });
 
             world.observer<const Component::Mesh2D>()
@@ -103,7 +103,7 @@ namespace Module {
                 .term_at(2).up()
                 .event(flecs::OnRemove)
                 .each([](flecs::entity e, const Component::Mesh2D&) {
-                    GetChannel().send(EcsRequest::DestroyMesh2D{e.id()});
+                    GetChannel(e.world()).send(EcsRequest::DestroyMesh2D{e.id()});
                 });
         }
     };

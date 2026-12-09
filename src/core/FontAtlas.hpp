@@ -54,6 +54,8 @@ namespace Lu{
         };
 
         // Rasterizes all glyphs of `config` with FreeType and packs them into an atlas. Does not touch Vulkan.
+        // Thread-safe: creates and destroys its own FT_Library instance so ECS threads can call it concurrently.
+        FontAtlas buildFontAtlas(const FontConfig& config);
         FontAtlas buildFontAtlas(FT_LibraryRec_* ftLibrary, const FontConfig& config);
     }
 }

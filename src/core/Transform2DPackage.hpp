@@ -102,8 +102,7 @@ namespace Lu{
             }
 
             // Latest per-frame values written by the ECS thread (Transform2D triple buffer)
-            void updateTransforms() {
-                auto& tripleBuffer = GetTransform2DTripleBuffer();
+            void updateTransforms(TripleBuffer<std::vector<EcsRequest::UpdateTransform2D>>& tripleBuffer) {
                 if (tripleBuffer.update()) {
                     for (const auto& u : tripleBuffer.read_slot()) {
                         const auto it = entityToId.find(u.entity);

@@ -10,8 +10,9 @@
 #include "instance/MaterialInstance.hpp"
 namespace Lu{
     namespace Core{
-        Renderer::Renderer()
-            : command{},
+        Renderer::Renderer(WorldRenderBridge& renderBridge)
+            : bridge(renderBridge),
+            command{},
             camera(),
             transform(),
             lights(camera, transform),
@@ -52,6 +53,7 @@ namespace Lu{
         Renderer::~Renderer() {
             // run() may leave up to MAX_FRAMES_IN_FLIGHT submissions pending.
             LU_CHECK_VULKAN(vkDeviceWaitIdle(vkDevice), "Renderer::~Renderer", "vkDeviceWaitIdle")
+            deletionQueue.flushAll();
         }
 
         void Renderer::run(FramerateMonitor& framerateMonitor) {
@@ -59,6 +61,7 @@ namespace Lu{
                 // Reuse the command buffer and frame-indexed resources only
                 // after this frame slot's previous submission has completed.
                 command[frameIndex].waitForFence();
+                deletionQueue.flush(frameIndex);
                 const VkResult acquireResult = Core::getSwapchainImageIndex(frameIndex);
                 if(acquireResult == VK_ERROR_OUT_OF_DATE_KHR)
                 {
@@ -93,90 +96,9 @@ namespace Lu{
             lights.onSwapchainRecreated();
         }
 
-        void Renderer::createMeshPipe(const flecs::entity_t entity, const GraphicsPipelineConfig& config){
-            mesh.createMeshPipeline(entity, config);
-        }
-
-        void Renderer::createTransparentMeshPipe(const flecs::entity_t entity, const TransparentGraphicsPipelineConfig& config){
-            mesh.createTransparentMeshPipeline(entity, config);
-        }
-        
-        void Renderer::createMeshGeometry(const flecs::entity_t entity, const std::vector<Vertex::Mesh>& vb, const std::vector<uint32_t> ib){
-            meshGeometry.addGeometry(entity, vb, ib);
-        }
-
-        void Renderer::createSkeletonPipe(const flecs::entity_t entity, const GraphicsPipelineConfig& config){
-            skeleton.createSkeletonPipeline(entity, config);
-        }
-
-        void Renderer::createTransparentSkeletonPipe(const flecs::entity_t entity, const TransparentGraphicsPipelineConfig& config){
-            skeleton.createTransparentSkeletonPipeline(entity, config);
-        }
-
-        void Renderer::createSkeletonGeometry(const flecs::entity_t entity, const std::vector<Vertex::Skeleton>& vb, const std::vector<uint32_t>& ib){
-            skeletonGeometry.addGeometry(entity, vb, ib);
-        }
-
-        void Renderer::createSkeletonAsset(const flecs::entity_t entity, const SkeletonAsset& asset){
-            skeleton.createSkeletonAsset(entity, asset);
-        }
-
-        void Renderer::createMultiMeshPipe(const flecs::entity_t entity, const GraphicsPipelineConfig& config){
-            multiMesh.createGraphicsPipeline(entity, config);
-        }
-
-        void Renderer::createTransparentMultiMeshPipe(const flecs::entity_t entity, const TransparentGraphicsPipelineConfig& config){
-            multiMesh.createTransparentGraphicsPipeline(entity, config);
-        }
-
-        void Renderer::createMultiMeshComputePipe(const flecs::entity_t entity, const ComputePipelineConfig& config){
-            multiMesh.createComputePipeline(entity, config);
-        }
-
-        void Renderer::createMesh2DPipe(const Mesh2DPipeEntity entity, const Graphics2DPipelineConfig& config){
-            mesh2D.createMesh2DPipeline(entity, config);
-        }
-
-        void Renderer::createTransparentMesh2DPipe(const Mesh2DPipeEntity entity, const TransparentGraphics2DPipelineConfig& config){
-            mesh2D.createTransparentMesh2DPipeline(entity, config);
-        }
-
-        void Renderer::createMesh2DGeometry(const Mesh2DGeometryEntity entity, const std::vector<Vertex::Vertex2D>& vb, const std::vector<uint32_t>& ib){
-            mesh2DGeometry.addGeometry(entity, vb, ib);
-        }
-
-        void Renderer::createFontPipe(const FontPipeEntity entity, const TransparentGraphics2DPipelineConfig& config){
-            const FontPipeId pipeId = font.createFontPipe(entity, config);
-            text.setPipeCapacity(pipeId, config.capacity);
-        }
-
-        void Renderer::createFont(const FontEntity entity, const flecs::entity_t atlasEntity, const FontConfig& config){
-            font.createFont(entity, atlasEntity, config, texture);
-            // the atlas is a new element of the global texture array
-            mesh.updateDescriptorSetWrites();
-            skeleton.updateDescriptorSetWrites();
-            font.updateDescriptorSetWrites();
-            mesh2D.updateDescriptorSetWrites();
-        }
-
-        void Renderer::createTexture(const TextureEntity entity, const std::string& filePath){
-            texture.createTexture(entity, filePath);
-            mesh.updateDescriptorSetWrites();
-            skeleton.updateDescriptorSetWrites();
-            font.updateDescriptorSetWrites();
-            mesh2D.updateDescriptorSetWrites();
-        }
-
-        void Renderer::createTexture(const TextureEntity entity, TextureCpu&& textureCpu){
-            texture.createTexture(entity, std::move(textureCpu));
-            mesh.updateDescriptorSetWrites();
-            skeleton.updateDescriptorSetWrites();
-            font.updateDescriptorSetWrites();
-            mesh2D.updateDescriptorSetWrites();
-        }
-        
         void Renderer::processEcsRequests(){
-            auto vecEcsRequests = GetChannel().drain(MAX_ECS_REQUESTS_PROCESSED_PER_FRAME);
+            auto vecEcsRequests = bridge.channel.drain(MAX_ECS_REQUESTS_PROCESSED_PER_FRAME);
+            bool texturesChanged = false;
             for(auto& request : vecEcsRequests){
                 std::visit(variant_match{
                      
@@ -329,11 +251,114 @@ namespace Lu{
 
                         [&](const EcsRequest::DestroyMesh2D& req){
                             mesh2D.destroyMesh2D(req.entity);
+                        },
+
+                        // ---- Resource Registration & Unregistration ----------------
+                        [&](const EcsRequest::RegisterMeshGeometry& req){
+                            meshGeometry.addGeometry(req.entity, req.vertices, req.indices);
+                        },
+                        [&](const EcsRequest::UnregisterMeshGeometry& req){
+                            meshGeometry.removeGeometry(req.entity);
+                        },
+                        [&](const EcsRequest::RegisterMesh2DGeometry& req){
+                            mesh2DGeometry.addGeometry(req.entity, req.vertices, req.indices);
+                        },
+                        [&](const EcsRequest::UnregisterMesh2DGeometry& req){
+                            mesh2DGeometry.removeGeometry(req.entity);
+                        },
+                        [&](const EcsRequest::RegisterSkeletonGeometry& req){
+                            skeletonGeometry.addGeometry(req.entity, req.vertices, req.indices);
+                        },
+                        [&](const EcsRequest::UnregisterSkeletonGeometry& req){
+                            skeletonGeometry.removeGeometry(req.entity);
+                        },
+                        [&](const EcsRequest::RegisterSkeletonAsset& req){
+                            skeleton.createSkeletonAsset(req.entity, req.asset);
+                        },
+                        [&](const EcsRequest::UnregisterSkeletonAsset& req){
+                            skeleton.destroySkeletonAsset(req.entity);
+                        },
+                        [&](EcsRequest::RegisterTexture& req){
+                            texture.createTexture(req.entity, std::move(req.texture));
+                            texturesChanged = true;
+                        },
+                        [&](const EcsRequest::UnregisterTexture& req){
+                            if (texture.destroyTexture(req.entity, frameIndex, deletionQueue)) {
+                                texturesChanged = true;
+                            }
+                        },
+                        [&](EcsRequest::RegisterFont& req){
+                            font.createFont(req.fontEntity, req.atlasEntity, std::move(req.atlas), req.debugName, texture);
+                            texturesChanged = true;
+                        },
+                        [&](const EcsRequest::UnregisterFont& req){
+                            if (font.destroyFont(req.fontEntity, req.atlasEntity, texture, frameIndex, deletionQueue)) {
+                                texturesChanged = true;
+                            }
+                        },
+                        [&](const EcsRequest::RegisterMeshPipe& req){
+                            mesh.createMeshPipeline(req.entity, req.config);
+                        },
+                        [&](const EcsRequest::RegisterTransparentMeshPipe& req){
+                            mesh.createTransparentMeshPipeline(req.entity, req.config);
+                        },
+                        [&](const EcsRequest::UnregisterMeshPipe& req){
+                            mesh.destroyMeshPipeline(req.entity, frameIndex, deletionQueue);
+                        },
+                        [&](const EcsRequest::RegisterSkeletonPipe& req){
+                            skeleton.createSkeletonPipeline(req.entity, req.config);
+                        },
+                        [&](const EcsRequest::RegisterTransparentSkeletonPipe& req){
+                            skeleton.createTransparentSkeletonPipeline(req.entity, req.config);
+                        },
+                        [&](const EcsRequest::UnregisterSkeletonPipe& req){
+                            skeleton.destroySkeletonPipeline(req.entity, frameIndex, deletionQueue);
+                        },
+                        [&](const EcsRequest::RegisterMultiMeshPipe& req){
+                            multiMesh.createGraphicsPipeline(req.entity, req.config);
+                        },
+                        [&](const EcsRequest::RegisterTransparentMultiMeshPipe& req){
+                            multiMesh.createTransparentGraphicsPipeline(req.entity, req.config);
+                        },
+                        [&](const EcsRequest::UnregisterMultiMeshPipe& req){
+                            multiMesh.destroyGraphicsPipeline(req.entity, frameIndex, deletionQueue);
+                        },
+                        [&](const EcsRequest::RegisterMultiMeshComputePipe& req){
+                            multiMesh.createComputePipeline(req.entity, req.config);
+                        },
+                        [&](const EcsRequest::UnregisterMultiMeshComputePipe& req){
+                            multiMesh.destroyComputePipeline(req.entity, frameIndex, deletionQueue);
+                        },
+                        [&](const EcsRequest::RegisterMesh2DPipe& req){
+                            mesh2D.createMesh2DPipeline(req.entity, req.config);
+                        },
+                        [&](const EcsRequest::RegisterTransparentMesh2DPipe& req){
+                            mesh2D.createTransparentMesh2DPipeline(req.entity, req.config);
+                        },
+                        [&](const EcsRequest::UnregisterMesh2DPipe& req){
+                            mesh2D.destroyMesh2DPipeline(req.entity, frameIndex, deletionQueue);
+                        },
+                        [&](const EcsRequest::RegisterFontPipe& req){
+                            const FontPipeId pipeId = font.createFontPipe(req.entity, req.config);
+                            text.setPipeCapacity(pipeId, req.config.capacity);
+                        },
+                        [&](const EcsRequest::UnregisterFontPipe& req){
+                            font.destroyFontPipe(req.entity, frameIndex, deletionQueue);
+                        },
+                        [&](const EcsRequest::LoadingBarrier&){
+                            // Handled by RenderScene barrier tracking in Phase 5/6.
                         }
 
                     }, 
                     request
                 );
+            }
+
+            if (texturesChanged) {
+                mesh.updateDescriptorSetWrites();
+                skeleton.updateDescriptorSetWrites();
+                font.updateDescriptorSetWrites();
+                mesh2D.updateDescriptorSetWrites();
             }
 
             if(!pendingMultiMeshCreates.empty()){
@@ -352,11 +377,11 @@ namespace Lu{
 
             // Apply the latest dynamic transforms after lifecycle requests have
             // established or removed entity-to-transform ID mappings.
-            transform.updateTransforms();
-            transform2D.updateTransforms();
+            transform.updateTransforms(bridge.transformTripleBuffer, bridge.meshTransformTripleBuffer);
+            transform2D.updateTransforms(bridge.transform2DTripleBuffer);
 
             // Latest animated skeleton poses (triple buffer) -> staging buffer of this frame
-            skeleton.updatePoses(frameIndex);
+            skeleton.updatePoses(frameIndex, bridge.skeletonPoseTripleBuffer);
 
             //Writes the Dirty Elements to the InstanceBuffer
             transform.collectDirty(frameIndex);

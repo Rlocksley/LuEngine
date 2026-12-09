@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Channel.hpp"
+#include "WorldRenderBridge.hpp"
 #include "flecs.h"
 #include "component/Material.hpp"
 #include "component/Transform.hpp"
@@ -74,7 +74,7 @@ namespace Lu{
                         }
                     }
 
-                    GetChannel().send(meshBuffer);
+                    GetChannel(it.world()).send(meshBuffer);
                 });
 
 
@@ -85,7 +85,7 @@ namespace Lu{
                     .term_at(3).up()
                     .event(flecs::OnRemove)
                     .each([](flecs::entity e, const Component::Mesh& mesh, const Component::Material& material) {
-                        GetChannel().send(EcsRequest::DestroyMesh{e.id()});
+                        GetChannel(e.world()).send(EcsRequest::DestroyMesh{e.id()});
                     });
 
 

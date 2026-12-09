@@ -13,6 +13,11 @@
 #include "component/Text2D.hpp"
 #include "component/Mesh2D.hpp"
 #include "component/Clip2D.hpp"
+#include "Vertex.hpp"
+#include "Texture.hpp"
+#include "FontAtlas.hpp"
+#include "AnimationLibrary.hpp"
+#include "PipelineConfig.hpp"
 
 namespace Lu{
 
@@ -204,9 +209,97 @@ namespace Lu{
             uint32_t nodeCount{0};
         };
 
-        using EcsRequest = std::variant<CreateTransform, DestroyTransform, CreateMeshTransform, DestroyMeshTransform, CreateMesh, DestroyMesh, CreateMultiMesh, DestroyMultiMesh, CreateLight, DestroyLight, UpdateCamera,
+        // ---- Resource Registration & Unregistration --------------------------------
+        struct RegisterMeshGeometry {
+            flecs::entity_t entity;
+            std::vector<Vertex::Mesh> vertices;
+            std::vector<uint32_t> indices;
+        };
+        struct UnregisterMeshGeometry { flecs::entity_t entity; };
+
+        struct RegisterMesh2DGeometry {
+            flecs::entity_t entity;
+            std::vector<Vertex::Vertex2D> vertices;
+            std::vector<uint32_t> indices;
+        };
+        struct UnregisterMesh2DGeometry { flecs::entity_t entity; };
+
+        struct RegisterSkeletonGeometry {
+            flecs::entity_t entity;
+            std::vector<Vertex::Skeleton> vertices;
+            std::vector<uint32_t> indices;
+        };
+        struct UnregisterSkeletonGeometry { flecs::entity_t entity; };
+
+        struct RegisterSkeletonAsset {
+            flecs::entity_t entity;
+            Core::SkeletonAsset asset;
+        };
+        struct UnregisterSkeletonAsset { flecs::entity_t entity; };
+
+        struct RegisterTexture {
+            flecs::entity_t entity;
+            Core::TextureCpu texture;
+        };
+        struct UnregisterTexture { flecs::entity_t entity; };
+
+        struct RegisterFont {
+            flecs::entity_t fontEntity;
+            flecs::entity_t atlasEntity;
+            Core::FontAtlas atlas;
+            std::string debugName;
+        };
+        struct UnregisterFont {
+            flecs::entity_t fontEntity;
+            flecs::entity_t atlasEntity;
+        };
+
+        struct RegisterMeshPipe { flecs::entity_t entity; GraphicsPipelineConfig config; };
+        struct RegisterTransparentMeshPipe { flecs::entity_t entity; TransparentGraphicsPipelineConfig config; };
+        struct UnregisterMeshPipe { flecs::entity_t entity; };
+
+        struct RegisterSkeletonPipe { flecs::entity_t entity; GraphicsPipelineConfig config; };
+        struct RegisterTransparentSkeletonPipe { flecs::entity_t entity; TransparentGraphicsPipelineConfig config; };
+        struct UnregisterSkeletonPipe { flecs::entity_t entity; };
+
+        struct RegisterMultiMeshPipe { flecs::entity_t entity; GraphicsPipelineConfig config; };
+        struct RegisterTransparentMultiMeshPipe { flecs::entity_t entity; TransparentGraphicsPipelineConfig config; };
+        struct UnregisterMultiMeshPipe { flecs::entity_t entity; };
+
+        struct RegisterMultiMeshComputePipe { flecs::entity_t entity; ComputePipelineConfig config; };
+        struct UnregisterMultiMeshComputePipe { flecs::entity_t entity; };
+
+        struct RegisterMesh2DPipe { flecs::entity_t entity; Graphics2DPipelineConfig config; };
+        struct RegisterTransparentMesh2DPipe { flecs::entity_t entity; TransparentGraphics2DPipelineConfig config; };
+        struct UnregisterMesh2DPipe { flecs::entity_t entity; };
+
+        struct RegisterFontPipe { flecs::entity_t entity; TransparentGraphics2DPipelineConfig config; };
+        struct UnregisterFontPipe { flecs::entity_t entity; };
+
+        // FIFO synchronization barrier processed after all prior requests & GPU uploads complete.
+        struct LoadingBarrier { uint64_t token{0}; };
+
+        using EcsRequest = std::variant<
+            CreateTransform, DestroyTransform, CreateMeshTransform, DestroyMeshTransform,
+            CreateMesh, DestroyMesh, CreateMultiMesh, DestroyMultiMesh,
+            CreateLight, DestroyLight, UpdateCamera,
             CreateSkeleton, DestroySkeleton, CreateSkeletonMesh, DestroySkeletonMesh,
-            CreateTransform2D, UpdateTransform2D, DestroyTransform2D, CreateClip2D, DestroyClip2D, CreateText, DestroyText, UpdateCamera2D, CreateMesh2D, DestroyMesh2D>;
+            CreateTransform2D, UpdateTransform2D, DestroyTransform2D,
+            CreateClip2D, DestroyClip2D, CreateText, DestroyText, UpdateCamera2D,
+            CreateMesh2D, DestroyMesh2D,
+            RegisterMeshGeometry, UnregisterMeshGeometry,
+            RegisterMesh2DGeometry, UnregisterMesh2DGeometry,
+            RegisterSkeletonGeometry, UnregisterSkeletonGeometry,
+            RegisterSkeletonAsset, UnregisterSkeletonAsset,
+            RegisterTexture, UnregisterTexture,
+            RegisterFont, UnregisterFont,
+            RegisterMeshPipe, RegisterTransparentMeshPipe, UnregisterMeshPipe,
+            RegisterSkeletonPipe, RegisterTransparentSkeletonPipe, UnregisterSkeletonPipe,
+            RegisterMultiMeshPipe, RegisterTransparentMultiMeshPipe, UnregisterMultiMeshPipe,
+            RegisterMultiMeshComputePipe, UnregisterMultiMeshComputePipe,
+            RegisterMesh2DPipe, RegisterTransparentMesh2DPipe, UnregisterMesh2DPipe,
+            RegisterFontPipe, UnregisterFontPipe,
+            LoadingBarrier>;
 
     }
 
@@ -266,7 +359,12 @@ namespace Lu{
             }
     };
 
+    inline thread_local Channel* gThreadChannel{nullptr};
+    inline std::atomic<Channel*> gDefaultChannel{nullptr};
+
     inline Channel& GetChannel(){
+        if (gThreadChannel) return *gThreadChannel;
+        if (Channel* def = gDefaultChannel.load(std::memory_order_acquire)) return *def;
         static Channel channel;
         return channel;
     }

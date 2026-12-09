@@ -18,6 +18,13 @@ namespace Lu {
             }
         }
 
+        // Detaches the VkPipeline handle so its destruction can be deferred until GPU fences complete.
+        VkPipeline detach() {
+            VkPipeline handle = pipeline;
+            pipeline = VK_NULL_HANDLE;
+            return handle;
+        }
+
         const VkPipeline& getVkPipeline() const { return pipeline; }
 
         protected:

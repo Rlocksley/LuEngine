@@ -2,7 +2,7 @@
 
 #include "flecs.h"
 #include "UILabel.hpp"
-#include "AssetManager.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Transform2D.hpp"
 #include "component/Transform2DGpu.hpp"
 #include "component/Mesh2D.hpp"
@@ -58,8 +58,9 @@ namespace UILabelDetail {
 
     inline Core::TextMetrics computeMetrics(const flecs::entity font, const Component::UILabel& lbl,
                                             const float effectiveMaxWidth, const bool hasIcon) {
-        auto metrics = Core::GetAssetManager().measureText(
-            font, lbl.text, lbl.fontSize, lbl.lineSpacing, effectiveMaxWidth);
+        auto metrics = font.is_valid()
+            ? MeasureText(font.world(), font, lbl.text, lbl.fontSize, lbl.lineSpacing, effectiveMaxWidth)
+            : Core::GetCurrentBridge().fontMetrics.measureText(0, lbl.text, lbl.fontSize, lbl.lineSpacing, effectiveMaxWidth);
         if (hasIcon) {
             metrics.size.x += lbl.iconSize.x + (lbl.text.empty() ? 0.f : lbl.iconSpacing);
             metrics.size.y = std::max(metrics.size.y, lbl.iconSize.y);
@@ -77,8 +78,7 @@ namespace UILabelDetail {
         const bool hasIcon = (lbl.iconTexture.id() != 0 || lbl.iconKind != UI::IconKind::None);
         const float effMaxWidth = resolveEffectiveMaxWidth(e, lbl, hasIcon);
 
-        const auto metrics = Core::GetAssetManager().measureText(
-            font, lbl.text, lbl.fontSize, lbl.lineSpacing, effMaxWidth);
+        const auto metrics = MeasureText(w, font, lbl.text, lbl.fontSize, lbl.lineSpacing, effMaxWidth);
 
         float textOffsetX = 0.f;
         if (hasIcon) {

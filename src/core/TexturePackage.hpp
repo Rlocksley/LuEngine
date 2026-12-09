@@ -7,6 +7,7 @@
 #include "Texture.hpp"
 #include "instance/TextureInstance.hpp"
 #include "Command.hpp"
+#include "DeferredDeletionQueue.hpp"
 
 namespace Lu{
     namespace Core{
@@ -24,6 +25,7 @@ namespace Lu{
             using TextureEntity = flecs::entity_t;
             using TextureId = uint32_t;
             std::unordered_map<TextureEntity, TextureId> entityToTextureId;
+            std::vector<TextureId> freeIds;
 
         public:
             TexturePackage() {
@@ -48,10 +50,17 @@ namespace Lu{
             void createTexture(TextureEntity entity, TextureCpu&& cpuTexture) {
                 LU_ASSERT(entityToTextureId.find(entity) == entityToTextureId.end(),
                     "TexturePackage", "createTexture", "Entity already has a texture.")
-                LU_ASSERT(textureCount < MAX_TEXTURES,
-                    "TexturePackage", "createTexture", "Texture capacity exceeded.")
 
-                const TextureId id = textureCount;
+                TextureId id;
+                if (!freeIds.empty()) {
+                    id = freeIds.back();
+                    freeIds.pop_back();
+                } else {
+                    LU_ASSERT(textureCount < MAX_TEXTURES,
+                        "TexturePackage", "createTexture", "Texture capacity exceeded.")
+                    id = textureCount++;
+                }
+
                 auto texture = std::make_shared<Texture>(
                     cpuTexture.width,
                     cpuTexture.height,
@@ -61,7 +70,27 @@ namespace Lu{
                 textureArray[id] = std::move(texture);
                 textureCpuInstances.emplace_back(cpuTexture, id);
                 entityToTextureId.emplace(entity, id);
-                ++textureCount;
+            }
+
+            bool destroyTexture(TextureEntity entity, uint32_t frameIndex, DeferredDeletionQueue& deletionQueue) {
+                const auto it = entityToTextureId.find(entity);
+                if (it == entityToTextureId.end()) return false;
+
+                const TextureId id = it->second;
+                entityToTextureId.erase(it);
+
+                std::erase_if(textureCpuInstances, [&](const TextureCpuInstance& inst) { return inst.id == id; });
+
+                std::shared_ptr<Texture> oldTexture = std::move(textureArray[id]);
+                textureArray[id] = fallbackTexture;
+                freeIds.push_back(id);
+
+                if (oldTexture && oldTexture != fallbackTexture) {
+                    deletionQueue.enqueue(frameIndex, [tex = std::move(oldTexture)]() mutable {
+                        tex.reset();
+                    });
+                }
+                return true;
             }
 
             void copy(uint32_t frameIndex, const Command& cmd) {

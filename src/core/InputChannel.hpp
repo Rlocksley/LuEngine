@@ -12,7 +12,8 @@ namespace Lu
             MouseButton,
             Cursor,
             Scroll,
-            Char
+            Char,
+            ResetAll
         };
 
         enum class InputAction
@@ -61,6 +62,13 @@ namespace Lu
                 pushEvent({InputEventType::Char, {}, static_cast<int>(codepoint), 0.0, 0.0, timestamp});
             }
 
+            // Sent to a world when it loses active input focus (e.g. mode switch) so held keys/buttons
+            // release cleanly without getting stuck.
+            void pushResetAllEvent(double timestamp = 0.0)
+            {
+                pushEvent({InputEventType::ResetAll, {}, 0, 0.0, 0.0, timestamp});
+            }
+
             std::vector<InputEvent> drainEvents()
             {
                 std::vector<InputEvent> events;
@@ -82,8 +90,13 @@ namespace Lu
             std::vector<InputEvent> pendingEvents;
         };
 
+        inline thread_local InputChannel* gThreadInputChannel{nullptr};
+        inline std::atomic<InputChannel*> gDefaultInputChannel{nullptr};
+
         inline InputChannel& GetInputChannel()
         {
+            if (gThreadInputChannel) return *gThreadInputChannel;
+            if (InputChannel* def = gDefaultInputChannel.load(std::memory_order_acquire)) return *def;
             static InputChannel inputChannel;
             return inputChannel;
         }

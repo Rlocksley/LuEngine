@@ -1,5 +1,5 @@
 #pragma once
-#include "Channel.hpp"
+#include "WorldRenderBridge.hpp"
 #include "flecs.h"
 #include "component/Light.hpp"
 #include "component/Transform.hpp"
@@ -51,7 +51,7 @@ namespace Lu{
                         }
                     }
 
-                    GetChannel().send(lightBuffer);
+                    GetChannel(it.world()).send(lightBuffer);
                 });
 
 
@@ -62,7 +62,7 @@ namespace Lu{
                     .term_at(2).up()
                     .event(flecs::OnRemove)
                     .each([](flecs::entity e, const Component::Light& light) {
-                        GetChannel().send(EcsRequest::DestroyLight{e.id()});
+                        GetChannel(e.world()).send(EcsRequest::DestroyLight{e.id()});
                     });
 
             }

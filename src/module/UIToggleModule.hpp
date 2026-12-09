@@ -4,7 +4,7 @@
 #include "UIToggle.hpp"
 #include "UIFocus.hpp"
 #include "ClickBox2D.hpp"
-#include "AssetManager.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Transform2D.hpp"
 #include "component/Transform2DGpu.hpp"
 #include "component/Mesh2D.hpp"
@@ -74,7 +74,7 @@ namespace UIToggleDetail {
         float totalH = trkSize.y;
         float labelY = 0.f;
         if (!t.label.empty() && font.id() != 0 && fontPipe.id() != 0) {
-            const auto metrics = Core::GetAssetManager().measureText(font, t.label, t.fontSize, 1.0f, 0.f);
+            const auto metrics = MeasureText(w, font, t.label, t.fontSize, 1.0f, 0.f);
             totalW += 10.f + metrics.size.x;
             totalH = std::max(totalH, metrics.size.y);
             labelY = std::max(0.f, (totalH - metrics.size.y) * 0.5f);

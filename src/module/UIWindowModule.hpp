@@ -6,7 +6,7 @@
 #include "UIButton.hpp"
 #include "UIAnchorModule.hpp"
 #include "ClickBox2D.hpp"
-#include "AssetManager.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Transform2D.hpp"
 #include "component/Transform2DGpu.hpp"
 #include "component/Mesh2D.hpp"
@@ -485,7 +485,7 @@ namespace UIWindowDetail {
 
         float titleWidth = 0.f;
         if (!win.title.empty() && font.id() != 0 && fontPipe.id() != 0) {
-            const auto metrics = Core::GetAssetManager().measureText(font, win.title, 15.f, 1.0f, 0.f);
+            const auto metrics = MeasureText(w, font, win.title, 15.f, 1.0f, 0.f);
             titleWidth = metrics.size.x;
             const float ty = std::floor((win.titleBarHeight - std::max(15.f, metrics.size.y)) * 0.5f);
             state.titleLabelT = w.entity().set(flecs::Parent{e})
@@ -500,7 +500,7 @@ namespace UIWindowDetail {
         }
 
         if (!win.subtitle.empty() && font.id() != 0 && fontPipe.id() != 0 && quad.id() != 0) {
-            const auto sm = Core::GetAssetManager().measureText(font, win.subtitle, 11.5f, 1.0f, 0.f);
+            const auto sm = MeasureText(w, font, win.subtitle, 11.5f, 1.0f, 0.f);
             const float pillW = sm.size.x + 14.f;
             const float pillH = 20.f;
             const float pillX = textX + titleWidth + 10.f;
@@ -896,7 +896,7 @@ struct UIWindow {
                     }
                     if (state.subtitleBgT.is_alive() && state.subtitleLabelLeaf.try_get<Component::Text2D>()) {
                         const auto* cur = state.subtitleLabelLeaf.try_get<Component::Text2D>();
-                        const auto sm = Core::GetAssetManager().measureText(cur->font, win.subtitle, cur->size, 1.0f, 0.f);
+                        const auto sm = MeasureText(w, cur->font, win.subtitle, cur->size, 1.0f, 0.f);
                         if (auto* bt = state.subtitleBgT.try_get_mut<Component::Transform2D>()) {
                             bt->scale.x = sm.size.x + 14.f;
                         }

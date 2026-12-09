@@ -67,7 +67,12 @@ OitPackage.hpp
 SkeletonPackage.hpp
 AnimationLibrary.hpp
 TripleBuffer.hpp
+TripleBuffers.hpp
 Channel.hpp
+DeferredDeletionQueue.hpp
+WorldRenderBridge.hpp
+ResourceHelpers.hpp
+ModelLoader.hpp
 Camera2DData.hpp
 Camera2DPackage.hpp
 Transform2DPackage.hpp
@@ -76,6 +81,7 @@ FontPackage.hpp
 FontPackage.cpp
 FontAtlas.hpp
 FontAtlas.cpp
+FontMetricsRegistry.hpp
 TextPackage.hpp
 Mesh2DPackage.hpp
 Transparent2DPackage.hpp

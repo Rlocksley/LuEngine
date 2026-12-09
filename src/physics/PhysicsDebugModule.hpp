@@ -2,7 +2,7 @@
 
 #include "Global.hpp"
 #include "flecs.h"
-#include "AssetManager.hpp"
+#include "ResourceHelpers.hpp"
 #include "PipelineConfig.hpp"
 #include "Vertex.hpp"
 #include "PhysicsComponents.hpp"
@@ -205,8 +205,8 @@ inline MeshData makeCylinder(uint32_t segments) {
     return makeWireLathe({{-1.0f, 1.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 0.0f, 1.0f}}, segments);
 }
 
-inline flecs::entity registerMesh(const std::string& name, const MeshData& m) {
-    return Core::GetAssetManager().registerMeshGeometry(name, m.vertices, m.indices);
+inline flecs::entity registerMesh(flecs::world& world, const std::string& name, const MeshData& m) {
+    return Lu::Assets::registerMeshGeometry(world, name, m.vertices, m.indices);
 }
 
 // ---- spawning -----------------------------------------------------------------------------------
@@ -321,13 +321,13 @@ struct PhysicsDebug {
         // ---- shared assets: unit wire meshes + line-list pipeline ---------------------------------
         // (created now, the renderer does not accept new pipelines / geometry after App::run())
         const auto& cfg = GetPhysicsDebugConfig();
-        auto assets = std::make_shared<Assets>();
-        assets->box = registerMesh("Mesh::PhysicsDebugBox", makeBox());
-        assets->sphere = registerMesh("Mesh::PhysicsDebugSphere", makeSphere(cfg.sphereRings, cfg.sphereSegments, true, true));
-        assets->hemisphereUp = registerMesh("Mesh::PhysicsDebugHemisphereUp", makeSphere(cfg.sphereRings, cfg.sphereSegments, true, false));
-        assets->hemisphereDown = registerMesh("Mesh::PhysicsDebugHemisphereDown", makeSphere(cfg.sphereRings, cfg.sphereSegments, false, false));
-        assets->cylinder = registerMesh("Mesh::PhysicsDebugCylinder", makeCylinder(cfg.sphereSegments));
-        assets->pipeline = Core::GetAssetManager().registerMeshPipe(Lu::GraphicsPipelineConfig{
+        auto assets = std::make_shared<PhysicsDebugDetail::Assets>();
+        assets->box = registerMesh(world, "Mesh::PhysicsDebugBox", makeBox());
+        assets->sphere = registerMesh(world, "Mesh::PhysicsDebugSphere", makeSphere(cfg.sphereRings, cfg.sphereSegments, true, true));
+        assets->hemisphereUp = registerMesh(world, "Mesh::PhysicsDebugHemisphereUp", makeSphere(cfg.sphereRings, cfg.sphereSegments, true, false));
+        assets->hemisphereDown = registerMesh(world, "Mesh::PhysicsDebugHemisphereDown", makeSphere(cfg.sphereRings, cfg.sphereSegments, false, false));
+        assets->cylinder = registerMesh(world, "Mesh::PhysicsDebugCylinder", makeCylinder(cfg.sphereSegments));
+        assets->pipeline = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
             .name = "MeshPipe::PhysicsDebug", .capacity = cfg.capacity,
             .vertexShader = cfg.vertexShader, .fragmentShader = cfg.fragmentShader,
             .topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST,

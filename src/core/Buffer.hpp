@@ -325,8 +325,18 @@ namespace Lu
             VkBufferUsageFlags getVkBufferUsage() const override { return buffer.usage; }
 
             uint32_t allocate(){
+                if (!freeIndices.empty()) {
+                    const uint32_t index = freeIndices.back();
+                    freeIndices.pop_back();
+                    return index;
+                }
                 LU_ASSERT(nextIndex < capacity, "BufferGpuIndexed", "allocate", "Indexed buffer capacity exceeded.")
                 return nextIndex++;
+            }
+
+            void free(uint32_t index) {
+                LU_ASSERT(index < nextIndex, "BufferGpuIndexed", "free", "Index out of range.")
+                freeIndices.push_back(index);
             }
 
             template<typename Cmd>
@@ -371,6 +381,7 @@ namespace Lu
             BufferInterface<T> uploadBuffer;
             uint32_t capacity;
             uint32_t nextIndex{0};
+            std::vector<uint32_t> freeIndices;
         };
 
         template<typename T>

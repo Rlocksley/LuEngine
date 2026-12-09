@@ -1,7 +1,7 @@
+#pragma once
 #include "Global.hpp"
 #include "flecs.h"
-#include "Channel.hpp"
-#include "TripleBuffers.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/TransformGpu.hpp"
 #include "component/Transform.hpp"
 #include "instance/TransformInstance.hpp"
@@ -36,7 +36,7 @@ namespace Module {
                         }
                     }
 
-                    GetChannel().send(transformBuffer);
+                    GetChannel(it.world()).send(transformBuffer);
                 });
             
 
@@ -45,7 +45,7 @@ namespace Module {
                     .with<Component::TransformGpu>()
                     .event(flecs::OnRemove)
                     .each([](flecs::entity entity, const Component::WorldTransform& transform){
-                        GetChannel().send(EcsRequest::DestroyTransform{entity.id()});
+                        GetChannel(entity.world()).send(EcsRequest::DestroyTransform{entity.id()});
                     });
 
 
@@ -75,14 +75,14 @@ namespace Module {
                         }
                     }
 
-                    if (!meshTransformBuffer.empty()) GetChannel().send(std::move(meshTransformBuffer));
+                    if (!meshTransformBuffer.empty()) GetChannel(it.world()).send(std::move(meshTransformBuffer));
                 });
 
                 world.observer<const Component::MeshTransform>()
                     .with<Component::TransformGpu>()
                     .event(flecs::OnRemove)
                     .each([](flecs::entity entity, const Component::MeshTransform& meshTransform){
-                        GetChannel().send(EcsRequest::DestroyMeshTransform{entity.id()});
+                        GetChannel(entity.world()).send(EcsRequest::DestroyMeshTransform{entity.id()});
                     });
 
                 world.system<const Component::MeshTransform>()
@@ -90,7 +90,7 @@ namespace Module {
                 .without<Component::Static>()
                 .kind(world.lookup("Lu::Module::EcsRequestPhases::EcsUpdateMeshTransform3D"))
                 .run([](flecs::iter it){
-                    Core::GetMeshTransformTripleBuffer().write(
+                    Core::GetBridge(it.world()).meshTransformTripleBuffer.write(
                         [&](std::vector<EcsRequest::UpdateMeshTransform>& meshTransformBuffer){
                             meshTransformBuffer.clear();
                             while (it.next()) {
@@ -109,7 +109,7 @@ namespace Module {
                 .without<Component::Static>()
                 .kind(world.lookup("Lu::Module::EcsRequestPhases::EcsUpdateTransform3D"))
                 .run([](flecs::iter it){
-                    Core::GetTransformTripleBuffer().write(
+                    Core::GetBridge(it.world()).transformTripleBuffer.write(
                         [&](std::vector<EcsRequest::UpdateTransform>& transformBuffer){
                             transformBuffer.clear();
                             while (it.next()) {

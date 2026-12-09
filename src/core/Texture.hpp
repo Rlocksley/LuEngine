@@ -19,8 +19,8 @@ namespace Lu{
 
             TextureCpu(const std::string& filePath);
 
-            TextureCpu(const TextureCpu&) = delete;
-            TextureCpu& operator=(const TextureCpu&) = delete;
+            TextureCpu(const TextureCpu&) = default;
+            TextureCpu& operator=(const TextureCpu&) = default;
             
             TextureCpu(TextureCpu&& other) noexcept
                 : width(other.width)

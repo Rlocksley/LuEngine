@@ -2,7 +2,7 @@
 
 #include "Global.hpp"
 #include "flecs.h"
-#include "Channel.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/MultiMesh.hpp"
 #include "component/Transform.hpp"
 #include "component/TransformGpu.hpp"
@@ -61,13 +61,13 @@ namespace Lu{
                                 ++processed;
                             }
                         }
-                        GetChannel().send(std::move(requests));
+                        GetChannel(it.world()).send(std::move(requests));
                     });
 
                 world.observer<const Component::MultiMesh>()
                     .event(flecs::OnRemove)
                     .each([](flecs::entity entity, const Component::MultiMesh&){
-                        GetChannel().send(EcsRequest::DestroyMultiMesh{entity.id()});
+                        GetChannel(entity.world()).send(EcsRequest::DestroyMultiMesh{entity.id()});
                     });
             }
         };

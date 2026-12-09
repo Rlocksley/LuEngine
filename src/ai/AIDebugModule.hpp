@@ -2,7 +2,7 @@
 
 #include "Global.hpp"
 #include "flecs.h"
-#include "AssetManager.hpp"
+#include "ResourceHelpers.hpp"
 #include "PipelineConfig.hpp"
 #include "Vertex.hpp"
 #include "AIComponents.hpp"
@@ -186,9 +186,8 @@ inline void updateSegment(
     }
 }
 
-inline Assets ensureAssets() {
+inline Assets ensureAssets(flecs::world& world) {
     const auto& cfg = GetAIDebugConfig();
-    auto& am = Core::GetAssetManager();
 
     GraphicsPipelineConfig pipe{};
     pipe.name            = "MeshPipe::AIDebugLine";
@@ -200,7 +199,7 @@ inline Assets ensureAssets() {
     pipe.depthTestEnable = cfg.depthTest;
 
     Assets assets{};
-    assets.pipeline = am.registerMeshPipe(pipe);
+    assets.pipeline = Lu::Assets::registerMeshPipe(world, pipe);
 
     const glm::vec4 white(1.0f);
     const std::vector<Vertex::Mesh> segVerts = {
@@ -208,7 +207,7 @@ inline Assets ensureAssets() {
         {{0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}, white, {1.0f, 0.0f}},
     };
     const std::vector<uint32_t> segIndices = {0, 1};
-    assets.segment = am.registerMeshGeometry("AIDebug::Segment", segVerts, segIndices);
+    assets.segment = Lu::Assets::registerMeshGeometry(world, "AIDebug::Segment", segVerts, segIndices);
 
     return assets;
 }
@@ -224,7 +223,7 @@ struct AIDebugModule {
         world.import<AIModule>();
         world.component<AIDebugConeHandle>();
 
-        const AIDebugDetail::Assets assets = AIDebugDetail::ensureAssets();
+        const AIDebugDetail::Assets assets = AIDebugDetail::ensureAssets(world);
 
         // Cleanup observer when AIVisionSensor is removed from an entity
         world.observer<AIDebugConeHandle>("AIDebugOnRemoveSensor")

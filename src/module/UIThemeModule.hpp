@@ -2,7 +2,7 @@
 
 #include "flecs.h"
 #include "UITheme.hpp"
-#include "AssetManager.hpp"
+#include "ResourceHelpers.hpp"
 #include "PipelineConfig.hpp"
 #include "Vertex.hpp"
 #include <string>
@@ -75,7 +75,6 @@ inline void registerDefaults(flecs::world& world,
                              const std::string& fontPath = "",
                              Component::UITheme theme = Themes::ArcaneObsidian(),
                              const uint32_t fontPixelSize = 48u) {
-    auto& am = Core::GetAssetManager();
     const std::vector<Vertex::Vertex2D> quadVerts = {
         {{0.f, 0.f}, {0.f, 0.f}, {1.f, 1.f, 1.f, 1.f}},
         {{1.f, 0.f}, {1.f, 0.f}, {1.f, 1.f, 1.f, 1.f}},
@@ -83,9 +82,9 @@ inline void registerDefaults(flecs::world& world,
         {{0.f, 1.f}, {0.f, 1.f}, {1.f, 1.f, 1.f, 1.f}},
     };
     const std::vector<uint32_t> quadIndices = {0u, 1u, 2u, 0u, 2u, 3u};
-    am.registerMesh2DGeometry(DefaultAsset::QuadMesh, quadVerts, quadIndices);
+    Lu::Assets::registerMesh2DGeometry(world, DefaultAsset::QuadMesh, quadVerts, quadIndices);
 
-    am.registerMesh2DPipe(Graphics2DPipelineConfig{
+    Lu::Assets::registerMesh2DPipe(world, Graphics2DPipelineConfig{
         .name = DefaultAsset::CrispSurfacePipe,
         .capacity = 4096,
         .vertexShader = "shader/mesh2d_ui.vert.spv",
@@ -93,35 +92,35 @@ inline void registerDefaults(flecs::world& world,
         .cullMode = VK_CULL_MODE_NONE,
         .alphaToCoverageEnable = true
     });
-    am.registerTransparentMesh2DPipe(TransparentGraphics2DPipelineConfig{
+    Lu::Assets::registerTransparentMesh2DPipe(world, TransparentGraphics2DPipelineConfig{
         .name = DefaultAsset::GlassSurfacePipe,
         .capacity = 4096,
         .vertexShader = "shader/mesh2d_ui.vert.spv",
         .fragmentShader = "shader/mesh2d_ui_surface.frag.spv",
         .cullMode = VK_CULL_MODE_NONE
     });
-    am.registerTransparentMesh2DPipe(TransparentGraphics2DPipelineConfig{
+    Lu::Assets::registerTransparentMesh2DPipe(world, TransparentGraphics2DPipelineConfig{
         .name = DefaultAsset::SoftPipe,
         .capacity = 4096,
         .vertexShader = "shader/mesh2d_ui.vert.spv",
         .fragmentShader = "shader/mesh2d_ui_soft.frag.spv",
         .cullMode = VK_CULL_MODE_NONE
     });
-    am.registerTransparentMesh2DPipe(TransparentGraphics2DPipelineConfig{
+    Lu::Assets::registerTransparentMesh2DPipe(world, TransparentGraphics2DPipelineConfig{
         .name = DefaultAsset::ProgressPipe,
         .capacity = 2048,
         .vertexShader = "shader/mesh2d_ui.vert.spv",
         .fragmentShader = "shader/mesh2d_ui_progress.frag.spv",
         .cullMode = VK_CULL_MODE_NONE
     });
-    am.registerTransparentMesh2DPipe(TransparentGraphics2DPipelineConfig{
+    Lu::Assets::registerTransparentMesh2DPipe(world, TransparentGraphics2DPipelineConfig{
         .name = DefaultAsset::EdgePipe,
         .capacity = 4096,
         .vertexShader = "shader/mesh2d_ui.vert.spv",
         .fragmentShader = "shader/mesh2d_ui_edge.frag.spv",
         .cullMode = VK_CULL_MODE_NONE
     });
-    am.registerFontPipe(TransparentGraphics2DPipelineConfig{
+    Lu::Assets::registerFontPipe(world, TransparentGraphics2DPipelineConfig{
         .name = DefaultAsset::FontPipe,
         .capacity = 16384,
         .vertexShader = "shader/font_clip.vert.spv",
@@ -134,7 +133,7 @@ inline void registerDefaults(flecs::world& world,
         fc.filePath = fontPath;
         fc.pixelSize = fontPixelSize;
         fc.sdf = true;
-        am.registerFont(fc);
+        Lu::Assets::registerFont(world, fc);
     }
 
     Module::UITheme::bindDefaultAssets(world, theme);

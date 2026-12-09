@@ -1,7 +1,7 @@
 #pragma once
 #include "Global.hpp"
 #include "flecs.h"
-#include "Channel.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Clip2D.hpp"
 #include "component/Mesh2D.hpp"
 #include "component/Text2D.hpp"
@@ -83,7 +83,7 @@ namespace Lu::Module {
                             ? Component::EffectiveClip2D{{0.f, 0.f}, {0.f, 0.f}, true}
                             : Component::EffectiveClip2D{clip.position, clip.size, false};
                     e.set<Component::EffectiveClip2D>(initialEff);
-                    GetChannel().send(EcsRequest::CreateClip2D{e.id(), Clip2DDetail::toGpuClip(initialEff, clip.mode)});
+                    GetChannel(e.world()).send(EcsRequest::CreateClip2D{e.id(), Clip2DDetail::toGpuClip(initialEff, clip.mode)});
                     e.add<Component::Clip2DSubtreeDirty>();
                 });
 
@@ -91,7 +91,7 @@ namespace Lu::Module {
                 .event(flecs::OnRemove)
                 .each([](flecs::entity e, const Component::Clip2D&) {
                     e.remove<Component::EffectiveClip2D>();
-                    GetChannel().send(EcsRequest::DestroyClip2D{e.id()});
+                    GetChannel(e.world()).send(EcsRequest::DestroyClip2D{e.id()});
                     e.add<Component::Clip2DSubtreeDirty>();
                 });
 
@@ -123,7 +123,7 @@ namespace Lu::Module {
 
                     if (next != eff) {
                         eff = next;
-                        GetChannel().send(EcsRequest::CreateClip2D{e.id(), Clip2DDetail::toGpuClip(next, local.mode)});
+                        GetChannel(e.world()).send(EcsRequest::CreateClip2D{e.id(), Clip2DDetail::toGpuClip(next, local.mode)});
                     }
                 });
 

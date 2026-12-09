@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Channel.hpp"
+#include "WorldRenderBridge.hpp"
 #include "flecs.h"
 #include "component/Material.hpp"
 #include "component/Transform.hpp"
@@ -80,7 +80,7 @@ namespace Lu{
                                 entity.remove<Component::SkeletonGpuDirty>();
                             }
                         }
-                        if(!requests.empty()) GetChannel().send(std::move(requests));
+                        if(!requests.empty()) GetChannel(it.world()).send(std::move(requests));
                     });
 
                 world.observer<const Component::Skeleton>()
@@ -88,7 +88,7 @@ namespace Lu{
                     .with<Component::TransformGpu>()
                     .event(flecs::OnRemove)
                     .each([](flecs::entity e, const Component::Skeleton&){
-                        GetChannel().send(EcsRequest::DestroySkeleton{e.id()});
+                        GetChannel(e.world()).send(EcsRequest::DestroySkeleton{e.id()});
                     });
 
                 // ---- skeleton mesh: create / update / destroy -------------------------
@@ -148,7 +148,7 @@ namespace Lu{
                                 entity.remove<Component::SkeletonMeshGpuDirty>();
                             }
                         }
-                        if(!requests.empty()) GetChannel().send(std::move(requests));
+                        if(!requests.empty()) GetChannel(it.world()).send(std::move(requests));
                     });
 
                 world.observer<const Component::SkeletonMesh, const Component::Material>()
@@ -160,7 +160,7 @@ namespace Lu{
                     .term_at(4).up()
                     .event(flecs::OnRemove)
                     .each([](flecs::entity e, const Component::SkeletonMesh&, const Component::Material&){
-                        GetChannel().send(EcsRequest::DestroySkeletonMesh{e.id()});
+                        GetChannel(e.world()).send(EcsRequest::DestroySkeletonMesh{e.id()});
                     });
             }
         };

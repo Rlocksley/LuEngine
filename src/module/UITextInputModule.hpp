@@ -7,7 +7,7 @@
 #include "UITextInput.hpp"
 #include "UIFocus.hpp"
 #include "ClickBox2DModule.hpp"
-#include "AssetManager.hpp"
+#include "WorldRenderBridge.hpp"
 #include "Window.hpp"
 #include "component/Clip2D.hpp"
 #include "component/Transform2D.hpp"
@@ -170,7 +170,9 @@ namespace Detail {
         while (bytePos < input.text.size()) {
             const size_t nextByte = nextBoundary(input.text, bytePos);
             const size_t nextVis = (input.maskChar != 0) ? (visPos + 1u) : nextByte;
-            const float w = Core::GetAssetManager().measureText(font, vis.substr(0, nextVis), fontSize, 1.f, 0.f).size.x;
+            const float w = (font.is_valid()
+                ? MeasureText(font.world(), font, vis.substr(0, nextVis), fontSize, 1.f, 0.f)
+                : Core::GetCurrentBridge().fontMetrics.measureText(0, vis.substr(0, nextVis), fontSize, 1.f, 0.f)).size.x;
             const float d = std::fabs(w - targetX);
             if (d < bestDist) {
                 bestDist = d;
@@ -556,7 +558,7 @@ struct UITextInput {
                         }
                         visAt = std::min(c, vis.size());
                     }
-                    const float caretX = Core::GetAssetManager().measureText(font, vis.substr(0, visAt), fsize, 1.f, 0.f).size.x;
+                    const float caretX = MeasureText(w, font, vis.substr(0, visAt), fsize, 1.f, 0.f).size.x;
                     const float visibleW = std::max(20.f, input.size.x - state.leftPad - state.rightPad - 8.f);
                     if (caretX - state.scrollX > visibleW) state.scrollX = caretX - visibleW;
                     if (caretX - state.scrollX < 0.f) state.scrollX = caretX;

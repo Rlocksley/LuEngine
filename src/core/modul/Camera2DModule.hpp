@@ -2,7 +2,7 @@
 #include "Global.hpp"
 #include <optional>
 #include "flecs.h"
-#include "Channel.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Camera2D.hpp"
 
 namespace Lu {
@@ -16,11 +16,11 @@ namespace Module {
             auto lastSent = std::make_shared<std::optional<Camera2DData>>();
 
             world.system<const Component::Camera2D>("EcsRequest::UpdateCamera2D System")
-                .each([lastSent](const Component::Camera2D& camera){
+                .each([lastSent](flecs::entity e, const Component::Camera2D& camera){
                     const Camera2DData data = camera.data();
                     if (lastSent->has_value() && **lastSent == data) return;
                     *lastSent = data;
-                    GetChannel().send(EcsRequest::UpdateCamera2D{data});
+                    GetChannel(e.world()).send(EcsRequest::UpdateCamera2D{data});
                 });
         }
     };

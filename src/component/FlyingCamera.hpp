@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Global.hpp"
-#include "Channel.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Transform.hpp"
 #include "component/InputState.hpp"
 #include "ClickBox2D.hpp"
@@ -23,7 +23,8 @@ namespace Lu
 
         public:
             void update(Component::Transform& transform, Component::InputState& input, float deltaTime,
-                        const Component::UIInputContext* uiCtx = nullptr)
+                        const Component::UIInputContext* uiCtx = nullptr,
+                        Channel* channel = nullptr)
             {
                 const bool blockPointer  = uiCtx && (uiCtx->pointerOverUI || uiCtx->pointerCapturedByUI);
                 const bool blockKeyboard = uiCtx && uiCtx->keyboardCapturedByUI;
@@ -54,7 +55,7 @@ namespace Lu
                 // update transform rotation to match camera angles
                 transform.rotation = glm::angleAxis(angle[0], glm::vec3(0.0f, -1.0f, 0.0f)) * glm::angleAxis(angle[1], glm::vec3(1.0f, 0.0f, 0.0f));
                 
-                GetChannel().send(
+                (channel ? *channel : GetChannel()).send(
                     EcsRequest::UpdateCamera{
                         CameraData{
                             .position = transform.position,
@@ -98,7 +99,7 @@ namespace Lu
                     Component::FlyingCamera& camera, Component::Transform& transform, 
                     Component::InputState& input) {
                         const auto* uiCtx = it.world().try_get<Component::UIInputContext>();
-                        camera.update(transform, input, it.delta_time(), uiCtx);
+                        camera.update(transform, input, it.delta_time(), uiCtx, &GetChannel(it.world()));
                     });
             }
         };

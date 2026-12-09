@@ -2,7 +2,7 @@
 
 #include "Global.hpp"
 #include "flecs.h"
-#include "AssetManager.hpp"
+#include "ResourceHelpers.hpp"
 #include "PipelineConfig.hpp"
 #include "Vertex.hpp"
 #include "NavComponents.hpp"
@@ -360,7 +360,6 @@ struct NavDebugModule {
         world.component<NavDebugPathHandle>();
 
         const auto& cfg = GetNavDebugConfig();
-        auto& am = Core::GetAssetManager();
 
         GraphicsPipelineConfig pipe{};
         pipe.name = "MeshPipe::NavDebug";
@@ -371,8 +370,8 @@ struct NavDebugModule {
         pipe.cullMode = VK_CULL_MODE_NONE;
         pipe.depthTestEnable = cfg.depthTest;
 
-        Assets assets{};
-        assets.pipeline = am.registerMeshPipe(pipe);
+        NavDebugDetail::Assets assets{};
+        assets.pipeline = Lu::Assets::registerMeshPipe(world, pipe);
 
         const glm::vec4 white(1.0f);
         const std::vector<Vertex::Mesh> segVerts = {
@@ -380,7 +379,7 @@ struct NavDebugModule {
             {{0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}, white, {1.0f, 0.0f}},
         };
         const std::vector<uint32_t> segIndices = {0, 1};
-        assets.segment = am.registerMeshGeometry("NavDebug::Segment", segVerts, segIndices);
+        assets.segment = Lu::Assets::registerMeshGeometry(world, "NavDebug::Segment", segVerts, segIndices);
 
         // Cleanup debug edges when NavMeshState is removed or NavMesh entity is destroyed.
         world.observer<NavDebugHandle>("NavDebugCleanup")

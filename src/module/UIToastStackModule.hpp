@@ -5,7 +5,7 @@
 #include "UITheme.hpp"
 #include "UITween.hpp"
 #include "ClickBox2D.hpp"
-#include "AssetManager.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Transform2D.hpp"
 #include "component/Transform2DGpu.hpp"
 #include "component/Mesh2D.hpp"
@@ -201,7 +201,7 @@ namespace UIToastDetail {
         const float textMaxW = wPx - 54.f;
         float hPx = 56.f;
         if (!def.body.empty() && font.id() != 0) {
-            const auto m = Core::GetAssetManager().measureText(font, def.body, 12.f, 1.2f, textMaxW);
+            const auto m = MeasureText(w, font, def.body, 12.f, 1.2f, textMaxW);
             hPx = std::max(60.f, 32.f + m.size.y + 14.f);
         }
         item.itemWidth = wPx;

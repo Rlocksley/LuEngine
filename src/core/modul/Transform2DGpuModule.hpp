@@ -1,8 +1,7 @@
 #pragma once
 #include "Global.hpp"
 #include "flecs.h"
-#include "Channel.hpp"
-#include "TripleBuffers.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Transform2D.hpp"
 #include "component/Transform2DGpu.hpp"
 #include "component/Transform.hpp"     // Component::Static
@@ -43,14 +42,14 @@ namespace Module {
                         }
                     }
 
-                    if (!requests.empty()) GetChannel().send(std::move(requests));
+                    if (!requests.empty()) GetChannel(it.world()).send(std::move(requests));
                 });
 
             world.observer<const Component::WorldTransform2D>()
                 .with<Component::Transform2DGpu>()
                 .event(flecs::OnRemove)
                 .each([](flecs::entity entity, const Component::WorldTransform2D&){
-                    GetChannel().send(EcsRequest::DestroyTransform2D{entity.id()});
+                    GetChannel(entity.world()).send(EcsRequest::DestroyTransform2D{entity.id()});
                 });
 
             world.system<const Component::WorldTransform2D>("EcsRequest::UpdateTransform2D System")
@@ -58,7 +57,7 @@ namespace Module {
                 .without<Component::Static>()
                 .kind(world.lookup("Lu::Module::EcsRequestPhases::EcsUpdateTransform2D"))
                 .run([](flecs::iter it){
-                    Core::GetTransform2DTripleBuffer().write(
+                    Core::GetBridge(it.world()).transform2DTripleBuffer.write(
                         [&](std::vector<EcsRequest::UpdateTransform2D>& buffer){
                             buffer.clear();
                             while (it.next()) {

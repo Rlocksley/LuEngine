@@ -43,6 +43,15 @@ namespace Lu{
             }
         }
 
+        FontAtlas buildFontAtlas(const FontConfig& config)
+        {
+            FT_Library library = nullptr;
+            LU_ASSERT(FT_Init_FreeType(&library) == 0, "FontAtlas", "buildFontAtlas", "FT_Init_FreeType failed.")
+            FontAtlas atlas = buildFontAtlas(library, config);
+            FT_Done_FreeType(library);
+            return atlas;
+        }
+
         FontAtlas buildFontAtlas(FT_LibraryRec_* ftLibrary, const FontConfig& config)
         {
             LU_ASSERT(config.pixelSize > 0, "FontAtlas", "buildFontAtlas", "FontConfig::pixelSize must be bigger 0.")

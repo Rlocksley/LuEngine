@@ -275,7 +275,12 @@ namespace Lu{
             std::unordered_map<std::string, GraphId> graphByName;
         };
 
+        inline thread_local AnimationLibrary* gThreadAnimationLibrary{nullptr};
+        inline std::atomic<AnimationLibrary*> gDefaultAnimationLibrary{nullptr};
+
         inline AnimationLibrary& GetAnimationLibrary() {
+            if (gThreadAnimationLibrary) return *gThreadAnimationLibrary;
+            if (AnimationLibrary* def = gDefaultAnimationLibrary.load(std::memory_order_acquire)) return *def;
             static AnimationLibrary library;
             return library;
         }

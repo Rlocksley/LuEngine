@@ -1,6 +1,6 @@
 #include "Input.hpp"
 #include "Window.hpp"
-#include "InputChannel.hpp"
+#include "WorldRenderBridge.hpp"
 
 namespace Lu
 {
@@ -23,27 +23,27 @@ namespace Lu
 
             void keyCallback(GLFWwindow*, int key, int, int action, int)
             {
-                Core::GetInputChannel().pushKeyEvent(key, toInputAction(action), glfwGetTime());
+                Core::GetActiveInputChannel().pushKeyEvent(key, toInputAction(action), glfwGetTime());
             }
 
             void mouseButtonCallback(GLFWwindow*, int button, int action, int)
             {
-                Core::GetInputChannel().pushMouseButtonEvent(button, toInputAction(action), glfwGetTime());
+                Core::GetActiveInputChannel().pushMouseButtonEvent(button, toInputAction(action), glfwGetTime());
             }
 
             void charCallback(GLFWwindow*, unsigned int codepoint)
             {
-                Core::GetInputChannel().pushCharEvent(codepoint, glfwGetTime());
+                Core::GetActiveInputChannel().pushCharEvent(codepoint, glfwGetTime());
             }
 
             void cursorPositionCallback(GLFWwindow*, double x, double y)
             {
-                Core::GetInputChannel().pushCursorEvent(x, y, glfwGetTime());
+                Core::GetActiveInputChannel().pushCursorEvent(x, y, glfwGetTime());
             }
 
             void scrollCallback(GLFWwindow*, double xOffset, double yOffset)
             {
-                Core::GetInputChannel().pushScrollEvent(xOffset, yOffset, glfwGetTime());
+                Core::GetActiveInputChannel().pushScrollEvent(xOffset, yOffset, glfwGetTime());
             }
         }
 

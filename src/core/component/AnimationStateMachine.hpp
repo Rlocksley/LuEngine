@@ -3,8 +3,7 @@
 #include "Global.hpp"
 #include "flecs.h"
 #include "Constant.hpp"
-#include "AnimationLibrary.hpp"
-#include "TripleBuffers.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Transform.hpp"
 #include "component/Skeleton.hpp"
 
@@ -146,7 +145,10 @@ namespace Lu{
             // ---- evaluation (called by the ECS system, also usable manually) ---------------
             // Writes nodeCount poses to `out` and advances all playheads by dt.
             void update(float dt, Core::NodePose* out) {
-                const Core::AnimationLibrary& lib = library();
+                update(dt, out, library());
+            }
+
+            void update(float dt, Core::NodePose* out, const Core::AnimationLibrary& lib) {
                 const Core::AnimationGraph& g = lib.graph(graph);
                 const uint32_t n = lib.skeleton(g.skeleton).nodeCount();
                 auto& s = AnimationDetail::scratch();
@@ -440,8 +442,8 @@ namespace Lu{
                 // pose triple buffer: begin (reset cursors) -> evaluate (parallel) -> publish.
                 world.system("SkeletonPoseBegin")
                     .kind(flecs::OnValidate)
-                    .run([](flecs::iter&){
-                        auto& snap = Core::GetSkeletonPoseTripleBuffer().write_slot();
+                    .run([](flecs::iter& it){
+                        auto& snap = Core::GetBridge(it.world()).skeletonPoseTripleBuffer.write_slot();
                         snap.headerCursor.store(0, std::memory_order_relaxed);
                         snap.poseCursor.store(0, std::memory_order_relaxed);
                     });
@@ -454,23 +456,24 @@ namespace Lu{
                     .each([](flecs::iter& it, size_t i, Component::AnimationStateMachine& machine, const Component::Skeleton&){
                         if(machine.graph == UINT32_MAX) return;
 
-                        const Core::AnimationLibrary& lib = Core::GetAnimationLibrary();
+                        auto& bridge = Core::GetBridge(it.world());
+                        const Core::AnimationLibrary& lib = bridge.animationLibrary;
                         const uint32_t nodeCount = lib.skeleton(lib.graph(machine.graph).skeleton).nodeCount();
 
-                        auto& snap = Core::GetSkeletonPoseTripleBuffer().write_slot();
+                        auto& snap = bridge.skeletonPoseTripleBuffer.write_slot();
                         const uint32_t firstPose = snap.poseCursor.fetch_add(nodeCount, std::memory_order_relaxed);
                         if(firstPose + nodeCount > snap.poses.size()) return;          // capacity: skip this frame
                         const uint32_t header = snap.headerCursor.fetch_add(1, std::memory_order_relaxed);
                         if(header >= snap.headers.size()) return;
 
-                        machine.update(it.delta_time(), snap.poses.data() + firstPose);
+                        machine.update(it.delta_time(), snap.poses.data() + firstPose, lib);
                         snap.headers[header] = EcsRequest::UpdateSkeletonPose{it.entity(i).id(), firstPose, nodeCount};
                     });
 
                 world.system("SkeletonPosePublish")
                     .kind(flecs::PreStore)
-                    .run([](flecs::iter&){
-                        auto& buffer = Core::GetSkeletonPoseTripleBuffer();
+                    .run([](flecs::iter& it){
+                        auto& buffer = Core::GetBridge(it.world()).skeletonPoseTripleBuffer;
                         auto& snap = buffer.write_slot();
                         snap.headerCount = std::min<uint32_t>(snap.headerCursor.load(std::memory_order_relaxed),
                                                               static_cast<uint32_t>(snap.headers.size()));

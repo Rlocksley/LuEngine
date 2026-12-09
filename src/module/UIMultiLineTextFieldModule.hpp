@@ -5,7 +5,7 @@
 #include "UIWindow.hpp"
 #include "UITheme.hpp"
 #include "ClickBox2D.hpp"
-#include "AssetManager.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Transform2D.hpp"
 #include "component/Transform2DGpu.hpp"
 #include "component/Mesh2D.hpp"
@@ -88,7 +88,7 @@ namespace UIMultiLineDetail {
                                                       const float fontSize, const float lineSpacing,
                                                       const float maxWidth) {
         std::vector<VisualLine> lines;
-        auto& am = Core::GetAssetManager();
+        const auto& fm = (font.is_valid() ? Core::GetBridge(font.world()) : Core::GetCurrentBridge()).fontMetrics;
         const size_t n = text.size();
         size_t lineStart = 0;
 
@@ -105,7 +105,7 @@ namespace UIMultiLineDetail {
             } else {
                 while (curStart < segEnd) {
                     if (maxWidth <= 0.f ||
-                        am.measureText(font, text.substr(curStart, segEnd - curStart), fontSize, lineSpacing, 0.f).size.x <= maxWidth) {
+                        fm.measureText(font.id(), text.substr(curStart, segEnd - curStart), fontSize, lineSpacing, 0.f).size.x <= maxWidth) {
                         lines.push_back({curStart, segEnd, hasNl});
                         break;
                     }
@@ -116,7 +116,7 @@ namespace UIMultiLineDetail {
                     while (p < segEnd) {
                         const size_t next = nextUtf8(text, p);
                         const bool isSpace = (text[p] == ' ' || text[p] == '\t');
-                        const float w = am.measureText(font, text.substr(curStart, next - curStart), fontSize, lineSpacing, 0.f).size.x;
+                        const float w = fm.measureText(font.id(), text.substr(curStart, next - curStart), fontSize, lineSpacing, 0.f).size.x;
                         if (!isSpace && fitEnd > curStart && w > maxWidth) {
                             break;
                         }
@@ -145,13 +145,13 @@ namespace UIMultiLineDetail {
                                     const VisualLine& line, const float targetX,
                                     const float fontSize, const float lineSpacing) {
         if (targetX <= 0.f || line.startByte >= line.endByte) return line.startByte;
-        auto& am = Core::GetAssetManager();
+        const auto& fm = (font.is_valid() ? Core::GetBridge(font.world()) : Core::GetCurrentBridge()).fontMetrics;
         size_t bestByte = line.startByte;
         float bestDist = targetX;
         size_t p = line.startByte;
         while (p < line.endByte) {
             const size_t next = nextUtf8(text, p);
-            const float w = am.measureText(font, text.substr(line.startByte, next - line.startByte), fontSize, lineSpacing, 0.f).size.x;
+            const float w = fm.measureText(font.id(), text.substr(line.startByte, next - line.startByte), fontSize, lineSpacing, 0.f).size.x;
             const float dist = std::fabs(w - targetX);
             if (dist <= bestDist) {
                 bestDist = dist;
@@ -180,8 +180,8 @@ namespace UIMultiLineDetail {
     inline size_t hitTestCaretByte(flecs::entity font, const std::string& text,
                                    const float fontSize, const float lineSpacing, const float maxWidth,
                                    const glm::vec2 localInContent) {
-        auto& am = Core::GetAssetManager();
-        const auto m = am.measureText(font, "Ag", fontSize, lineSpacing, 0.f);
+        const auto& fm = (font.is_valid() ? Core::GetBridge(font.world()) : Core::GetCurrentBridge()).fontMetrics;
+        const auto m = fm.measureText(font.id(), "Ag", fontSize, lineSpacing, 0.f);
         const float lineH = std::max(fontSize * lineSpacing, m.lineHeight);
         const auto lines = computeVisualLines(font, text, fontSize, lineSpacing, maxWidth);
         const int idx = std::clamp(static_cast<int>(std::floor(localInContent.y / std::max(1.f, lineH))),
@@ -254,7 +254,6 @@ namespace UIMultiLineDetail {
         if (font.id() == 0 || fontPipe.id() == 0) return;
 
         const float usableW = std::max(40.f, tf.size.x - 2.f * tf.padding.x - (tf.scrollbar ? tf.scrollbarWidth + 8.f : 0.f));
-        auto& am = Core::GetAssetManager();
 
         if (tf.readOnly) {
             float y = 0.f;
@@ -268,7 +267,7 @@ namespace UIMultiLineDetail {
                 float rowH = tf.fontSize * tf.lineSpacing;
 
                 if (!entry.timestamp.empty()) {
-                    const auto tm = am.measureText(font, entry.timestamp, tf.fontSize - 1.f, 1.0f, 0.f);
+                    const auto tm = MeasureText(w, font, entry.timestamp, tf.fontSize - 1.f, 1.0f, 0.f);
                     auto tsT = w.entity().set(flecs::Parent{state.content})
                         .set<Component::Transform2D>({.position = {x, y + 1.f}, .positionZ = 1u})
                         .add<Component::Transform2DGpu>();
@@ -282,7 +281,7 @@ namespace UIMultiLineDetail {
                 }
 
                 if (!entry.prefix.empty()) {
-                    const auto pm = am.measureText(font, entry.prefix, tf.fontSize, 1.0f, 0.f);
+                    const auto pm = MeasureText(w, font, entry.prefix, tf.fontSize, 1.0f, 0.f);
                     const glm::vec4 pCol = entry.prefixColor.a > 0.01f ? entry.prefixColor : defaultAccent;
                     auto pT = w.entity().set(flecs::Parent{state.content})
                         .set<Component::Transform2D>({.position = {x, y}, .positionZ = 1u})
@@ -297,7 +296,7 @@ namespace UIMultiLineDetail {
                 }
 
                 const float bodyW = std::max(40.f, usableW - x);
-                const auto bm = am.measureText(font, entry.text.empty() ? " " : entry.text, tf.fontSize, tf.lineSpacing, bodyW);
+                const auto bm = MeasureText(w, font, entry.text.empty() ? " " : entry.text, tf.fontSize, tf.lineSpacing, bodyW);
                 const glm::vec4 bCol = entry.textColor.a > 0.01f ? entry.textColor : defaultText;
                 auto bT = w.entity().set(flecs::Parent{state.content})
                     .set<Component::Transform2D>({.position = {x, y}, .positionZ = 1u})
@@ -319,7 +318,7 @@ namespace UIMultiLineDetail {
             const glm::vec4 col = isPlaceholder
                 ? (th ? th->textMuted : UI::srgb(0.55f, 0.62f, 0.72f, 1.f))
                 : (th ? th->textPrimary : UI::srgb(0.90f, 0.94f, 0.98f, 1.f));
-            const auto bm = am.measureText(font, disp, tf.fontSize, tf.lineSpacing, usableW);
+            const auto bm = MeasureText(w, font, disp, tf.fontSize, tf.lineSpacing, usableW);
 
             state.editTextT = w.entity().set(flecs::Parent{state.content})
                 .set<Component::Transform2D>({.position = {0.f, 0.f}, .positionZ = 1u})
@@ -623,7 +622,7 @@ struct UIMultiLineTextField {
                                 tf.selectAllActive = false;
                                 const auto lines = UIMultiLineDetail::computeVisualLines(font, tf.text, tf.fontSize, tf.lineSpacing, usableW);
                                 const size_t curLine = UIMultiLineDetail::findVisualLineOfCursor(lines, tf.cursor);
-                                const float curX = Core::GetAssetManager().measureText(
+                                const float curX = MeasureText(w,
                                     font, tf.text.substr(lines[curLine].startByte, tf.cursor - lines[curLine].startByte),
                                     tf.fontSize, tf.lineSpacing, 0.f).size.x;
                                 if (up && curLine > 0) {
@@ -671,7 +670,7 @@ struct UIMultiLineTextField {
                         if (caretMovedByUser && font.id() != 0) {
                             const auto lines = UIMultiLineDetail::computeVisualLines(font, tf.text, tf.fontSize, tf.lineSpacing, usableW);
                             const size_t curLine = UIMultiLineDetail::findVisualLineOfCursor(lines, tf.cursor);
-                            const auto m = Core::GetAssetManager().measureText(font, "Ag", tf.fontSize, tf.lineSpacing, 0.f);
+                            const auto m = MeasureText(w, font, "Ag", tf.fontSize, tf.lineSpacing, 0.f);
                             const float lineH = std::max(tf.fontSize * tf.lineSpacing, m.lineHeight);
                             const float caretTop = static_cast<float>(curLine) * lineH;
                             const float caretBot = caretTop + lineH;
@@ -694,7 +693,7 @@ struct UIMultiLineTextField {
                                     ? (th ? th->textMuted : UI::srgb(0.55f, 0.62f, 0.72f, 1.f))
                                     : (th ? th->textPrimary : UI::srgb(0.90f, 0.94f, 0.98f, 1.f));
                                 state.editTextLeaf.set<Component::Text2D>(nt);
-                                const auto bm = Core::GetAssetManager().measureText(nt.font, disp, nt.size, nt.lineSpacing, nt.maxWidth);
+                                const auto bm = MeasureText(w, nt.font, disp, nt.size, nt.lineSpacing, nt.maxWidth);
                                 state.contentHeight = 2.f * tf.padding.y + bm.size.y + tf.fontSize;
                                 UIMultiLineDetail::syncScrollbarGeometry(tf, state);
                             }

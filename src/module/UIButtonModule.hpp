@@ -3,7 +3,7 @@
 #include "UIButton.hpp"
 #include "UIFocus.hpp"
 #include "ClickBox2DModule.hpp"
-#include "AssetManager.hpp"
+#include "WorldRenderBridge.hpp"
 #include "component/Transform2D.hpp"
 #include "component/Transform2DGpu.hpp"
 #include "component/Mesh2D.hpp"
@@ -204,7 +204,7 @@ namespace UIButtonDetail {
             const float lspace = (button.lineSpacing > 0.f) ? button.lineSpacing : 1.0f;
             Component::Transform2D tt = button.textTransform;
             if (styledMode && tt.position.x == 0.f && tt.position.y == 0.f && tt.positionZ == 0u) {
-                const auto metrics = Core::GetAssetManager().measureText(font, button.text, fsize, lspace, button.maxWidth);
+                const auto metrics = MeasureText(w, font, button.text, fsize, lspace, button.maxWidth);
                 const float iconPad = hasIcon ? (button.iconSize.x * 0.5f + 6.f) : 0.f;
                 float tx = button.size.x * 0.5f + iconPad;
                 if (button.align == Lu::TextAlign::Left) tx = 14.f + (hasIcon ? button.iconSize.x + 8.f : 0.f);

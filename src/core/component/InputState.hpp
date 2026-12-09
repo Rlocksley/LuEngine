@@ -3,7 +3,7 @@
 #include "Global.hpp"
 #include "flecs.h"
 #include "../core/Input.hpp"
-#include "InputChannel.hpp"
+#include "WorldRenderBridge.hpp"
 
 namespace Lu
 {
@@ -187,7 +187,7 @@ namespace Lu
 
                 world.system<Component::InputState>()
                     .kind(flecs::OnLoad)
-                    .each([](Component::InputState& input)
+                    .each([](flecs::iter& it, size_t, Component::InputState& input)
                     {
                         for (auto& key : input.keys)
                         {
@@ -204,7 +204,7 @@ namespace Lu
                         input.cursor.deltaPosition = glm::vec2(0.0f);
                         input.scroll.deltaScroll = glm::vec2(0.0f);
 
-                        for (const auto& event : Core::GetInputChannel().drainEvents())
+                        for (const auto& event : Core::GetInputChannel(it.world()).drainEvents())
                         {
                             switch (event.type)
                             {
@@ -286,6 +286,31 @@ namespace Lu
                                 const glm::vec2 delta(static_cast<float>(event.x), static_cast<float>(event.y));
                                 input.scroll.scroll += delta;
                                 input.scroll.deltaScroll += delta;
+                                break;
+                            }
+                            case Core::InputEventType::ResetAll:
+                            {
+                                for (auto& key : input.keys)
+                                {
+                                    if (key.down)
+                                    {
+                                        key.down = false;
+                                        key.releasedThisFrame = true;
+                                        key.lastHoldDuration = std::max(0.0, event.timestamp - key.pressStartedAt);
+                                    }
+                                }
+                                for (auto& button : input.mouseButtons)
+                                {
+                                    if (button.down)
+                                    {
+                                        button.down = false;
+                                        button.releasedThisFrame = true;
+                                        button.lastHoldDuration = std::max(0.0, event.timestamp - button.pressStartedAt);
+                                    }
+                                }
+                                input.typedText.clear();
+                                input.cursor.deltaPosition = glm::vec2(0.0f);
+                                input.scroll.deltaScroll = glm::vec2(0.0f);
                                 break;
                             }
                             }
