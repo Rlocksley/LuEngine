@@ -1,10 +1,11 @@
 // Crown & Bastion — LuEngine Strategy Game Demo
-// Phase 6: Tactical HUD, Build/Train Drawers, Minimap & Lenses
+// Phase 7: Real-Time Combat, AI Perception, Projectiles & Siege Destruction
 #include "App.hpp"
 #include "Shape.hpp"
 #include "PhysicsModule.hpp"
 #include "AIModule.hpp"
 #include "NavDebugModule.hpp"
+#include "AIDebugModule.hpp"
 #include "UITheme.hpp"
 
 #include "strategy/StrategyCore.hpp"
@@ -13,6 +14,7 @@
 #include "strategy/StrategyUnits.hpp"
 #include "strategy/StrategyBuildings.hpp"
 #include "strategy/StrategyEconomy.hpp"
+#include "strategy/StrategyCombat.hpp"
 #include "strategy/StrategyHud.hpp"
 
 int main() {
@@ -21,7 +23,7 @@ int main() {
     Lu::GetNavDebugConfig().pathYOffset = 0.24f;
     Lu::GetNavDebugConfig().capacity    = 65536u;
 
-    Lu::App("Crown & Bastion — LuEngine Strategy Demo (Phase 6)", false, 1440, 860)
+    Lu::App("Crown & Bastion — LuEngine Strategy Demo (Phase 7)", false, 1440, 860)
         // 3D Pipelines (Solid PBR, OIT Transparent Ghosts/Markers, Skinned PBR Units)
         .registerMeshPipe(Lu::GraphicsPipelineConfig{
             .name           = Strategy::kPipeSolid,
@@ -60,13 +62,15 @@ int main() {
         // Engine Navigation + Game AI Stack
         .importModule<Lu::Module::AIModule>()
         .importModule<Lu::Module::NavDebugModule>()
-        // Phase 1-6 Strategy Modules
+        .importModule<Lu::Module::AIDebugModule>()
+        // Phase 1-7 Strategy Modules
         .importModule<Strategy::StrategyCoreModule>()
         .importModule<Strategy::StrategyBattlefieldModule>()
         .importModule<Strategy::StrategyCameraModule>()
         .importModule<Strategy::StrategyUnitModule>()
         .importModule<Strategy::StrategyBuildingModule>()
         .importModule<Strategy::StrategyEconomyModule>()
+        .importModule<Strategy::StrategyCombatModule>()
         .importModule<Strategy::StrategyHudModule>()
         .run();
 

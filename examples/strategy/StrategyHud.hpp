@@ -5,7 +5,9 @@
 #include "StrategyUnits.hpp"
 #include "StrategyBuildings.hpp"
 #include "StrategyEconomy.hpp"
+#include "StrategyCombat.hpp"
 #include "NavDebugModule.hpp"
+#include "AIDebugModule.hpp"
 
 #include "UITheme.hpp"
 #include "UIThemeModule.hpp"
@@ -130,6 +132,24 @@ inline void setNavDebugOverlayVisible(flecs::world& w, bool visible) {
     }
 }
 
+inline void setAIDebugOverlayVisible(flecs::world& w, bool visible) {
+    auto s = w.lookup("Lu::Module::AIDebugModule::AIDebugUpdate");
+    if (visible) {
+        if (s.is_alive()) s.enable();
+    } else {
+        if (s.is_alive()) s.disable();
+        w.each([](flecs::entity, Lu::Component::AIDebugConeHandle& h) {
+            for (auto seg : h.segments) {
+                if (seg.is_alive()) {
+                    if (auto* tr = seg.try_get_mut<Lu::Component::Transform>()) {
+                        tr->scale = glm::vec3(0.0f);
+                    }
+                }
+            }
+        });
+    }
+}
+
 struct MinimapDot {
     flecs::entity transformEnt{};
     flecs::entity meshEnt{};
@@ -184,8 +204,9 @@ struct StrategyHudModule {
 
         auto hud = std::make_shared<StrategyHudState>();
 
-        // Start with NavDebug wireframe overlay OFF
+        // Start with NavDebug & AIDebug wireframe overlays OFF
         setNavDebugOverlayVisible(world, false);
+        setAIDebugOverlayVisible(world, false);
 
         // =====================================================================
         // 1. TOP EMPIRE TELEMETRY BAR (StretchTop + Nested Lockable Tooltips)
@@ -514,9 +535,24 @@ struct StrategyHudModule {
                             }
                         });
 
+                    w.entity("LensAIDebugToggle")
+                        .set(flecs::Parent{slot})
+                        .set<Transform2D>({.position = {0.f, 40.f}, .positionZ = 3u})
+                        .add<Transform2DGpu>()
+                        .set(UIToggle{
+                            .checked   = false,
+                            .label     = "AI Vision Cones & Tethers",
+                            .style     = UIToggleStyle::Switch,
+                            .fontSize  = 13.f,
+                            .onChanged = [](flecs::entity e, bool on) {
+                                flecs::world cw = e.world();
+                                setAIDebugOverlayVisible(cw, on);
+                            }
+                        });
+
                     w.entity("LensEdgePanToggle")
                         .set(flecs::Parent{slot})
-                        .set<Transform2D>({.position = {0.f, 42.f}, .positionZ = 3u})
+                        .set<Transform2D>({.position = {0.f, 76.f}, .positionZ = 3u})
                         .add<Transform2DGpu>()
                         .set(UIToggle{
                             .checked   = false,
@@ -532,7 +568,7 @@ struct StrategyHudModule {
 
                     w.entity("LensDebugStripToggle")
                         .set(flecs::Parent{slot})
-                        .set<Transform2D>({.position = {0.f, 80.f}, .positionZ = 3u})
+                        .set<Transform2D>({.position = {0.f, 112.f}, .positionZ = 3u})
                         .add<Transform2DGpu>()
                         .set(UIToggle{
                             .checked   = false,
@@ -547,7 +583,7 @@ struct StrategyHudModule {
                         });
 
                     w.entity().set(flecs::Parent{slot})
-                        .set<Transform2D>({.position = {0.f, 134.f}, .positionZ = 2u})
+                        .set<Transform2D>({.position = {0.f, 160.f}, .positionZ = 2u})
                         .add<Transform2DGpu>()
                         .set(UILabel{
                             .text     = "INTERFACE THEME",
@@ -571,10 +607,10 @@ struct StrategyHudModule {
                                 }
                             });
                     };
-                    addThemeBtn("ThemeBtnGold",  "Imperial Gold (4X Strategy)",   156.f, Lu::UI::Themes::ImperialGold);
-                    addThemeBtn("ThemeBtnArc",   "Arcane Obsidian (Fantasy)",     194.f, Lu::UI::Themes::ArcaneObsidian);
-                    addThemeBtn("ThemeBtnIron",  "Grim Iron (Dark Medieval)",     232.f, Lu::UI::Themes::GrimIron);
-                    addThemeBtn("ThemeBtnSlate", "Tactical Slate (High-Contrast)",270.f, Lu::UI::Themes::TacticalSlate);
+                    addThemeBtn("ThemeBtnGold",  "Imperial Gold (4X Strategy)",   182.f, Lu::UI::Themes::ImperialGold);
+                    addThemeBtn("ThemeBtnArc",   "Arcane Obsidian (Fantasy)",     220.f, Lu::UI::Themes::ArcaneObsidian);
+                    addThemeBtn("ThemeBtnIron",  "Grim Iron (Dark Medieval)",     258.f, Lu::UI::Themes::GrimIron);
+                    addThemeBtn("ThemeBtnSlate", "Tactical Slate (High-Contrast)",296.f, Lu::UI::Themes::TacticalSlate);
                 }
             });
 
@@ -671,19 +707,12 @@ struct StrategyHudModule {
             }
         });
 
-        addInspBtn("InspSelectWorkers", 206.f, 100.f, "All Workers", UIButtonVariant::Secondary, [](flecs::entity e) {
+        addInspBtn("InspRallyBtn", 206.f, 102.f, "Rally (F)", UIButtonVariant::Primary, [](flecs::entity e) {
             flecs::world w = e.world();
-            if (auto* sel = w.try_get_mut<SquadSelectionState>()) {
-                sel->selectedUnits.clear();
-                w.each<const StrategyUnit>([&](flecs::entity u, const StrategyUnit& su) {
-                    if (su.faction == Faction::Player && su.archetype == UnitArchetype::Villager) {
-                        sel->selectedUnits.push_back(u);
-                    }
-                });
-            }
+            triggerCommanderRallyAura(w, Faction::Player);
         });
 
-        addInspBtn("InspSelectArmy", 312.f, 104.f, "All Soldiers", UIButtonVariant::Primary, [](flecs::entity e) {
+        addInspBtn("InspSelectArmy", 314.f, 102.f, "All Soldiers", UIButtonVariant::Secondary, [](flecs::entity e) {
             flecs::world w = e.world();
             if (auto* sel = w.try_get_mut<SquadSelectionState>()) {
                 sel->selectedUnits.clear();
@@ -959,11 +988,16 @@ struct StrategyHudModule {
                         }
                     }
                 } else {
+                    const auto* cs = w.try_get<StrategyCombatState>();
+                    const uint32_t kills = cs ? cs->unitsKilled[static_cast<size_t>(Faction::Player)] : 0u;
+                    const uint32_t razed = cs ? cs->buildingsRazed[static_cast<size_t>(Faction::Player)] : 0u;
+                    std::snprintf(buf, sizeof(buf), "Kills: %u  |  Buildings Razed: %u  |  Shift+RMB: Attack-Move  |  F: Rally",
+                                  kills, razed);
                     setInsp(
-                        "CROWN & BASTION — PHASE 6",
-                        "Click or Drag-Box units to command, or open Build & Train",
+                        "CROWN & BASTION — PHASE 7",
+                        buf,
                         1.0f,
-                        "WASD: Pan  |  Scroll: Zoom  |  Q/E/MMB: Orbit  |  Space: Base");
+                        "RMB Enemy: Focus Attack  |  B: Build  |  WASD: Pan  |  Space: Base");
                 }
 
                 // ---- F. Optional Telemetry Strip ----
