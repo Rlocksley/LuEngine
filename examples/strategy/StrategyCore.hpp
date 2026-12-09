@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace Strategy {
 
@@ -56,6 +57,14 @@ enum class MatchPhase : uint8_t {
     Defeat  = 3
 };
 
+struct StrategyAlert {
+    std::string title{};
+    std::string body{};
+    glm::vec3   focusPos{0.0f};
+    bool        hasFocusPos{false};
+    uint8_t     severity{0u}; // 0=Info, 1=Success, 2=Warning, 3=Danger
+};
+
 struct StrategyGameState {
     MatchPhase phase{MatchPhase::Playing};
     float      simSpeed{1.0f};          // 0.0 = paused, 0.5, 1.0, 2.0
@@ -63,6 +72,8 @@ struct StrategyGameState {
     bool       edgePanEnabled{false};
     bool       buildModeActive{false};  // Reserves 'R'+Scroll rotation & clicks for building placement
     bool       navDebugVisible{false};  // Runtime toggle for NavDebugModule wireframe overlay
+    bool       debugStripVisible{false};
+    std::string currentAgeName{"SETTLEMENT"};
 
     // Key world handles cached for cross-module lookup
     flecs::entity cameraEntity{};
@@ -71,6 +82,16 @@ struct StrategyGameState {
     flecs::entity navMeshEntity{};
     flecs::entity solidPipeline{};
     flecs::entity ghostPipeline{};
+
+    // Event queue drained by StrategyHudModule into UIToastStack StrategyBadges
+    std::vector<StrategyAlert> pendingAlerts{};
+
+    void pushAlert(const std::string& title, const std::string& body,
+                   const glm::vec3& pos = glm::vec3(0.0f), bool hasPos = false, uint8_t severity = 0u) {
+        if (pendingAlerts.size() < 16u) {
+            pendingAlerts.push_back({title, body, pos, hasPos, severity});
+        }
+    }
 
     float effectiveDt(float rawDt) const {
         if (phase != MatchPhase::Playing) return 0.0f;

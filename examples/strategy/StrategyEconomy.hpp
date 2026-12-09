@@ -602,9 +602,14 @@ struct StrategyEconomyModule {
                         }
 
                         if (rn->remaining <= 0) {
+                            const glm::vec3 depPos = rn->basePosition;
+                            const std::string depName = std::string(resourceTypeName(rn->type)) + " Depleted";
                             flecs::entity deadNode = wc->targetNode;
                             wc->targetNode = {};
                             destroyResourceNode(deadNode);
+                            if (auto* gsMut = w.try_get_mut<StrategyGameState>()) {
+                                gsMut->pushAlert(depName, "Villager seeking next node", depPos, true, 2u);
+                            }
                             bb.setBool(kInRange, false);
                             bb.setBool(kNeedDropoff, wc->carryAmount > 0);
                             return;
@@ -1055,6 +1060,12 @@ struct StrategyEconomyModule {
                     if (newUnit.is_alive() && sp.hasRally) {
                         newUnit.set<Lu::Component::NavTarget>(
                             Lu::Component::NavTarget::toPoint(sp.rallyPoint, 0.0f, 0.8f));
+                    }
+                    if (sp.faction == Faction::Player) {
+                        if (auto* gsMut = w.try_get_mut<StrategyGameState>()) {
+                            gsMut->pushAlert(std::string(archetypeName(sp.archetype)) + " Ready",
+                                             "Click to focus unit", sp.spawnPos, true, 0u);
+                        }
                     }
                 }
             });

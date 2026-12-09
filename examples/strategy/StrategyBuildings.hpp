@@ -537,6 +537,12 @@ inline void finalizeBuildingConstruction(flecs::world& world, BuildingManagerSta
             world, worldPos, worldRot, spec.scale, spec, col, bm.solidPipeline,
             makeSolidMaterial(col, spec.roughness, spec.metallic)));
     }
+
+    if (pb.faction == Faction::Player) {
+        if (auto* gs = world.try_get_mut<StrategyGameState>()) {
+            gs->pushAlert(bp.name + " Complete", "Click to focus structure", pb.basePosition, true, 1u);
+        }
+    }
 }
 
 // Collapse any PlacedBuilding into tumbling dynamic Jolt physics debris (from main17.cpp)
@@ -557,6 +563,10 @@ inline void collapseBuildingIntoDebris(flecs::world& world, BuildingManagerState
 
     // Emit audible collapse noise pulse for nearby AI hearing sensors
     Lu::AI::emitNoise(world, pb.basePosition, 28.0f, 1.0f);
+    if (auto* gs = world.try_get_mut<StrategyGameState>()) {
+        gs->pushAlert(bp.name + " Destroyed", "Click to view ruins", pb.basePosition, true,
+                      pb.faction == Faction::Player ? 3u : 1u);
+    }
 
     uint32_t partIdx = 0;
     for (const auto& spec : bp.parts) {
