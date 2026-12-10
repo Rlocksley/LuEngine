@@ -114,3 +114,35 @@ struct TerrainIndex {
 inline TerrainIndex& GetTerrainIndex() { static TerrainIndex i; return i; }
 
 } // namespace Lu::Component
+
+namespace Lu::Physics {
+
+// Preserves all surviving/persistent entities and their Jolt bodies while pruning
+// dead (!is_alive()) entries from FrozenRegistry, TerrainIndex, and pending contact
+// events. Optionally optimizes the Jolt broadphase after level geometry changes.
+inline void pruneDeadState(const flecs::world& world, bool optimizeBroadPhaseAfter = true) {
+    auto& frozen = Component::GetFrozenRegistry().entities;
+    frozen.erase(
+        std::remove_if(frozen.begin(), frozen.end(), [&](flecs::entity_t id) {
+            return !world.is_alive(id);
+        }),
+        frozen.end());
+
+    auto& chunks = Component::GetTerrainIndex().chunks;
+    for (auto it = chunks.begin(); it != chunks.end(); ) {
+        if (!world.is_alive(it->second)) {
+            it = chunks.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    auto& phys = Core::GetPhysics();
+    phys.pruneDeadContacts(world);
+    phys.resetAccumulator();
+    if (optimizeBroadPhaseAfter && phys.isInitialized()) {
+        phys.optimizeBroadPhase();
+    }
+}
+
+} // namespace Lu::Physics

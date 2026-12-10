@@ -3,6 +3,7 @@
 #include "Global.hpp"
 #include "WorldRenderBridge.hpp"
 #include "TransitionState.hpp"
+#include "LoadingProgress.hpp"
 #include "Exit.hpp"
 
 #include <chrono>
@@ -60,6 +61,7 @@ namespace Lu {
         auto& ts = Core::GetTransitionState();
         ts.autoSwitchToGame.store(opts.autoSwitchToGame, std::memory_order_release);
         ts.pendingGameBarrierToken.store(0, std::memory_order_release);
+        GetLoadingProgress().reset("Loading...");
 
         if (opts.minDisplaySeconds > 0.0f) {
             const auto deadline = std::chrono::steady_clock::now() +

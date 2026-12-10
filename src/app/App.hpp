@@ -45,6 +45,8 @@
 #include "WorldRenderBridge.hpp"
 #include "TransitionState.hpp"
 #include "LevelTransition.hpp"
+#include "LevelScope.hpp"
+#include "LoadingProgress.hpp"
 
 namespace Lu{
 
@@ -70,7 +72,9 @@ namespace Lu{
     class App{
         std::unique_ptr<Core::WorldRenderBridge> gameBridge;
         std::unique_ptr<Core::WorldRenderBridge> loadingBridge;
-        Core::Renderer* renderer;
+        Core::RenderSceneConfig gameSceneConfig_;
+        Core::RenderSceneConfig loadingSceneConfig_;
+        Core::Renderer* renderer{nullptr};
         flecs::world* world;
         flecs::world* loadingWorld;
 
@@ -117,11 +121,23 @@ namespace Lu{
             loadingBridge = std::make_unique<Core::WorldRenderBridge>(Core::WorldRole::Loading);
             Core::SetInputRoutingBridges(gameBridge.get(), loadingBridge.get());
 
-            renderer = new Core::Renderer(*gameBridge, *loadingBridge, gameSceneConfig, loadingSceneConfig);
+            gameSceneConfig_ = gameSceneConfig;
+            loadingSceneConfig_ = loadingSceneConfig;
+
             world = new flecs::world();
             loadingWorld = new flecs::world();
             Core::AttachWorldBridge(*world, *gameBridge);
             Core::AttachWorldBridge(*loadingWorld, *loadingBridge);
+        }
+
+        App& setGameSceneConfig(const Core::RenderSceneConfig& config) {
+            gameSceneConfig_ = config;
+            return *this;
+        }
+
+        App& setLoadingSceneConfig(const Core::RenderSceneConfig& config) {
+            loadingSceneConfig_ = config;
+            return *this;
         }
 
         ~App(){
@@ -320,6 +336,10 @@ namespace Lu{
         }
 
         void run(){
+
+            if (!renderer) {
+                renderer = new Core::Renderer(*gameBridge, *loadingBridge, gameSceneConfig_, loadingSceneConfig_);
+            }
 
             Core::FramerateMonitor framerateMonitor;
 

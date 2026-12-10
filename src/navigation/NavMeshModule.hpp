@@ -886,3 +886,52 @@ struct NavMeshModule {
 };
 
 } // namespace Lu::Module
+
+namespace Lu::Navigation {
+
+// Cleans up all Detour dtNavMesh / dtNavMeshQuery / dtTileCache / dtCrowd runtime
+// state in `world` (typically called during explicit level teardown).
+// When `destructNavMeshEntities` is true (default), all NavMesh entities are also
+// destructed; when false, their runtimes/pending jobs are cleared in place.
+inline void clearAll(flecs::world& world, bool destructNavMeshEntities = true) {
+    using namespace Lu::Component;
+
+    // 1. Detach all crowd agents cleanly from their dtCrowd instances
+    world.each<NavCrowdAgent>([](flecs::entity, NavCrowdAgent& ca) {
+        if (ca.index >= 0) {
+            if (auto rt = ca.runtime.lock(); rt && rt->crowd) {
+                rt->crowd->removeAgent(ca.index);
+            }
+        }
+        ca.index = -1;
+        ca.navMesh = flecs::entity{};
+        ca.navVersion = 0;
+        ca.runtime.reset();
+        ca.hasMoveTarget = false;
+    });
+
+    // 2. Unregister all dynamic dtTileCache obstacle handles
+    world.each<NavObstacleHandle>([](flecs::entity, NavObstacleHandle& h) {
+        unregisterObstacleHandle(h);
+    });
+
+    // 3. Collect all NavMesh entities and clear/destruct their Detour runtimes & async jobs
+    std::vector<flecs::entity> navEntities;
+    world.each<const NavMesh>([&](flecs::entity e, const NavMesh&) {
+        navEntities.push_back(e);
+    });
+
+    for (flecs::entity nav : navEntities) {
+        if (!nav.is_alive()) continue;
+        nav.remove<NavAsyncBakeJob>();
+        nav.remove<NavMeshState>();
+        nav.remove<NavBakePending>();
+        nav.remove<NavMeshReady>();
+        nav.remove<NavMeshDirty>();
+        if (destructNavMeshEntities) {
+            nav.destruct();
+        }
+    }
+}
+
+} // namespace Lu::Navigation

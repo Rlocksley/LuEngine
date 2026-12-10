@@ -105,6 +105,24 @@ public:
         return it != nameToId_.end() ? it->second : kInvalidAIGraph;
     }
 
+    bool unregisterGraph(const std::string& name) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = nameToId_.find(name);
+        if (it == nameToId_.end()) return false;
+        const AIGraphId id = it->second;
+        if (id < graphs_.size()) {
+            graphs_[id].reset();
+        }
+        nameToId_.erase(it);
+        return true;
+    }
+
+    void clearAll() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        nameToId_.clear();
+        graphs_.clear();
+    }
+
     std::shared_ptr<const AIGraph> getGraph(AIGraphId id) const {
         std::lock_guard<std::mutex> lock(mutex_);
         if (id >= graphs_.size()) return nullptr;

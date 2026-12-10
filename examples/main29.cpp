@@ -161,11 +161,11 @@ struct LoadingScreenModule {
                 auto* refs = w.try_get_mut<LoadingUiRefs>();
                 if (refs) {
                     refs->elapsed += it.delta_time();
-                    const float p = 0.5f + 0.5f * std::sin(refs->elapsed * 3.0f);
+                    const auto snap = GetLoadingProgress().snapshot();
                     if (refs->progressBar.is_alive()) {
                         if (auto* bar = refs->progressBar.try_get_mut<Component::UIProgressBar>()) {
-                            bar->value = IsLevelLoadReady() ? 1.0f : (0.15f + 0.75f * p);
-                            bar->label = IsLevelLoadReady() ? "GPU Ready - Switching..." : "Streaming Assets...";
+                            bar->value = snap.isGameReady ? 1.0f : std::max(0.10f, snap.progress01);
+                            bar->label = snap.isGameReady ? "GPU Ready - Switching..." : snap.statusText;
                         }
                     }
                 }
@@ -450,14 +450,20 @@ struct PersistentModule {
                 if (input.wasKeyPressedThisFrame(KeyCode::keyTab)) {
                     const int nextLevel = (session->currentLevel == 1) ? 2 : 1;
                     RequestLevelTransition(w, [nextLevel](flecs::world& gw) {
+                        GetLoadingProgress().set(0.25f, "Unloading previous level...");
                         // Explicitly unload the old level (keeping PersistentModule untouched!)
                         if (nextLevel == 2) {
                             Level1Module::unload(gw);
+                            Physics::pruneDeadState(gw);
+                            GetLoadingProgress().set(0.65f, "Importing Level 2: Crimson Citadel...");
                             gw.import<Level2Module>();
                         } else {
                             Level2Module::unload(gw);
+                            Physics::pruneDeadState(gw);
+                            GetLoadingProgress().set(0.65f, "Importing Level 1: Azure Plaza...");
                             gw.import<Level1Module>();
                         }
+                        GetLoadingProgress().set(0.90f, "Uploading assets to GPU...");
 
                         if (auto* s = gw.try_get_mut<GameSessionState>()) {
                             s->currentLevel = nextLevel;

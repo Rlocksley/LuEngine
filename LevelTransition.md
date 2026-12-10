@@ -338,7 +338,7 @@ Currently, `UIButtonModule`, `UILabelModule`, `UITextInputModule`, `UIMultiLineT
 
 ---
 
-### Phase 7: Explicit Module Lifecycle, Subsystem Reset Helpers & Minimal `App` API
+### Phase 7: Explicit Module Lifecycle, Subsystem Reset Helpers & Minimal `App` API `[DONE]`
 **Goal:** Establish clean conventions and utilities for explicit level unloading (zero implicit destruction), Game-world subsystem resets (Physics/Nav/AI), Loading Screen progress telemetry, and the minimal `App` builder API.
 
 #### Key Files Affected

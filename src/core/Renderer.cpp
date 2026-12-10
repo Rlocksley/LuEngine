@@ -1,4 +1,5 @@
 #include "Renderer.hpp"
+#include "LoadingProgress.hpp"
 #include "Core.hpp"
 #include "Constant.hpp"
 #include "Swapchain.hpp"
@@ -92,6 +93,7 @@ namespace Lu {
                         target->publishCompletedBarrier(barrier);
                         if (target == &gameScene) {
                             GetTransitionState().completedGameBarrierToken.store(barrier, std::memory_order_release);
+                            GetLoadingProgress().setGameReady(true);
                         } else {
                             GetTransitionState().completedLoadingBarrierToken.store(barrier, std::memory_order_release);
                         }

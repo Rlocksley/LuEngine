@@ -8,6 +8,7 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <mutex>
@@ -146,6 +147,18 @@ public:
         std::lock_guard<std::mutex> l(mutex);
         out.swap(queue);
     }
+    void clear() {
+        std::lock_guard<std::mutex> l(mutex);
+        queue.clear();
+    }
+    void pruneDead(const flecs::world& world) {
+        std::lock_guard<std::mutex> l(mutex);
+        queue.erase(
+            std::remove_if(queue.begin(), queue.end(), [&](const CollisionEvent& e) {
+                return !world.is_alive(e.entity1) || !world.is_alive(e.entity2);
+            }),
+            queue.end());
+    }
 private:
     std::mutex mutex;
     std::vector<CollisionEvent> queue;
@@ -242,6 +255,8 @@ public:
     void destroyBody(::JPH::BodyID id);                     // remove + destroy + unmap
     bool isInWorld(::JPH::BodyID id) const;
     void optimizeBroadPhase();                              // call after adding many static bodies
+    void resetAccumulator() { accumulator = 0.0f; }
+    void pruneDeadContacts(const flecs::world& world) { collisionQueue.pruneDead(world); }
 
     // Fixed timestep with accumulator. Returns number of simulated sub-steps.
     int step(float deltaTime);
