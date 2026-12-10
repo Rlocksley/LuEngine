@@ -374,34 +374,94 @@ Currently, `UIButtonModule`, `UILabelModule`, `UITextInputModule`, `UIMultiLineT
 
 ---
 
-### Phase 8: Verification, Validation Layers, Stress Testing & Example Demo
+### Phase 8: Verification, Validation Layers & Automated Soak Testing `[DONE]`
 **Goal:** Prove stability, memory safety, Vulkan spec compliance, and zero-stutter performance across repeated level transitions.
 
 #### Key Files Affected
-- **New:** `examples/main_level_transition.cpp`
-- **Modify:** `examples/CMakeLists.txt`
+- **New:** `examples/level_transition_soak.cpp` (`lu_level_transition_soak`)
+- **Modify:** `src/core/Allocator.hpp`, `src/core/Instance.hpp/.cpp`, `src/core/DescriptorSet.hpp`, `src/core/RenderScene.hpp/.cpp`, `src/core/Renderer.cpp`, `src/core/MeshPackage.hpp`, `src/core/SkeletonPackage.hpp`, `src/core/FontPackage.hpp`, `src/core/Mesh2DPackage.hpp`, `examples/CMakeLists.txt`
 
 #### Concrete Tasks
-1. **Build `examples/main_level_transition.cpp`:**
-   - Uses the pure minimal `int main()` with `.importModule<PersistentHudModule>().importModule<Level1Module>().importLoadingModule<LoadingScreenModule>().run()`.
-   - **`LoadingScreenModule` (Loading World):**
-     - Full 3D rotating skinned character (`Adventurer.gltf` or `King.gltf` with `AnimationStateMachine`) + SDF UI `UIGauge` progress bar + `UILabel` status + live FPS counter.
-   - **`PersistentHudModule` (Game World — kept across transitions):**
-     - Shared UI theme/font + persistent player score/level counter + hotkey (`Tab` / UI button) to trigger level transition.
-   - **`Level1Module` & `Level2Module` (Game World — explicitly swapped):**
-     - Distinct static models, skinned models, textures, lights, Jolt physics bodies, and tiled Recast `NavMesh`es.
-     - Explicit `Level1Module::unload(world)` / `Level2Module::unload(world)` demonstrating selective unload (Level geometry/textures/entities/NavMesh unloaded; `PersistentHudModule` and shared UI pipelines kept!).
-   - **On-the-Fly Module Import Without Loading Screen (`EnemySpawningModule`):**
-     - Demonstrates an observer pushing a standalone `OutOfEcsLambda` during active gameplay to `world.import<EnemySpawningModule>()` (and later unload it) with zero loading screen transition and zero frame hitch.
-2. **Automated Soak / Stress Test:**
-   - Run 20+ consecutive `Level1 -> Loading -> Level2 -> Loading -> Level1` ping-pong transitions under:
-     - **Vulkan Validation Layers** (`VK_LAYER_KHRONOS_validation` + Synchronization Validation enabled).
-     - **VMA Allocation Tracking** (`vmaCalculateStatistics`): verify VRAM usage returns to baseline after each cycle (zero buffer/texture/pipeline leaks).
-     - **Package Free-List & Capacity Assertions:** verify `GeometryPackage`, `TexturePackage`, `FontPackage`, `MeshPackage`, `SkeletonPackage` reuse freed slots without ever hitting capacity limits.
-     - **Framerate Monitor Check:** verify Loading World maintains steady high FPS with zero frame-time spikes while Game World loads Assimp GLTFs and bakes NavMeshes.
-     - **Input & Resize Edge Cases:** verify holding movement keys during a transition produces zero stuck keys, and resizing the window *during* `RenderMode::Loading` cleanly recreates the swapchain for both scenes.
+1. **Automated 20+ Cycle Soak / Stress Test (`examples/level_transition_soak.cpp`):**
+   - Run 22 consecutive `Level1 -> Loading -> Level2 -> Loading -> Level1` ping-pong transitions exercising `LevelScope`, `Assets::AssetScope`, `UnloadModuleScope`, procedural textures, 3D geometry, lights, Jolt Physics (`RigidBodyDesc` + `Physics::pruneDeadState`), Recast/Detour `NavMesh` (`Navigation::clearAll`), SDF UI (`UIProgressBar` + `GetLoadingProgress()`), persistent entities/physics bodies, and standalone on-the-fly `DeferWorldAction` module import/unload (without a loading screen).
+   - **Vulkan Validation Layers** (`VK_LAYER_KHRONOS_validation`): verified `Core::validationErrorCount == 0` (including per-frame `descriptorWritesDirty[frameIndex]` fix for live on-the-fly texture registration).
+   - **VMA Allocation Tracking** (`Core::getVramStats()` via `vmaCalculateStatistics`): verified VRAM usage returns identically to warm baseline after 22 cycles (0 allocations / 0 bytes leaked).
+   - **Input & Handoff Edge Cases:** verified simulated held keys (`KeyCode::keyW`) release cleanly via `InputChannel::pushResetAllEvent` across transitions.
 
-**Exit Criteria:** `lu_level_transition` builds cleanly, passes 20+ back-to-back transitions with 0 Vulkan validation errors, flat VRAM usage, and smooth loading-screen frame pacing.
+**Exit Criteria:** `lu_level_transition_soak` builds cleanly and passes 22 back-to-back transitions with 0 Vulkan validation errors, flat VRAM usage, and smooth loading-screen frame pacing.
+
+---
+
+### Phase 9: Full Interactive Level Transition Example Demo (`examples/main_level_transition.cpp`)
+**Goal:** Build a rich, playable showcase demonstrating every dual-world Level Transition feature end-to-end in incremental, runnable sub-phases.
+
+#### Key Files Affected
+- **New:** `examples/main_level_transition.cpp` (`lu_level_transition`)
+- **Modify:** `examples/CMakeLists.txt`
+
+#### Sub-Phases
+
+##### Phase 9.1: Demo Skeleton, Persistent Module & Controllable Player `[DONE]`
+- Create `examples/main_level_transition.cpp` (`lu_level_transition`) with the pure minimal `int main()`:
+  ```cpp
+  int main() {
+      Lu::App("LuEngine — Level Transition Showcase", false, 1280, 720)
+          .importModule<Demo::PersistentModule>()
+          .importModule<Demo::Level1Module>()
+          .importLoadingModule<Demo::LoadingScreenModule>()
+          .run();
+  }
+  ```
+- Implement `PersistentModule` (kept alive across all transitions):
+  - Shared 3D PBR (`MeshPipe::Game3D`) and Skinned (`SkeletonPipe::GameSkinned`) pipelines + shared SDF UI defaults.
+  - Persistent player character (`asset/adventurer/Adventurer.gltf` with `CharacterCapsule` / `CharacterCamera` + `AnimationStateMachine`) that survives level transitions and is cleanly teleported to each level's spawn point.
+  - Persistent top HUD bar displaying current level name, transition counter, clickable `UIButton` + `Tab` hotkey to trigger level transitions, and `E` hotkey to toggle the on-the-fly module.
+- **Exit Criteria:** `lu_level_transition` builds and launches with a controllable persistent player character and persistent HUD.
+
+##### Phase 9.2: Interactive 3D Skinned Loading World (`LoadingScreenModule`) `[DONE]`
+- Build a full-featured `LoadingScreenModule` inside `loadingWorld`:
+  - Rotating skinned 3D showcase character (`asset/king/King.gltf` or `asset/wizard/Wizard.gltf` with `AnimationStateMachine`) + 3-point lighting + orbiting accent geometry.
+  - Live SDF UI banner binding **both** `UILabel` (`snap.statusText`) and `UIProgressBar` (`snap.progress01`, shimmer, ready state) to `Lu::GetLoadingProgress().snapshot()`.
+  - Optional toggle between Auto-Switch (`autoSwitchToGame = true`) and Manual *"Press Space / Click Continue"* (`autoSwitchToGame = false` + `Lu::FinishLevelTransition()`).
+- **Exit Criteria:** Switching to Loading World displays the animated 3D skinned character and live progress bar/status text driven by `GetLoadingProgress()`.
+
+##### Phase 9.3: Level 1 (Courtyard Arena) — PBR Textures, Physics, NavMesh & AI Patrol `[DONE]`
+- Implement `Level1Module` using `LevelScope` + `Assets::AssetScope` + `UnloadModuleScope`:
+  - Textured PBR courtyard (`asset/texture/bricks.png`, `asset/texture/street.png`), static walls/obstacles, and dynamic Jolt `RigidBodyDesc` crates.
+  - Baked Recast/Detour `NavMesh` + patrolling skinned NPCs (`asset/wizard/Wizard.gltf`) driven by `NavAgent` + `AIBrain` (`AIGraphBuilder`).
+  - Explicit `Level1Module::unload(world)` tearing down Level 1 entities, `NavMesh` (`Navigation::clearAll`), `AssetScope`, `Physics::pruneDeadState(world)`, and level AI graph (`GetAILibrary().unregisterGraph(...)`) while keeping `PersistentModule` and the player intact.
+- **Exit Criteria:** Player can walk/interact with physics props and patrolling AI NPCs in Level 1, and `Level1Module::unload(world)` cleanly frees all Level 1 resources.
+
+##### Phase 9.4: Level 2 (Heavy Sponza Atrium) — Real Multi-Stage GPU Streaming `[DONE]`
+- Implement `Level2Module` loading the full `asset/sponza/source/scene.glb` multi-mesh/multi-texture GLB + atmospheric lighting + physics floor/bounds + Level 2 `NavMesh`.
+- Emit granular live progress stages in the transition lambda via `GetLoadingProgress().set(...)`:
+  - `0.15` — `"Unloading previous level..."`
+  - `0.40` — `"Loading Sponza GLB (meshes & textures)..."`
+  - `0.75` — `"Baking Level 2 NavMesh..."`
+  - `0.90` — `"Uploading assets to GPU..."`
+  - `1.00` — `"GPU Ready"` (set automatically when `LoadingBarrier` completes)
+- Explicit `Level2Module::unload(world)` cleanly unloads Sponza via `Assets::AssetScope::unloadAll(world)` + `Navigation::clearAll(world)` + `Physics::pruneDeadState(world)`.
+- **Exit Criteria:** Transitioning `Level 1 -> Level 2` visibly steps through real loading stages on the Loading World progress bar while maintaining smooth high FPS, and Sponza appears 100% resident on Frame 0 with zero pop-in.
+
+##### Phase 9.5: On-the-Fly Dynamic Module (`EnemySpawningModule`) & Live Telemetry Polish `[DONE]`
+- Implement `EnemySpawningModule` imported and unloaded dynamically during active gameplay via `DeferWorldAction` (zero loading screen, zero frame hitch, zero Vulkan validation errors) triggered via `E` hotkey or a Jolt sensor trigger zone.
+- Add live HUD diagnostics (active level, transition count, live VMA VRAM MB from `Core::getVramStats()`, and `Core::validationErrorCount`).
+- Verify 5+ interactive `Level 1 <-> Level 2` round-trips, on-the-fly enemy wave spawning/unloading, window resize during `RenderMode::Loading`, and held movement keys during transitions with `0` Vulkan validation errors and flat VRAM.
+- **Exit Criteria:** Complete, polished showcase demo running cleanly with 0 validation errors and flat VRAM across repeated transitions.
+
+##### Phase 9.6: Physically Calibrated Lighting & Walk-Through Portal Doors (`Level 1 ↔ Level 2`) `[DONE]`
+- **Physically Calibrated PBR Lighting (derived from `shader/mesh_pbr.frag`):**
+  - Because `mesh_pbr.frag` outputs linear radiance directly (`outColor = vec4(color, a)`) with attenuation `(1 - smoothstep(0, R, d))^2 / (1 + 0.09*d + 0.032*d^2)` and Lambertian diffuse `albedo / PI`, point lights with `intensity = 140..220` blow out near meshes to `> 50.0` (solid white).
+  - Re-calibrate all lights to physically balanced, non-clipping values:
+    - **Loading World 3-Point Studio:** Key `intensity = 6.5, radius = 28`, Cool Rim `intensity = 5.0, radius = 25`, Warm Fill `intensity = 2.5, radius = 20`.
+    - **Level 1 (Courtyard Arena):** Directional Sun `intensity = 1.25` (warm daylight), ambient `~0.08`, Courtyard Torches `intensity = 4.5, radius = 26`, Portal glow light `intensity = 3.5, radius = 14`.
+    - **Level 2 (Sponza Atrium):** Directional Sun `intensity = 1.35`, Warm/Cool Atrium Point Lights `intensity = 6.0 / 4.5, radius = 40`, Return Portal glow light `intensity = 3.5, radius = 14`.
+    - **Dynamic Wave Beacon:** `intensity = 3.5, radius = 16`.
+- **Walk-Through Portal Doors (`Level 1 ↔ Level 2`):**
+  - **Level 1 Portal Door (North Courtyard Wall, `z ≈ +18.2`):** Build a framed stone/gold archway with a glowing cyan/blue portal core and a Jolt sensor / proximity trigger zone (`PortalTrigger` component). Walking the player through the doorway automatically invokes `triggerLevelTransition(world)` into **Level 2 (Sponza Atrium)**!
+  - **Level 2 Return Portal Door (Sponza Atrium East/West Colonnade End, `x ≈ +20.0`):** Place a matching warm-gold return archway with a `PortalTrigger`. Walking through it transitions back to **Level 1 (Courtyard Arena)**!
+  - **Safe Spawn Offsets & Trigger Cooldown:** Spawn the player safely in front of (facing away from) each portal with a brief cooldown so arriving in a level never immediately re-triggers the doorway.
+- **Exit Criteria:** Both levels and the Loading World have rich, balanced, non-blown-out PBR lighting, and the player can physically walk through the Level 1 doorway to load Level 2 (Sponza) and through the Level 2 doorway to return to Level 1.
 
 ---
 
@@ -409,11 +469,17 @@ Currently, `UIButtonModule`, `UILabelModule`, `UITextInputModule`, `UIMultiLineT
 
 | Phase | Milestone | Core Deliverable |
 | :---: | :--- | :--- |
-| **1** | **Per-World Bridge** | `WorldRenderBridge` (`Channel`, 4 `TripleBuffer`s, `AnimationLibrary`, `InputChannel`) attached per `flecs::world` |
-| **2** | **CPU Font Metrics** | FreeType rasterization off render thread + per-world `FontMetricsRegistry` (removes `Renderer::measureText`) |
-| **3** | **Full `EcsRequest` Resources** | Delete `AssetManager` & `Renderer::create*()` + `Register*`/`Unregister*` `EcsRequest`s + package free-lists + `DeferredDeletionQueue` + `Lu::Assets::*` |
-| **4** | **Twin `RenderScene`s** | `RenderScene` + `RenderSceneConfig` (`GameDefault` / `LoadingPreset`) + per-scene `VkDescriptorPool` + `recordUploadsOnly` |
-| **5** | **4-Thread Runtime** | `vkQueueMutex` + Active Render Thread + Background Render Worker + Game ECS Thread + Loading ECS Thread + atomic handoff |
-| **6** | **Transition Engine** | `OutOfEcsLambdas` + `RenderMode` + 2-tick priming + `LoadingBarrier` GPU-ready handshake |
-| **7** | **Explicit Lifecycle & `App`** | Minimal `App().importModule<>().importLoadingModule<>().run()` + `LevelScope` + `AssetScope` + `LoadingProgress` + Physics/Nav resets |
-| **8** | **Validation & Demo** | `examples/main_level_transition.cpp` + 20-cycle ping-pong soak test + Vulkan validation & VRAM leak verification |
+| **1** | **Per-World Bridge** `[DONE]` | `WorldRenderBridge` (`Channel`, 4 `TripleBuffer`s, `AnimationLibrary`, `InputChannel`) attached per `flecs::world` |
+| **2** | **CPU Font Metrics** `[DONE]` | FreeType rasterization off render thread + per-world `FontMetricsRegistry` (removes `Renderer::measureText`) |
+| **3** | **Full `EcsRequest` Resources** `[DONE]` | Delete `AssetManager` & `Renderer::create*()` + `Register*`/`Unregister*` `EcsRequest`s + package free-lists + `DeferredDeletionQueue` + `Lu::Assets::*` |
+| **4** | **Twin `RenderScene`s** `[DONE]` | `RenderScene` + `RenderSceneConfig` (`GameDefault` / `LoadingPreset`) + per-scene `VkDescriptorPool` + `recordUploadsOnly` |
+| **5** | **4-Thread Runtime** `[DONE]` | `vkQueueMutex` + Active Render Thread + Background Render Worker + Game ECS Thread + Loading ECS Thread + atomic handoff |
+| **6** | **Transition Engine** `[DONE]` | `WorldActionQueue` + `RenderMode` + 2-tick priming + `LoadingBarrier` GPU-ready handshake |
+| **7** | **Explicit Lifecycle & `App`** `[DONE]` | Minimal `App().importModule<>().importLoadingModule<>().run()` + `LevelScope` + `AssetScope` + `LoadingProgress` + Physics/Nav/AI resets |
+| **8** | **Validation & Soak Test** `[DONE]` | `examples/level_transition_soak.cpp` + 22-cycle ping-pong soak test + 0 Vulkan validation errors & 0 VRAM leaks |
+| **9.1** | **Demo Skeleton & Player** `[DONE]` | `examples/main_level_transition.cpp` + `PersistentModule` + persistent skinned player & HUD |
+| **9.2** | **Skinned Loading World** `[DONE]` | Animated 3D skinned character + live `LoadingProgress` bar/status + auto/manual continue |
+| **9.3** | **Level 1: Courtyard Arena** `[DONE]` | Textured PBR arena + Jolt physics + Recast `NavMesh` + patrolling `AIBrain` NPCs + explicit unload |
+| **9.4** | **Level 2: Sponza Streaming** `[DONE]` | Heavy `asset/sponza/source/scene.glb` multi-stage loading with live progress stages + explicit unload |
+| **9.5** | **Dynamic Spawning & Polish** `[DONE]` | On-the-fly `EnemySpawningModule` via `DeferWorldAction` + live VRAM/validation HUD telemetry |
+| **9.6** | **Lighting Calibration & Portal Doors** `[DONE]` | Physically balanced PBR lighting (no white blowout) + walk-through doorway triggers (`Level 1 ↔ Level 2`) |

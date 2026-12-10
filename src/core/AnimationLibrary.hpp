@@ -184,10 +184,13 @@ namespace Lu{
         // ---- the library --------------------------------------------------------------------
         class AnimationLibrary {
         public:
-            // skeletons
+            // skeletons (upsert so unloading and re-importing a level module with the same model name works cleanly)
             SkeletonAsset& addSkeleton(SkeletonAsset&& skeleton) {
-                LU_ASSERT(!skeletonByName.contains(skeleton.name), "AnimationLibrary", "addSkeleton",
-                    "Skeleton already exists: " + skeleton.name)
+                if (const auto it = skeletonByName.find(skeleton.name); it != skeletonByName.end()) {
+                    skeleton.id = it->second;
+                    skeletons[it->second] = std::move(skeleton);
+                    return skeletons[it->second];
+                }
                 skeleton.id = static_cast<SkeletonAssetId>(skeletons.size());
                 skeletonByName[skeleton.name] = skeleton.id;
                 skeletons.push_back(std::move(skeleton));
@@ -199,10 +202,12 @@ namespace Lu{
                 return it == skeletonByName.end() ? nullptr : &skeletons[it->second];
             }
 
-            // clips
+            // clips (upsert so re-importing a level module replaces its clips cleanly without asserting)
             ClipId addClip(AnimationClip&& clip) {
-                LU_ASSERT(!clipByName.contains(clip.name), "AnimationLibrary", "addClip",
-                    "Clip already exists: " + clip.name)
+                if (const auto it = clipByName.find(clip.name); it != clipByName.end()) {
+                    clips[it->second] = std::move(clip);
+                    return it->second;
+                }
                 const ClipId id = static_cast<ClipId>(clips.size());
                 clipByName[clip.name] = id;
                 clips.push_back(std::move(clip));

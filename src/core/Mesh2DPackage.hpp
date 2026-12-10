@@ -407,6 +407,9 @@ namespace Lu{
             void updateDescriptorSetWrites(){
                 meshDescrSet.updateDescriptorSetWrites();
             }
+            void updateDescriptorSetWrites(uint32_t frameIndex){
+                meshDescrSet.updateDescriptorSetWrites(frameIndex);
+            }
 
         private:
             void addTransparentSlot(const Mesh2DId id) {

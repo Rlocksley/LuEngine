@@ -591,6 +591,9 @@ namespace Lu{
             void updateDescriptorSetWrites(){
                 drawDescrSet.updateDescriptorSetWrites();
             }
+            void updateDescriptorSetWrites(uint32_t frameIndex){
+                drawDescrSet.updateDescriptorSetWrites(frameIndex);
+            }
 
             bool destroySkeletonPipeline(const PipeEntity entity, uint32_t frameIndex, DeferredDeletionQueue& deletionQueue) {
                 const auto it = entityToPipeId.find(entity);

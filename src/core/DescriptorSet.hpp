@@ -41,6 +41,7 @@ namespace Lu {
 
             void build();
             void updateDescriptorSetWrites();
+            void updateDescriptorSetWrites(uint32_t frameIndex);
 
             const VkDescriptorSet& getVkDescriptorSet(uint32_t frameIndex) const { return descriptorSets[frameIndex]; }
             const VkDescriptorSetLayout& getVkDescriptorSetLayout() const { return descriptorSetLayout; }
@@ -139,7 +140,6 @@ namespace Lu {
             DescriptorSet& addBufferArray(uint32_t bindingNumber, VkDescriptorType descriptorType, const std::array<std::shared_ptr<IBufferResource>, Size>& buffers, VkShaderStageFlags stageFlags);
 
             void resetVulkanObjects();
-            void updateDescriptorSetWrites(uint32_t frameIndex);
 
             std::vector<std::unique_ptr<DescriptorResource>> descriptorResources;
             std::vector<VkPushConstantRange> pushConstantRanges;

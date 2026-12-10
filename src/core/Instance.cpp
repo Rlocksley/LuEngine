@@ -14,9 +14,15 @@ namespace Core
     const VkDebugUtilsMessengerCallbackDataEXT* callBackData,
     void* userData)
     {
-        (void) (severity);
-        (void) (type);
         (void) (userData);
+
+        if ((type & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT) != 0) {
+            if ((severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0) {
+                validationErrorCount.fetch_add(1, std::memory_order_relaxed);
+            } else if ((severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) != 0) {
+                validationWarningCount.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
 
         printf("%s\n", callBackData->pMessage);
 

@@ -272,10 +272,14 @@ namespace Lu {
             }
 
             if (texturesChanged) {
-                p.mesh.updateDescriptorSetWrites();
-                p.skeleton.updateDescriptorSetWrites();
-                p.font.updateDescriptorSetWrites();
-                p.mesh2D.updateDescriptorSetWrites();
+                descriptorWritesDirty.fill(true);
+            }
+            if (descriptorWritesDirty[frameIndex]) {
+                p.mesh.updateDescriptorSetWrites(frameIndex);
+                p.skeleton.updateDescriptorSetWrites(frameIndex);
+                p.font.updateDescriptorSetWrites(frameIndex);
+                p.mesh2D.updateDescriptorSetWrites(frameIndex);
+                descriptorWritesDirty[frameIndex] = false;
             }
 
             const size_t multiMeshBudget = flushAllMultiMesh

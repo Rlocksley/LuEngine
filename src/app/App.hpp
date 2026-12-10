@@ -355,10 +355,12 @@ namespace Lu{
             world->import<flecs::stats>(); 
             #endif
 
+            Core::SetThreadActiveBridge(gameBridge.get());
             for(auto func : moduleFuncs){
                 func(*world);
             }
             moduleFuncs.clear();
+            Core::SetThreadActiveBridge(nullptr);
 
             world->system("Transfer ECS requests to renderer")
                 .kind(world->lookup("Lu::Module::EcsRequestPhases::EcsRequestTransfer"))
@@ -377,6 +379,7 @@ namespace Lu{
             #endif
 
             const bool hasLoadingModules = !loadingModuleFuncs.empty();
+            Core::SetThreadActiveBridge(loadingBridge.get());
             for(auto func : loadingModuleFuncs){
                 func(*loadingWorld);
             }
@@ -390,11 +393,10 @@ namespace Lu{
             if (hasLoadingModules) {
                 // Prime 2 frames so loadingWorld emits all initial Register*/Create* requests
                 // for the Background Render Worker to pre-upload to GPU before the first transition.
-                Core::SetThreadActiveBridge(loadingBridge.get());
                 loadingWorld->progress(0.0f);
                 loadingWorld->progress(0.0f);
-                Core::SetThreadActiveBridge(nullptr);
             }
+            Core::SetThreadActiveBridge(nullptr);
             loadingBridge->channel.transfer();
 
             auto runEcsLoop = [&](flecs::world* targetWorld,

@@ -88,6 +88,7 @@ namespace Lu{
             const DescriptorSet& getDescriptorSet() const { return fontDescrSet; }
 
             void updateDescriptorSetWrites(){ fontDescrSet.updateDescriptorSetWrites(); }
+            void updateDescriptorSetWrites(uint32_t frameIndex){ fontDescrSet.updateDescriptorSetWrites(frameIndex); }
         };
     }
 }

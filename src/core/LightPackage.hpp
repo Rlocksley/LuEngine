@@ -117,8 +117,7 @@ namespace Lu{
 
             void destroyLight(LightEntity entity) {
                 const auto it = std::find(lightEntities.begin(), lightEntities.end(), entity);
-                LU_ASSERT(it != lightEntities.end(),
-                    "LightPackage", "destroyLight", "Light entity does not exist.")
+                if (it == lightEntities.end()) return;
                 const size_t index = static_cast<size_t>(it - lightEntities.begin());
                 lights.erase(lights.begin() + static_cast<ptrdiff_t>(index));
                 lightEntities.erase(it);

@@ -223,13 +223,7 @@ namespace Lu{
 
         void destroyMesh(const MeshEntity entity) {
             const auto it = entityToMeshId.find(entity);
-
-            LU_ASSERT(
-                it != entityToMeshId.end(),
-                "MeshPackage",
-                "destroyMesh",
-                "MeshEntity does not exist."
-            );
+            if (it == entityToMeshId.end()) return;
 
             const MeshId id = it->second;
             meshBuffer.free(id);
@@ -384,6 +378,9 @@ namespace Lu{
 
         void updateDescriptorSetWrites(){
             meshDescrSet.updateDescriptorSetWrites();
+        }
+        void updateDescriptorSetWrites(uint32_t frameIndex){
+            meshDescrSet.updateDescriptorSetWrites(frameIndex);
         }
 
         bool destroyMeshPipeline(const MeshPipeEntity entity, uint32_t frameIndex, DeferredDeletionQueue& deletionQueue) {

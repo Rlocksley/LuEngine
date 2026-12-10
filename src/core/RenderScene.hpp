@@ -145,6 +145,7 @@ namespace Lu {
             std::unique_ptr<Packages> pkg;
             std::deque<EcsRequest::CreateMultiMesh> pendingMultiMeshCreates;
             DeferredDeletionQueue deletionQueue;
+            std::array<bool, MAX_FRAMES_IN_FLIGHT> descriptorWritesDirty{};
             uint64_t pendingBarrierToken{0};
             std::atomic<uint64_t> completedBarrierToken{0};
 

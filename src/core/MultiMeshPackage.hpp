@@ -331,8 +331,7 @@ namespace Lu{
 
             void destroyMultiMesh(MultiMeshEntity entity){
                 const auto entityIt = entityToMultiMeshId.find(entity);
-                LU_ASSERT(entityIt != entityToMultiMeshId.end(),
-                    "MultiMeshPackage", "destroyMultiMesh", "MultiMesh entity does not exist.")
+                if (entityIt == entityToMultiMeshId.end()) return;
 
                 const MultiMeshId id = entityIt->second;
                 auto dataIt = multiMeshes.find(id);

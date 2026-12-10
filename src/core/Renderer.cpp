@@ -119,7 +119,9 @@ namespace Lu {
             }
 
             RenderScene& outgoingScene = (currentActiveMode == RenderMode::Loading) ? loadingScene : gameScene;
+            RenderScene& incomingScene = (newMode == RenderMode::Loading) ? loadingScene : gameScene;
             outgoingScene.flushAllDeletions();
+            incomingScene.flushAllDeletions();
 
             // 3. Flush held keys/buttons on the outgoing world so no input gets stuck across transitions.
             outgoingScene.getBridge().inputChannel.pushResetAllEvent(glfwGetTime());

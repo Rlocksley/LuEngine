@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Global.hpp"
+#include <atomic>
+#include <cstdint>
 
 namespace Lu
 {
@@ -8,6 +10,8 @@ namespace Lu
     {
         inline std::string applicationName;
         inline VkInstance vkInstance;
+        inline std::atomic<uint64_t> validationErrorCount{0};
+        inline std::atomic<uint64_t> validationWarningCount{0};
 
         #ifdef LU_DEBUG
 
