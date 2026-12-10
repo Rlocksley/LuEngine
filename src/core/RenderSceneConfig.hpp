@@ -31,11 +31,12 @@ namespace Lu {
             uint32_t maxIndicesPerMesh2D{MAX_INDICES_PER_MESH_2D};
             uint32_t maxMesh2DInfos{MAX_MESH2D_INFOS};
 
-            // Per-scene VkDescriptorPool capacities
-            uint32_t maxDescriptorSets{2048};
-            uint32_t maxUniformBuffers{2048};
-            uint32_t maxStorageBuffers{4096};
-            uint32_t maxCombinedImageSamplers{4096};
+            // Per-scene VkDescriptorPool capacities (must cover MAX_MULTI_MESH_PIPELINES /
+            // MAX_MESH_PIPELINES / MAX_TEXTURES descriptor arrays x MAX_FRAMES_IN_FLIGHT).
+            uint32_t maxDescriptorSets{4096};
+            uint32_t maxUniformBuffers{4096};
+            uint32_t maxStorageBuffers{16384};
+            uint32_t maxCombinedImageSamplers{16384};
 
             static RenderSceneConfig GameDefault() {
                 return RenderSceneConfig{};
@@ -61,10 +62,10 @@ namespace Lu {
                 cfg.maxIndicesPerMesh2D = 1024 * 32;
                 cfg.maxMesh2DInfos = 128;
 
-                cfg.maxDescriptorSets = 512;
-                cfg.maxUniformBuffers = 512;
-                cfg.maxStorageBuffers = 1024;
-                cfg.maxCombinedImageSamplers = 1024;
+                cfg.maxDescriptorSets = 2048;
+                cfg.maxUniformBuffers = 2048;
+                cfg.maxStorageBuffers = 16384;
+                cfg.maxCombinedImageSamplers = 16384;
                 return cfg;
             }
         };

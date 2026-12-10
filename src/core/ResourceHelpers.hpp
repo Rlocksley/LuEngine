@@ -17,7 +17,20 @@ namespace Lu {
         //  Never touches Renderer directly — all GPU mutations go through Channel.
         // =========================================================================
 
+        // Temporarily switches Flecs' active entity scope to root (0) so assets registered
+        // inside a Flecs module constructor are always placed at the world root and can be
+        // looked up by any other module via world.lookup("MeshPipe::...").
+        struct ScopedRootScope {
+            flecs::world& world;
+            flecs::entity prev;
+            explicit ScopedRootScope(flecs::world& w) : world(w), prev(w.set_scope(0)) {}
+            ~ScopedRootScope() { world.set_scope(prev); }
+            ScopedRootScope(const ScopedRootScope&) = delete;
+            ScopedRootScope& operator=(const ScopedRootScope&) = delete;
+        };
+
         inline flecs::entity registerMeshPipe(flecs::world& world, const GraphicsPipelineConfig& config) {
+            ScopedRootScope root(world);
             LU_ASSERT(!config.name.empty() && config.capacity > 0,
                 "Assets", "registerMeshPipe", "GraphicsPipelineConfig needs a name and capacity > 0.");
             if (const auto existing = world.lookup(config.name.c_str())) return existing;
@@ -27,6 +40,7 @@ namespace Lu {
         }
 
         inline flecs::entity registerTransparentMeshPipe(flecs::world& world, const TransparentGraphicsPipelineConfig& config) {
+            ScopedRootScope root(world);
             LU_ASSERT(!config.name.empty() && config.capacity > 0,
                 "Assets", "registerTransparentMeshPipe", "TransparentGraphicsPipelineConfig needs a name and capacity > 0.");
             if (const auto existing = world.lookup(config.name.c_str())) return existing;
@@ -36,6 +50,7 @@ namespace Lu {
         }
 
         inline void unregisterMeshPipe(flecs::world& world, const std::string& name) {
+            ScopedRootScope root(world);
             const flecs::entity pipe = world.lookup(name.c_str());
             if (!pipe.is_valid()) return;
             GetChannel(world).send(EcsRequest::UnregisterMeshPipe{pipe.id()});
@@ -43,6 +58,7 @@ namespace Lu {
         }
 
         inline flecs::entity registerSkeletonPipe(flecs::world& world, const GraphicsPipelineConfig& config) {
+            ScopedRootScope root(world);
             LU_ASSERT(!config.name.empty() && config.capacity > 0,
                 "Assets", "registerSkeletonPipe", "GraphicsPipelineConfig needs a name and capacity > 0.");
             if (const auto existing = world.lookup(config.name.c_str())) return existing;
@@ -52,6 +68,7 @@ namespace Lu {
         }
 
         inline flecs::entity registerTransparentSkeletonPipe(flecs::world& world, const TransparentGraphicsPipelineConfig& config) {
+            ScopedRootScope root(world);
             LU_ASSERT(!config.name.empty() && config.capacity > 0,
                 "Assets", "registerTransparentSkeletonPipe", "TransparentGraphicsPipelineConfig needs a name and capacity > 0.");
             if (const auto existing = world.lookup(config.name.c_str())) return existing;
@@ -61,6 +78,7 @@ namespace Lu {
         }
 
         inline void unregisterSkeletonPipe(flecs::world& world, const std::string& name) {
+            ScopedRootScope root(world);
             const flecs::entity pipe = world.lookup(name.c_str());
             if (!pipe.is_valid()) return;
             GetChannel(world).send(EcsRequest::UnregisterSkeletonPipe{pipe.id()});
@@ -68,6 +86,7 @@ namespace Lu {
         }
 
         inline flecs::entity registerMultiMeshPipe(flecs::world& world, const GraphicsPipelineConfig& config) {
+            ScopedRootScope root(world);
             LU_ASSERT(!config.name.empty(), "Assets", "registerMultiMeshPipe", "GraphicsPipelineConfig needs a name.");
             if (const auto existing = world.lookup(config.name.c_str())) return existing;
             const flecs::entity pipe = world.entity(config.name.c_str());
@@ -76,6 +95,7 @@ namespace Lu {
         }
 
         inline flecs::entity registerTransparentMultiMeshPipe(flecs::world& world, const TransparentGraphicsPipelineConfig& config) {
+            ScopedRootScope root(world);
             LU_ASSERT(!config.name.empty(), "Assets", "registerTransparentMultiMeshPipe", "TransparentGraphicsPipelineConfig needs a name.");
             if (const auto existing = world.lookup(config.name.c_str())) return existing;
             const flecs::entity pipe = world.entity(config.name.c_str());
@@ -84,6 +104,7 @@ namespace Lu {
         }
 
         inline void unregisterMultiMeshPipe(flecs::world& world, const std::string& name) {
+            ScopedRootScope root(world);
             const flecs::entity pipe = world.lookup(name.c_str());
             if (!pipe.is_valid()) return;
             GetChannel(world).send(EcsRequest::UnregisterMultiMeshPipe{pipe.id()});
@@ -91,6 +112,7 @@ namespace Lu {
         }
 
         inline flecs::entity registerMultiMeshComputePipe(flecs::world& world, const ComputePipelineConfig& config) {
+            ScopedRootScope root(world);
             LU_ASSERT(!config.name.empty(), "Assets", "registerMultiMeshComputePipe", "ComputePipelineConfig needs a name.");
             if (const auto existing = world.lookup(config.name.c_str())) return existing;
             const flecs::entity pipe = world.entity(config.name.c_str());
@@ -99,6 +121,7 @@ namespace Lu {
         }
 
         inline void unregisterMultiMeshComputePipe(flecs::world& world, const std::string& name) {
+            ScopedRootScope root(world);
             const flecs::entity pipe = world.lookup(name.c_str());
             if (!pipe.is_valid()) return;
             GetChannel(world).send(EcsRequest::UnregisterMultiMeshComputePipe{pipe.id()});
@@ -106,6 +129,7 @@ namespace Lu {
         }
 
         inline flecs::entity registerMesh2DPipe(flecs::world& world, const Graphics2DPipelineConfig& config) {
+            ScopedRootScope root(world);
             LU_ASSERT(!config.name.empty() && config.capacity > 0,
                 "Assets", "registerMesh2DPipe", "Graphics2DPipelineConfig needs a name and capacity > 0.");
             if (const auto existing = world.lookup(config.name.c_str())) return existing;
@@ -115,6 +139,7 @@ namespace Lu {
         }
 
         inline flecs::entity registerTransparentMesh2DPipe(flecs::world& world, const TransparentGraphics2DPipelineConfig& config) {
+            ScopedRootScope root(world);
             LU_ASSERT(!config.name.empty() && config.capacity > 0,
                 "Assets", "registerTransparentMesh2DPipe", "TransparentGraphics2DPipelineConfig needs a name and capacity > 0.");
             if (const auto existing = world.lookup(config.name.c_str())) return existing;
@@ -124,6 +149,7 @@ namespace Lu {
         }
 
         inline void unregisterMesh2DPipe(flecs::world& world, const std::string& name) {
+            ScopedRootScope root(world);
             const flecs::entity pipe = world.lookup(name.c_str());
             if (!pipe.is_valid()) return;
             GetChannel(world).send(EcsRequest::UnregisterMesh2DPipe{pipe.id()});
@@ -131,6 +157,7 @@ namespace Lu {
         }
 
         inline flecs::entity registerFontPipe(flecs::world& world, const TransparentGraphics2DPipelineConfig& config) {
+            ScopedRootScope root(world);
             LU_ASSERT(!config.name.empty() && config.capacity > 0,
                 "Assets", "registerFontPipe", "TransparentGraphics2DPipelineConfig needs a name and capacity > 0.");
             if (const auto existing = world.lookup(config.name.c_str())) return existing;
@@ -140,6 +167,7 @@ namespace Lu {
         }
 
         inline void unregisterFontPipe(flecs::world& world, const std::string& name) {
+            ScopedRootScope root(world);
             const flecs::entity pipe = world.lookup(name.c_str());
             if (!pipe.is_valid()) return;
             GetChannel(world).send(EcsRequest::UnregisterFontPipe{pipe.id()});
@@ -147,6 +175,7 @@ namespace Lu {
         }
 
         inline flecs::entity registerFont(flecs::world& world, const FontConfig& config) {
+            ScopedRootScope root(world);
             LU_ASSERT(!config.name.empty(), "Assets", "registerFont", "FontConfig needs a name.");
             if (const auto existing = world.lookup(config.name.c_str())) return existing;
             const std::string atlasName = config.name + "::Atlas";
@@ -173,6 +202,7 @@ namespace Lu {
         }
 
         inline void unregisterFont(flecs::world& world, const std::string& name) {
+            ScopedRootScope root(world);
             const flecs::entity fontEntity = world.lookup(name.c_str());
             if (!fontEntity.is_valid()) return;
             const std::string atlasName = name + "::Atlas";
@@ -190,6 +220,7 @@ namespace Lu {
                                                   const std::vector<Vertex::Mesh>& vertices,
                                                   const std::vector<uint32_t>& indices,
                                                   const bool keepForNav = false) {
+            ScopedRootScope root(world);
             LU_ASSERT(!name.empty(), "Assets", "registerMeshGeometry", "name must not be empty.");
             if (const auto existing = world.lookup(name.c_str())) {
                 if (keepForNav && !existing.has<Component::CpuMeshGeometry>()) {
@@ -218,6 +249,7 @@ namespace Lu {
         }
 
         inline void unregisterMeshGeometry(flecs::world& world, const std::string& name) {
+            ScopedRootScope root(world);
             const flecs::entity geometry = world.lookup(name.c_str());
             if (!geometry.is_valid()) return;
             GetChannel(world).send(EcsRequest::UnregisterMeshGeometry{geometry.id()});
@@ -228,6 +260,7 @@ namespace Lu {
                                                  std::vector<glm::vec3> positions,
                                                  std::vector<uint32_t> indices,
                                                  const bool isClockwise = false) {
+            ScopedRootScope root(world);
             LU_ASSERT(!name.empty(), "Assets", "registerNavGeometry", "name must not be empty.");
             if (const auto existing = world.lookup(name.c_str())) return existing;
             const flecs::entity geometry = world.entity(name.c_str());
@@ -240,6 +273,7 @@ namespace Lu {
 
         template<typename Shape>
         inline flecs::entity registerNavShape(flecs::world& world, const std::string& name, const Shape& shape) {
+            ScopedRootScope root(world);
             LU_ASSERT(!name.empty(), "Assets", "registerNavShape", "name must not be empty.");
             if (const auto existing = world.lookup(name.c_str())) return existing;
             const flecs::entity geometry = world.entity(name.c_str());
@@ -253,6 +287,7 @@ namespace Lu {
         inline flecs::entity registerMesh2DGeometry(flecs::world& world, const std::string& name,
                                                     const std::vector<Vertex::Vertex2D>& vertices,
                                                     const std::vector<uint32_t>& indices) {
+            ScopedRootScope root(world);
             LU_ASSERT(!name.empty(), "Assets", "registerMesh2DGeometry", "name must not be empty.");
             if (const auto existing = world.lookup(name.c_str())) return existing;
             const flecs::entity geometry = world.entity(name.c_str());
@@ -266,6 +301,7 @@ namespace Lu {
         }
 
         inline void unregisterMesh2DGeometry(flecs::world& world, const std::string& name) {
+            ScopedRootScope root(world);
             const flecs::entity geometry = world.lookup(name.c_str());
             if (!geometry.is_valid()) return;
             GetChannel(world).send(EcsRequest::UnregisterMesh2DGeometry{geometry.id()});
@@ -273,6 +309,7 @@ namespace Lu {
         }
 
         inline flecs::entity registerTexture(flecs::world& world, const std::string& name, const std::string& filePath) {
+            ScopedRootScope root(world);
             LU_ASSERT(!name.empty(), "Assets", "registerTexture", "name must not be empty.");
             if (const auto existing = world.lookup(name.c_str())) return existing;
             const flecs::entity tex = world.entity(name.c_str());
@@ -282,6 +319,7 @@ namespace Lu {
         }
 
         inline flecs::entity registerTexture(flecs::world& world, const std::string& name, Core::TextureCpu&& cpuTexture) {
+            ScopedRootScope root(world);
             LU_ASSERT(!name.empty(), "Assets", "registerTexture", "name must not be empty.");
             if (const auto existing = world.lookup(name.c_str())) return existing;
             const flecs::entity tex = world.entity(name.c_str());
@@ -290,6 +328,7 @@ namespace Lu {
         }
 
         inline void unregisterTexture(flecs::world& world, const std::string& name) {
+            ScopedRootScope root(world);
             const flecs::entity tex = world.lookup(name.c_str());
             if (!tex.is_valid()) return;
             GetChannel(world).send(EcsRequest::UnregisterTexture{tex.id()});

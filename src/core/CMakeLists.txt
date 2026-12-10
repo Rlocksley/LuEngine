@@ -74,6 +74,8 @@ TripleBuffers.hpp
 Channel.hpp
 DeferredDeletionQueue.hpp
 WorldRenderBridge.hpp
+TransitionState.hpp
+LevelTransition.hpp
 ResourceHelpers.hpp
 ModelLoader.hpp
 Camera2DData.hpp

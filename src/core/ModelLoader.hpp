@@ -257,6 +257,7 @@ namespace Lu {
             const std::string& prefix = "Mesh::",
             const std::string& pipelineName = "MeshPipe::Simple",
             const bool keepForNav = false) {
+            ScopedRootScope root(world);
             LU_ASSERT(!name.empty() && !filePath.empty(),
                 "ModelLoader", "loadModel", "Model name and file path must not be empty.")
 
@@ -399,6 +400,7 @@ namespace Lu {
             const std::string& prefix = "Skeleton::",
             const std::string& pipelineName = "SkeletonPipe::Simple",
             const float bakeFrameRate = 30.0f) {
+            ScopedRootScope root(world);
             LU_ASSERT(!name.empty() && !filePath.empty() && bakeFrameRate > 0.0f,
                 "ModelLoader", "loadSkeletonModel", "Invalid arguments.")
 
@@ -651,6 +653,7 @@ namespace Lu {
         // textures, skeleton asset) and destroys the prefab & its resource entities.
         // Call after destroying all live instances of the prefab.
         inline void unloadModel(flecs::world& world, const std::string& prefabName) {
+            ScopedRootScope root(world);
             const flecs::entity prefab = world.lookup(prefabName.c_str());
             if (!prefab.is_valid()) return;
 

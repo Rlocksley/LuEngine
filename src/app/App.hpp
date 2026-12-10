@@ -43,6 +43,8 @@
 #include "PipelineConfig.hpp"
 #include "Exit.hpp"
 #include "WorldRenderBridge.hpp"
+#include "TransitionState.hpp"
+#include "LevelTransition.hpp"
 
 namespace Lu{
 
@@ -70,8 +72,31 @@ namespace Lu{
         std::unique_ptr<Core::WorldRenderBridge> loadingBridge;
         Core::Renderer* renderer;
         flecs::world* world;
+        flecs::world* loadingWorld;
 
         std::vector<std::function<void(flecs::world&)>> moduleFuncs;
+        std::vector<std::function<void(flecs::world&)>> loadingModuleFuncs;
+
+        static void importSharedRenderModules(flecs::world& targetWorld) {
+            targetWorld.import<Module::EcsRequestPhases>();
+            targetWorld.import<Module::Transform>();
+            targetWorld.import<Module::TransformGpu>();
+            targetWorld.import<Module::Mesh>();
+            targetWorld.import<Module::Skeleton>();
+            targetWorld.import<Module::AnimationStateMachine>();
+            targetWorld.import<Module::MultiMeshGpu>();
+            targetWorld.import<Module::Material>();
+            targetWorld.import<Module::Light>();
+            targetWorld.import<Module::InputState>();
+            targetWorld.import<Module::Transform2D>();
+            targetWorld.import<Module::Transform2DGpu>();
+            targetWorld.import<Module::Clip2D>();
+            targetWorld.import<Module::Camera2D>();
+            targetWorld.import<Module::Text2D>();
+            targetWorld.import<Module::Mesh2D>();
+            targetWorld.import<Module::ClickBox2D>();
+            targetWorld.import<Module::UIModule>();
+        }
 
     public:
         App(const std::string& windowTitle, 
@@ -94,10 +119,13 @@ namespace Lu{
 
             renderer = new Core::Renderer(*gameBridge, *loadingBridge, gameSceneConfig, loadingSceneConfig);
             world = new flecs::world();
+            loadingWorld = new flecs::world();
             Core::AttachWorldBridge(*world, *gameBridge);
+            Core::AttachWorldBridge(*loadingWorld, *loadingBridge);
         }
 
         ~App(){
+            delete loadingWorld;
             delete world;
             delete renderer;
             Core::SetInputRoutingBridges(nullptr, nullptr);
@@ -278,60 +306,81 @@ namespace Lu{
             return *this;
         }
 
+        template<typename Module>
+        App& importLoadingModule(const ModulImportType importType = ModulImportType::enabled){
+            loadingModuleFuncs.push_back(
+                [importType = std::move(importType)](flecs::world& targetWorld){
+                    auto modul = targetWorld.import<Module>();
+                    if(importType == ModulImportType::disabled){
+                        modul.disable();
+                    }
+                }
+            );
+            return *this;
+        }
+
         void run(){
 
             Core::FramerateMonitor framerateMonitor;
 
-            world->import<Module::EcsRequestPhases>();
-            
-            world->import<Module::Transform>();
-            world->import<Module::TransformGpu>();
-            world->import<Module::Mesh>();
-            world->import<Module::Skeleton>();
-            world->import<Module::AnimationStateMachine>();
-            world->import<Module::MultiMeshGpu>();
-            world->import<Module::Material>();
-            world->import<Module::Light>();
-            world->import<Module::InputState>();
-            world->import<Module::Transform2D>();
-            world->import<Module::Transform2DGpu>();
-            world->import<Module::Clip2D>();
-            world->import<Module::Camera2D>();
-            world->import<Module::Text2D>();
-            world->import<Module::Mesh2D>();
-            world->import<Module::ClickBox2D>();
-            world->import<Module::UIModule>();
+            // ---- Game World setup ----
+            importSharedRenderModules(*world);
             world->import<Module::PhysicsModule>();
             world->import<Module::NavMeshModule>();
             world->import<Module::NavAgentModule>();
             world->import<Module::AIModule>();
 
             #ifdef LU_DEBUG
-            // 1. Enable the embedded REST API server (runs on default port 27750)
             world->set<flecs::Rest>({});
-
-             // 1. Optional: Import the statistics module to gather performance profiling
             world->import<flecs::stats>(); 
             #endif
-
 
             for(auto func : moduleFuncs){
                 func(*world);
             }
             moduleFuncs.clear();
 
-            // Publish any Register* requests enqueued before run() or inside module constructors
-            // so the renderer can process them immediately on frame 0 in strict FIFO order.
-            gameBridge->channel.transfer();
-
             world->system("Transfer ECS requests to renderer")
                 .kind(world->lookup("Lu::Module::EcsRequestPhases::EcsRequestTransfer"))
                 .multi_threaded(false)
                 .run([](flecs::iter& it){ GetChannel(it.world()).transfer(); });
 
-            // flecs ecs thread
-            std::thread ecsThread([&](){
-                Core::SetThreadActiveBridge(gameBridge.get());
+            // Publish any Register* requests enqueued before run() or inside module constructors
+            // so the renderer can process them immediately on frame 0 in strict FIFO order.
+            gameBridge->channel.transfer();
+
+            // ---- Loading World setup ----
+            importSharedRenderModules(*loadingWorld);
+
+            #ifdef LU_DEBUG
+            loadingWorld->set<flecs::Rest>({27751});
+            #endif
+
+            const bool hasLoadingModules = !loadingModuleFuncs.empty();
+            for(auto func : loadingModuleFuncs){
+                func(*loadingWorld);
+            }
+            loadingModuleFuncs.clear();
+
+            loadingWorld->system("Transfer Loading ECS requests to renderer")
+                .kind(loadingWorld->lookup("Lu::Module::EcsRequestPhases::EcsRequestTransfer"))
+                .multi_threaded(false)
+                .run([](flecs::iter& it){ GetChannel(it.world()).transfer(); });
+
+            if (hasLoadingModules) {
+                // Prime 2 frames so loadingWorld emits all initial Register*/Create* requests
+                // for the Background Render Worker to pre-upload to GPU before the first transition.
+                Core::SetThreadActiveBridge(loadingBridge.get());
+                loadingWorld->progress(0.0f);
+                loadingWorld->progress(0.0f);
+                Core::SetThreadActiveBridge(nullptr);
+            }
+            loadingBridge->channel.transfer();
+
+            auto runEcsLoop = [&](flecs::world* targetWorld,
+                                  Core::WorldRenderBridge* bridge,
+                                  bool isLoadingWorld) {
+                Core::SetThreadActiveBridge(bridge);
                 using Clock = std::chrono::steady_clock;
                 const auto targetFrameTime = std::chrono::duration_cast<Clock::duration>(
                     std::chrono::duration<double>(1.0 / Core::MAX_FRAMES_PER_SECOND_ECS));
@@ -343,22 +392,44 @@ namespace Lu{
 
                 auto nextDeadline = Clock::now();
                 while (Core::isRunning.load(std::memory_order_relaxed)) {
+                    if (isLoadingWorld &&
+                        GetRenderMode().load(std::memory_order_acquire) != RenderMode::Loading &&
+                        bridge->worldActions.empty()) {
+                        auto& ts = Core::GetTransitionState();
+                        std::unique_lock<std::mutex> lock(ts.loadingEcsWakeMutex);
+                        ts.loadingEcsWakeCv.wait_for(lock, std::chrono::milliseconds(16), [&]() {
+                            return !Core::isRunning.load(std::memory_order_relaxed) ||
+                                GetRenderMode().load(std::memory_order_acquire) == RenderMode::Loading ||
+                                !bridge->worldActions.empty();
+                        });
+                        nextDeadline = Clock::now();
+                        continue;
+                    }
+
+                    if (!isLoadingWorld &&
+                        GetRenderMode().load(std::memory_order_acquire) == RenderMode::Loading) {
+                        bridge->worldActions.drainAndRun(*targetWorld);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        nextDeadline = Clock::now();
+                        continue;
+                    }
+
                     nextDeadline += targetFrameTime;
 
-                    gameBridge->outOfEcsLambdas.drainAndRun(*world);
-                    if(!world->progress()){
+                    bridge->worldActions.drainAndRun(*targetWorld);
+                    if(!targetWorld->progress()){
                         break;
                     }
-                    framerateMonitor.recordEcsFrame();
+                    if (!isLoadingWorld) {
+                        framerateMonitor.recordEcsFrame();
+                    }
 
                     const auto now = Clock::now();
                     if (now > nextDeadline + targetFrameTime) {
-                        // Fell behind (e.g. heavy load / breakpoint); resync without burst catch-up.
                         nextDeadline = now;
                         continue;
                     }
 
-                    // Hybrid high-resolution sleep + short yield spin to avoid Windows' 15.6ms sleep_for granularity.
                     const auto spinMargin = std::chrono::microseconds(600);
                     if (now + spinMargin < nextDeadline) {
                         const auto sleepDuration = (nextDeadline - now) - spinMargin;
@@ -389,16 +460,29 @@ namespace Lu{
                 }
                 #endif
                 
-                if(Core::isRunning.load(std::memory_order_relaxed)){
+                if (!isLoadingWorld && Core::isRunning.load(std::memory_order_relaxed)) {
                     Core::isRunning.store(false, std::memory_order_relaxed);
+                    Core::GetTransitionState().notifyLoadingEcs();
                 }
                 Core::SetThreadActiveBridge(nullptr);
+            };
+
+            // Thread 3: Game ECS thread
+            std::thread ecsThread([&](){
+                runEcsLoop(world, gameBridge.get(), /*isLoadingWorld=*/false);
             });
 
-            //render thread
+            // Thread 4: Loading ECS thread
+            std::thread loadingEcsThread([&](){
+                runEcsLoop(loadingWorld, loadingBridge.get(), /*isLoadingWorld=*/true);
+            });
+
+            // Threads 1 & 2: Active Render thread (main/GLFW) + Background Render Worker thread
             renderer->run(framerateMonitor);
 
+            Core::GetTransitionState().notifyLoadingEcs();
             ecsThread.join();
+            loadingEcsThread.join();
         }
     };
 }

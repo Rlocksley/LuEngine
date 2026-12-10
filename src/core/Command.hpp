@@ -106,14 +106,17 @@ namespace Lu
                 submitInfo.pSignalSemaphores = nullptr;
 
                 resetFence();
-                LU_CHECK_VULKAN
-                (vkQueueSubmit
-                (Lu::Core::vkQueue,
-                1,
-                &submitInfo,
-                vkFence),
-                "Command::submit",
-                "vkQueueSubmit")
+                {
+                    std::lock_guard<std::mutex> lock(Lu::Core::vkQueueMutex);
+                    LU_CHECK_VULKAN
+                    (vkQueueSubmit
+                    (Lu::Core::vkQueue,
+                    1,
+                    &submitInfo,
+                    vkFence),
+                    "Command::submit",
+                    "vkQueueSubmit")
+                }
             }
 
             void submitGraphics(uint32_t frameIndex) const
@@ -135,14 +138,17 @@ namespace Lu
                 
                 // The renderer waited for this frame slot before recording it.
                 resetFence();
-                LU_CHECK_VULKAN
-                (vkQueueSubmit
-                (vkQueue,
-                1,
-                &submitInfo,
-                vkFence),
-                "Command::submitGraphics",
-                "vkQueueSubmit")
+                {
+                    std::lock_guard<std::mutex> lock(Lu::Core::vkQueueMutex);
+                    LU_CHECK_VULKAN
+                    (vkQueueSubmit
+                    (vkQueue,
+                    1,
+                    &submitInfo,
+                    vkFence),
+                    "Command::submitGraphics",
+                    "vkQueueSubmit")
+                }
             }
 
             VkResult presentGraphics() const
@@ -156,9 +162,11 @@ namespace Lu
                 presentInfo.pSwapchains = &swapchain.vkSwapchainKHR;
                 presentInfo.pImageIndices = &swapchain.imageIndex;
 
-                const VkResult result = vkQueuePresentKHR
-                (vkQueue,
-                &presentInfo);
+                VkResult result;
+                {
+                    std::lock_guard<std::mutex> lock(Lu::Core::vkQueueMutex);
+                    result = vkQueuePresentKHR(vkQueue, &presentInfo);
+                }
 
                 if(result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR && result != VK_ERROR_OUT_OF_DATE_KHR)
                 {

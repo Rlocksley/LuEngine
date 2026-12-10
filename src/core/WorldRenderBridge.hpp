@@ -15,13 +15,13 @@
 
 namespace Lu {
 
-    enum class ModeEnum : uint8_t {
+    enum class RenderMode : uint8_t {
         Game = 0,
         Loading = 1
     };
 
-    inline std::atomic<ModeEnum>& GetLoadingMode() {
-        static std::atomic<ModeEnum> mode{ModeEnum::Game};
+    inline std::atomic<RenderMode>& GetRenderMode() {
+        static std::atomic<RenderMode> mode{RenderMode::Game};
         return mode;
     }
 
@@ -32,31 +32,31 @@ namespace Lu {
             Loading = 1
         };
 
-        // General-purpose, thread-safe queue of lambdas executed on a world's ECS thread
+        // General-purpose, thread-safe queue of actions executed on a world's ECS thread
         // immediately before `world.progress()` (outside Flecs deferred/progress mode).
-        // Completely decoupled from ModeEnum::Loading / level transitions so any observer
+        // Completely decoupled from RenderMode::Loading / level transitions so any observer
         // or system can import/unload modules or mutate world structure on the fly.
-        class OutOfEcsLambdaQueue {
+        class WorldActionQueue {
         public:
             void push(std::function<void(flecs::world&)> fn) {
                 if (!fn) return;
                 std::lock_guard<std::mutex> lock(mutex);
-                lambdas.push_back(std::move(fn));
+                actions.push_back(std::move(fn));
             }
 
             bool empty() const {
                 std::lock_guard<std::mutex> lock(mutex);
-                return lambdas.empty();
+                return actions.empty();
             }
 
-            // Swaps into a local vector before invoking so a lambda may safely enqueue
-            // follow-up lambdas for the next tick without deadlocking.
+            // Swaps into a local vector before invoking so an action may safely enqueue
+            // follow-up actions for the next tick without deadlocking.
             size_t drainAndRun(flecs::world& world) {
                 std::vector<std::function<void(flecs::world&)>> batch;
                 {
                     std::lock_guard<std::mutex> lock(mutex);
-                    if (lambdas.empty()) return 0;
-                    batch.swap(lambdas);
+                    if (actions.empty()) return 0;
+                    batch.swap(actions);
                 }
                 for (auto& fn : batch) {
                     if (fn) {
@@ -68,7 +68,7 @@ namespace Lu {
 
         private:
             mutable std::mutex mutex;
-            std::vector<std::function<void(flecs::world&)>> lambdas;
+            std::vector<std::function<void(flecs::world&)>> actions;
         };
 
         // Per-world communication and CPU-side render state shared between one flecs::world
@@ -84,7 +84,7 @@ namespace Lu {
             AnimationLibrary animationLibrary{};
             FontMetricsRegistry fontMetrics{};
             InputChannel inputChannel{};
-            OutOfEcsLambdaQueue outOfEcsLambdas{};
+            WorldActionQueue worldActions{};
 
             explicit WorldRenderBridge(WorldRole worldRole = WorldRole::Game)
                 : role(worldRole) {}
@@ -142,8 +142,8 @@ namespace Lu {
 
         inline InputChannel& GetActiveInputChannel() {
             const auto& state = GetInputRoutingState();
-            const ModeEnum mode = GetLoadingMode().load(std::memory_order_acquire);
-            WorldRenderBridge* target = (mode == ModeEnum::Loading)
+            const RenderMode mode = GetRenderMode().load(std::memory_order_acquire);
+            WorldRenderBridge* target = (mode == RenderMode::Loading)
                 ? state.loadingBridge.load(std::memory_order_acquire)
                 : state.gameBridge.load(std::memory_order_acquire);
             if (!target) {
@@ -193,8 +193,8 @@ namespace Lu {
         return Core::GetBridge(world).channel;
     }
 
-    inline void PushOutOfEcsLambda(const flecs::world& world, std::function<void(flecs::world&)> fn) {
-        Core::GetBridge(world).outOfEcsLambdas.push(std::move(fn));
+    inline void DeferWorldAction(const flecs::world& world, std::function<void(flecs::world&)> fn) {
+        Core::GetBridge(world).worldActions.push(std::move(fn));
     }
 
     inline Core::TextMetrics MeasureText(const flecs::world& world, const flecs::entity fontEntity,

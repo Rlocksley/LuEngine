@@ -5,6 +5,7 @@
 #include "PhysicsComponents.hpp"
 #include "Physics.hpp"
 #include "CharacterCapsule.hpp"
+#include "../core/WorldRenderBridge.hpp"
 #include "../core/component/Transform.hpp"
 
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
@@ -417,7 +418,12 @@ struct PhysicsModule {
             
         // ---- PhysicsStep ------------------------------------------------------
         world.system("PhysicsUpdate").kind(physicsStep)
-            .run([](flecs::iter& it) { while (it.next()) Core::GetPhysics().step(it.delta_time()); });
+            .run([](flecs::iter& it) {
+                while (it.next()) {
+                    if (GetRenderMode().load(std::memory_order_acquire) == RenderMode::Loading) continue;
+                    Core::GetPhysics().step(it.delta_time());
+                }
+            });
             
         // ---- PostPhysics ------------------------------------------------------
         // Jolt -> ECS for awake dynamic bodies

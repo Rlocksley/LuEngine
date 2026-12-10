@@ -51,10 +51,10 @@ flowchart LR
 ```
 
 **Why 4 threads?**
-- While `ModeEnum::Loading` is active:
+- While `RenderMode::Loading` is active:
   - **Loading ECS Thread** + **Active Render Thread** run the Loading World at full, silky-smooth framerate (3D scenes, skinned animations, SDF UI, progress bars, input).
   - **Game ECS Thread** executes heavy CPU work inside its out-of-ECS lambdas (explicitly unloading Level N, importing `LevelNPlus1Module`, parsing Assimp GLTFs, rasterizing fonts, baking Recast NavMeshes) without ever stalling the Loading World.
-  - **Background Render Worker Thread** continuously drains `gameScene`'s `Channel` and submits GPU transfer/staging uploads (`recordUploadsOnly`) so every texture, vertex/index buffer, pipeline, skeleton, and `MultiMesh` is **already resident on the GPU** before switching back to `ModeEnum::Game`.
+  - **Background Render Worker Thread** continuously drains `gameScene`'s `Channel` and submits GPU transfer/staging uploads (`recordUploadsOnly`) so every texture, vertex/index buffer, pipeline, skeleton, and `MultiMesh` is **already resident on the GPU** before switching back to `RenderMode::Game`.
 - The final switch from `Loading` -> `Game` is a single atomic swap at a frame boundary: **instant, zero-hitch transition**.
 
 ### 1.3 Non-Negotiable Design Rules
@@ -63,7 +63,7 @@ flowchart LR
 3. **Vulkan External Synchronization:** Shared `Lu::Core::vkQueue` submissions (`vkQueueSubmit` / `vkQueuePresentKHR`) are guarded by `vkQueueMutex`. Each `RenderScene` owns its own `VkDescriptorPool` and `Command` pools so descriptor/command operations never contend.
 4. **Deferred GPU Destruction:** Unregistering a GPU resource never calls `vkDestroy*` / `vmaDestroy*` mid-frame; resources enter the `RenderScene`'s per-frame-in-flight `DeferredDeletionQueue` and are freed only after `waitForFence()` guarantees the GPU is done reading them.
 5. **Subsystem Scope:** Full 3D, 2D, UI, Skeleton/Animation, and Input parity in both worlds. `Physics` (Jolt), `Navigation` (Recast/Detour), and `AI` remain Game-world-only with explicit reset helpers callable during transitions.
-6. **Decoupled General-Purpose `OutOfEcsLambdas`:** The per-world `OutOfEcsLambdas` queue is completely independent of `ModeEnum::Loading` and level transitions. Any system or observer in either world can enqueue out-of-ECS lambdas during normal runtime (e.g., importing an `EnemySpawningModule`, boss-phase module, or dynamic encounter on the fly) without triggering a loading screen or mode switch.
+6. **Decoupled General-Purpose `OutOfEcsLambdas`:** The per-world `OutOfEcsLambdas` queue is completely independent of `RenderMode::Loading` and level transitions. Any system or observer in either world can enqueue out-of-ECS lambdas during normal runtime (e.g., importing an `EnemySpawningModule`, boss-phase module, or dynamic encounter on the fly) without triggering a loading screen or mode switch.
 7. **Strict ECS-to-Renderer Isolation (Delete `AssetManager`):** `Core::AssetManager` / `Core::GetAssetManager()` (and any raw `Renderer*` access from ECS or game code) is completely removed. **All** communication from ECS/game code to the render thread flows exclusively through `EcsRequest` on `WorldRenderBridge::channel` (plus the 4 per-frame `TripleBuffer`s for transforms and skeleton poses). `Renderer` exposes no public `create*()` resource-mutation methods.
 
 ---
@@ -90,7 +90,7 @@ flowchart LR
      - `TripleBuffer<SkeletonPoseSnapshot> skeletonPoseTripleBuffer;`
      - `AnimationLibrary animationLibrary;`
      - `InputChannel inputChannel;`
-     - `OutOfEcsLambdaQueue outOfEcsLambdas;` (detailed in Phase 6)
+     - `WorldActionQueue worldActions;` (detailed in Phase 6)
      - `WorldRole role;` (`Game` or `Loading`)
 2. **Attach to Flecs World as a Singleton:**
    - Define `struct WorldBridgeRef { Core::WorldRenderBridge* bridge{nullptr}; };`
@@ -223,7 +223,7 @@ Currently, `UIButtonModule`, `UILabelModule`, `UITextInputModule`, `UIMultiLineT
 
 ---
 
-### Phase 5: Vulkan Thread Safety & The 4-Thread Runtime
+### Phase 5: Vulkan Thread Safety & The 4-Thread Runtime `[DONE]`
 **Goal:** Stand up all 4 threads (`Active Render Thread`, `Background Render Worker Thread`, `Game ECS Thread`, `Loading ECS Thread`) with strict Vulkan synchronization and zero race conditions.
 
 #### Key Files Affected
@@ -264,14 +264,14 @@ Currently, `UIButtonModule`, `UILabelModule`, `UITextInputModule`, `UIMultiLineT
      - Otherwise, sleep briefly (e.g., 1 ms or wait on channel notification) so it uses ~0% CPU when idle.
 4. **Dual ECS Threads in `App::run()`:**
    - **Game ECS Thread:** Runs the existing high-res waitable-timer loop at `MAX_FRAMES_PER_SECOND_ECS`, executing `gameBridge.drainOutOfEcsLambdas(*gameWorld)` before `gameWorld->progress()`.
-   - **Loading ECS Thread:** Runs the same loop for `loadingWorld`, executing `loadingBridge.drainOutOfEcsLambdas(*loadingWorld)` before `loadingWorld->progress()`. When `activeMode == RenderMode::Game` and `loadingBridge.outOfEcsLambdas` is empty, the Loading ECS thread parks on a condition variable (0% CPU usage during gameplay) and wakes immediately when `ModeEnum::Loading` is entered.
+   - **Loading ECS Thread:** Runs the same loop for `loadingWorld`, executing `loadingBridge.drainOutOfEcsLambdas(*loadingWorld)` before `loadingWorld->progress()`. When `activeMode == RenderMode::Game` and `loadingBridge.worldActions` is empty, the Loading ECS thread parks on a condition variable (0% CPU usage during gameplay) and wakes immediately when `RenderMode::Loading` is entered.
    - **Clean Shutdown:** On window close (`Core::isRunning = false`), wake all CVs, join Background Render Worker, join Game ECS Thread, join Loading ECS Thread, `vkDeviceWaitIdle`, destroy worlds, destroy renderer.
 
 **Exit Criteria:** All 4 threads start, run, switch between Game and Loading scenes on a hotkey, and shut down cleanly under Vulkan Validation Layers (`VK_LAYER_KHRONOS_validation`) with zero errors or deadlocks.
 
 ---
 
-### Phase 6: Out-of-ECS Lambda Queue, `ModeEnum` API & `LoadingBarrier` Handshake
+### Phase 6: Out-of-ECS Lambda Queue, `RenderMode` API & `LoadingBarrier` Handshake `[DONE]`
 **Goal:** Deliver the exact ergonomic ECS transition API requested by the user, plus deterministic GPU-ready synchronization so levels never flash half-loaded geometry or missing textures.
 
 #### Key Files Affected
@@ -279,9 +279,9 @@ Currently, `UIButtonModule`, `UILabelModule`, `UITextInputModule`, `UIMultiLineT
 - **Modify:** `src/core/WorldRenderBridge.hpp`, `src/core/Channel.hpp`, `src/core/RenderScene.cpp`, `src/app/App.hpp`
 
 #### Concrete Tasks
-1. **Out-of-ECS Lambda Queue (`OutOfEcsLambdaQueue` — Standalone & General-Purpose):**
+1. **Out-of-ECS Lambda Queue (`WorldActionQueue` — Standalone & General-Purpose):**
    - Thread-safe per-world queue (`std::mutex` + `std::vector<std::function<void(flecs::world&)>>`) owned by each `WorldRenderBridge` (available in both Game World and Loading World).
-   - **Completely decoupled from `ModeEnum::Loading` and level transitions:** It runs every frame at the top of that world's ECS loop *outside* `world.progress()`, so any system or observer can schedule Flecs structural operations (`world.import<M>()`, module unloading/disabling, dynamic asset registration, bulk entity teardown) on the fly without ever switching to the loading screen:
+   - **Completely decoupled from `RenderMode::Loading` and level transitions:** It runs every frame at the top of that world's ECS loop *outside* `world.progress()`, so any system or observer can schedule Flecs structural operations (`world.import<M>()`, module unloading/disabling, dynamic asset registration, bulk entity teardown) on the fly without ever switching to the loading screen:
      ```cpp
      while (Core::isRunning.load(std::memory_order_relaxed)) {
          bridge.runOutOfEcsLambdas(world);
@@ -295,22 +295,22 @@ Currently, `UIButtonModule`, `UILabelModule`, `UITextInputModule`, `UIMultiLineT
      world.observer<TriggerZoneEntered>()
          .event(flecs::OnAdd)
          .each([](flecs::entity e, const TriggerZoneEntered&) {
-             Lu::PushOutOfEcsLambda(e.world(), [](flecs::world& w) {
+             Lu::DeferWorldAction(e.world(), [](flecs::world& w) {
                  w.import<EnemySpawningModule>();
              });
          });
      ```
-     On the very next ECS tick (before `world.progress()`), `EnemySpawningModule` is imported seamlessly in-place while `ModeEnum::Game` stays active and rendering continues uninterrupted.
+     On the very next ECS tick (before `world.progress()`), `EnemySpawningModule` is imported seamlessly in-place while `RenderMode::Game` stays active and rendering continues uninterrupted.
    - Swap the queue into a local `std::vector` before invoking lambdas so a lambda can safely enqueue follow-up lambdas for the next tick without deadlocking.
    - Note: Pushing an out-of-ECS lambda to `loadingWorld` while `loadingWorld` is parked also notifies its wake CV if needed.
 2. **User-Facing Transition API (`Lu::Transition` — Built *on top of* `OutOfEcsLambdas`):**
    - Inside any Game ECS system or observer:
      ```cpp
      // 1. Enter loading mode immediately (Loading World starts rendering next frame)
-     Lu::GetLoadingMode().store(Lu::ModeEnum::Loading, std::memory_order_release);
+     Lu::GetRenderMode().store(Lu::RenderMode::Loading, std::memory_order_release);
 
      // 2. Schedule explicit unload + load out-of-ECS on the Game ECS thread
-     Lu::PushOutOfEcsLambda(world, [](flecs::world& w) {
+     Lu::DeferWorldAction(world, [](flecs::world& w) {
          // Explicit teardown of Level 1 (user chooses what to unload & what to keep)
          Level1Module::unload(w);
 
@@ -322,16 +322,16 @@ Currently, `UIButtonModule`, `UILabelModule`, `UITextInputModule`, `UIMultiLineT
      });
      ```
    - Also provide a convenience helper `Lu::RequestLevelTransition(world, transitionLambda)` that atomically:
-     1. Sets `ModeEnum::Loading` (waking the Loading ECS thread & swapping Active Render Thread to `loadingScene`).
-     2. Pushes `transitionLambda` to `gameBridge.outOfEcsLambdas`.
+     1. Sets `RenderMode::Loading` (waking the Loading ECS thread & swapping Active Render Thread to `loadingScene`).
+     2. Pushes `transitionLambda` to `gameBridge.worldActions`.
      3. Appends the post-load priming + `LoadingBarrier` sequence.
 3. **The Priming + `LoadingBarrier` Handshake (Eliminating Frame-0 Glitches):**
    - After `transitionLambda(gameWorld)` finishes importing `LevelNPlus1Module` and spawning entities:
-     1. `gameWorld` runs **2 priming `progress()` ticks** with gameplay simulation paused/gated while `ModeEnum::Loading` is active (i.e., `Physics` Jolt step, `NavAgent`, and `AI` phases skip simulation or run with `dt = 0` during priming so Level N+1 does not start falling/fighting before Frame 1 is displayed), while `Transform`/`Transform2D` propagation, `OnSet` GPU observers (`Mesh`/`Skeleton`/`Light`/`Text2D`/`UI`), initial `TripleBuffer` snapshots, and `channel.transfer()` execute normally.
+     1. `gameWorld` runs **2 priming `progress()` ticks** with gameplay simulation paused/gated while `RenderMode::Loading` is active (i.e., `Physics` Jolt step, `NavAgent`, and `AI` phases skip simulation or run with `dt = 0` during priming so Level N+1 does not start falling/fighting before Frame 1 is displayed), while `Transform`/`Transform2D` propagation, `OnSet` GPU observers (`Mesh`/`Skeleton`/`Light`/`Text2D`/`UI`), initial `TripleBuffer` snapshots, and `channel.transfer()` execute normally.
      2. Game ECS pushes `EcsRequest::LoadingBarrier{ nextToken }` and calls `channel.transfer()`.
      3. The Background Render Worker drains every `Register*`, `Create*`, and `pendingMultiMeshCreates` ahead of the barrier, executes `recordUploadsOnly()`, waits on the GPU upload fence, and stores `completedBarrierToken = nextToken`.
      4. Once `completedBarrierToken >= targetToken`:
-        - **Auto-Switch Mode (default):** Automatically flips `ModeEnum::Game` (or respects an optional `minLoadingDisplaySeconds` for smooth visual pacing).
+        - **Auto-Switch Mode (default):** Automatically flips `RenderMode::Game` (or respects an optional `minLoadingDisplaySeconds` for smooth visual pacing).
         - **Manual-Switch Mode (optional):** Loading World reads `Lu::GetTransitionState().isGameReady()` (e.g., to animate a fade-out or display *"Press Any Key to Continue"*) and calls `Lu::FinishLevelTransition()` when ready!
 
 **Exit Criteria:** Triggering a transition from an ECS system swaps to the Loading World within 1 frame, executes heavy loads on Game ECS + Background Render Worker, waits for GPU upload completion via `LoadingBarrier`, and switches to the new level with 100% of meshes/textures/UI already visible on the very first frame.
@@ -399,7 +399,7 @@ Currently, `UIButtonModule`, `UILabelModule`, `UITextInputModule`, `UIMultiLineT
      - **VMA Allocation Tracking** (`vmaCalculateStatistics`): verify VRAM usage returns to baseline after each cycle (zero buffer/texture/pipeline leaks).
      - **Package Free-List & Capacity Assertions:** verify `GeometryPackage`, `TexturePackage`, `FontPackage`, `MeshPackage`, `SkeletonPackage` reuse freed slots without ever hitting capacity limits.
      - **Framerate Monitor Check:** verify Loading World maintains steady high FPS with zero frame-time spikes while Game World loads Assimp GLTFs and bakes NavMeshes.
-     - **Input & Resize Edge Cases:** verify holding movement keys during a transition produces zero stuck keys, and resizing the window *during* `ModeEnum::Loading` cleanly recreates the swapchain for both scenes.
+     - **Input & Resize Edge Cases:** verify holding movement keys during a transition produces zero stuck keys, and resizing the window *during* `RenderMode::Loading` cleanly recreates the swapchain for both scenes.
 
 **Exit Criteria:** `lu_level_transition` builds cleanly, passes 20+ back-to-back transitions with 0 Vulkan validation errors, flat VRAM usage, and smooth loading-screen frame pacing.
 
@@ -414,6 +414,6 @@ Currently, `UIButtonModule`, `UILabelModule`, `UITextInputModule`, `UIMultiLineT
 | **3** | **Full `EcsRequest` Resources** | Delete `AssetManager` & `Renderer::create*()` + `Register*`/`Unregister*` `EcsRequest`s + package free-lists + `DeferredDeletionQueue` + `Lu::Assets::*` |
 | **4** | **Twin `RenderScene`s** | `RenderScene` + `RenderSceneConfig` (`GameDefault` / `LoadingPreset`) + per-scene `VkDescriptorPool` + `recordUploadsOnly` |
 | **5** | **4-Thread Runtime** | `vkQueueMutex` + Active Render Thread + Background Render Worker + Game ECS Thread + Loading ECS Thread + atomic handoff |
-| **6** | **Transition Engine** | `OutOfEcsLambdas` + `ModeEnum` + 2-tick priming + `LoadingBarrier` GPU-ready handshake |
+| **6** | **Transition Engine** | `OutOfEcsLambdas` + `RenderMode` + 2-tick priming + `LoadingBarrier` GPU-ready handshake |
 | **7** | **Explicit Lifecycle & `App`** | Minimal `App().importModule<>().importLoadingModule<>().run()` + `LevelScope` + `AssetScope` + `LoadingProgress` + Physics/Nav resets |
 | **8** | **Validation & Demo** | `examples/main_level_transition.cpp` + 20-cycle ping-pong soak test + Vulkan validation & VRAM leak verification |
