@@ -67,12 +67,14 @@ namespace Lu
 
             Buffer(Buffer&& other) noexcept :
                 size(other.size),
-                vkBuffer(other.vkBuffer),
                 usage(other.usage),
+                vkBuffer(other.vkBuffer),
                 vmaAllocation(other.vmaAllocation),
-                vmaAllocationInfo(other.vmaAllocationInfo){
+                vmaAllocationInfo(other.vmaAllocationInfo),
+                address(other.address){
                 other.vkBuffer = nullptr;
                 other.vmaAllocation = nullptr;
+                other.address = 0;
             }
 
             Buffer& operator=(Buffer&& other) noexcept{
@@ -81,12 +83,14 @@ namespace Lu
                         vmaDestroyBuffer(vmaAllocator, vkBuffer, vmaAllocation);
                     }
                     size = other.size;
-                    vkBuffer = other.vkBuffer;
                     usage = other.usage;
+                    vkBuffer = other.vkBuffer;
                     vmaAllocation = other.vmaAllocation;
                     vmaAllocationInfo = other.vmaAllocationInfo;
+                    address = other.address;
                     other.vkBuffer = nullptr;
                     other.vmaAllocation = nullptr;
+                    other.address = 0;
                 }
                 return *this;
             }
@@ -276,32 +280,38 @@ namespace Lu
         template<typename T>
         class BufferGpu final : public IBufferResource {
         public:
-            explicit BufferGpu(uint32_t size, VkBufferUsageFlags usage, const void* pNext = nullptr)
-                : buffers(makeBuffers(size, usage, pNext)) {}
+            explicit BufferGpu(uint32_t size, VkBufferUsageFlags usage, const void* pNext = nullptr,
+                               uint32_t bufferCount = MAX_FRAMES_IN_FLIGHT)
+                : buffers(makeBuffers(size, usage, pNext, bufferCount)) {}
 
             BufferGpu(const BufferGpu&) = delete;
             BufferGpu& operator=(const BufferGpu&) = delete;
             BufferGpu(BufferGpu&&) noexcept = default;
             BufferGpu& operator=(BufferGpu&&) noexcept = default;
 
-            VkBuffer getVkBuffer(uint32_t frameIndex) const override { return buffers[frameIndex].vkBuffer; }
+            VkBuffer getVkBuffer(uint32_t frameIndex) const override {
+                return buffers[frameIndex % buffers.size()].vkBuffer;
+            }
             VkBufferUsageFlags getVkBufferUsage() const override { return buffers[0].usage; }
 
             VkDeviceAddress getVkDeviceAddress(uint32_t frameIndex) const {
-                return buffers[frameIndex].address;
+                return buffers[frameIndex % buffers.size()].address;
             }
             
             uint32_t getSize() const { return buffers[0].size; }
+            uint32_t getBufferCount() const { return static_cast<uint32_t>(buffers.size()); }
 
         private:
             static std::vector<Buffer<T>> makeBuffers(
                 uint32_t size,
                 VkBufferUsageFlags usage,
-                const void* pNext
+                const void* pNext,
+                uint32_t bufferCount
                 ) {
+                const uint32_t count = std::max(1u, bufferCount);
                 std::vector<Buffer<T>> buffers;
-                buffers.reserve(MAX_FRAMES_IN_FLIGHT);
-                for(uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; ++frame){
+                buffers.reserve(count);
+                for(uint32_t frame = 0; frame < count; ++frame){
                     buffers.emplace_back(size, usage, pNext);
                 }
                 return buffers;

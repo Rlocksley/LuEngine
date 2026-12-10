@@ -35,6 +35,8 @@ namespace Lu {
         void RenderScene::onSwapchainRecreated() {
             if (pkg) {
                 pkg->lights.onSwapchainRecreated();
+                pkg->multiMesh.onSwapchainRecreated();
+                pkg->volumetric.onSwapchainRecreated();
             }
         }
 
@@ -87,6 +89,9 @@ namespace Lu {
                     },
                     [&](EcsRequest::CreateMultiMesh& req) {
                         pendingMultiMeshCreates.push_back(std::move(req));
+                    },
+                    [&](const EcsRequest::UpdateMultiMeshParams& req) {
+                        p.multiMesh.updateMultiMeshParams(req.entity, req.params);
                     },
                     [&](const EcsRequest::DestroyMultiMesh& req) {
                         p.multiMesh.destroyMultiMesh(req.entity);
@@ -238,6 +243,9 @@ namespace Lu {
                     [&](const EcsRequest::RegisterTransparentMultiMeshPipe& req) {
                         p.multiMesh.createTransparentGraphicsPipeline(req.entity, req.config);
                     },
+                    [&](const EcsRequest::RegisterVolumetricMultiMeshPipe& req) {
+                        p.multiMesh.createVolumetricGraphicsPipeline(req.entity, req.config);
+                    },
                     [&](const EcsRequest::UnregisterMultiMeshPipe& req) {
                         p.multiMesh.destroyGraphicsPipeline(req.entity, frameIndex, deletionQueue);
                     },
@@ -276,26 +284,38 @@ namespace Lu {
             }
             if (descriptorWritesDirty[frameIndex]) {
                 p.mesh.updateDescriptorSetWrites(frameIndex);
+                p.multiMesh.updateDescriptorSetWrites(frameIndex);
                 p.skeleton.updateDescriptorSetWrites(frameIndex);
                 p.font.updateDescriptorSetWrites(frameIndex);
                 p.mesh2D.updateDescriptorSetWrites(frameIndex);
                 descriptorWritesDirty[frameIndex] = false;
             }
 
-            const size_t multiMeshBudget = flushAllMultiMesh
-                ? pendingMultiMeshCreates.size()
-                : (pendingMultiMeshCreates.empty() ? 0u : 1u);
-            for (size_t i = 0; i < multiMeshBudget && !pendingMultiMeshCreates.empty(); ++i) {
+            p.multiMesh.beginFrameUploads(frameIndex);
+
+            while (!pendingMultiMeshCreates.empty()) {
+                const auto& front = pendingMultiMeshCreates.front();
+                const uint32_t reqBytes = front.rawPayload.valid()
+                    ? static_cast<uint32_t>(front.rawPayload.byteSize())
+                    : static_cast<uint32_t>(front.instances.size() * Core::multiMeshInstanceStride(front.format));
+                if (reqBytes > p.multiMesh.remainingStagingBytes(frameIndex)) {
+                    break;
+                }
                 EcsRequest::CreateMultiMesh request = std::move(pendingMultiMeshCreates.front());
                 pendingMultiMeshCreates.pop_front();
                 p.multiMesh.createMultiMesh(
+                    frameIndex,
                     request.entity,
                     request.computePipe,
                     request.pipe,
                     p.transform.getTransformId(request.parent),
                     p.meshGeometry.getGeometryInfoId(request.mesh),
                     request.instances,
-                    request.cullSphere
+                    request.rawPayload,
+                    request.cullSphere,
+                    request.mode,
+                    request.format,
+                    p.texture
                 );
             }
 
@@ -306,6 +326,9 @@ namespace Lu {
 
             // Latest animated skeleton poses (triple buffer) -> staging buffer of this frame
             p.skeleton.updatePoses(frameIndex, bridge.skeletonPoseTripleBuffer);
+
+            // Latest CpuDynamic MultiMesh dirty-range patches -> staging buffer of this frame
+            p.multiMesh.updateCpuInstances(frameIndex, bridge.multiMeshCpuTripleBuffer);
 
             // Writes the Dirty Elements to the InstanceBuffer
             p.transform.collectDirty(frameIndex);
@@ -388,6 +411,7 @@ namespace Lu {
             // Render mesh depth for tile light culling
             beginDepthPrepass(frameIndex, cmd);
             p.mesh.depth(frameIndex, p.meshGeometry, cmd);
+            p.multiMesh.depth(frameIndex, p.meshGeometry, cmd);
             p.skeleton.depth(frameIndex, p.skeletonGeometry, cmd);
             endDepthPrepass(frameIndex, cmd);
 
@@ -400,9 +424,10 @@ namespace Lu {
                 p.mesh.hasTransparentPipelines() ||
                 p.multiMesh.hasTransparentPipelines() ||
                 p.skeleton.hasTransparentPipelines();
+            const bool hasVolumetric = p.multiMesh.hasVolumetricPipelines();
             const bool has2D = p.mesh2D.hasOpaqueMeshes() || p.transparent2D.hasDraws(frameIndex);
 
-            if (!hasTransparent3D) {
+            if (!hasTransparent3D && !hasVolumetric) {
                 beginRendering(cmd, false, false, true);
 
                 p.mesh.drawOpaque(frameIndex, p.meshGeometry, cmd);
@@ -417,28 +442,46 @@ namespace Lu {
 
                 endRendering(cmd);
             } else {
-                p.oit.ensureTargets();
+                if (hasTransparent3D) {
+                    p.oit.ensureTargets();
+                }
+                if (hasVolumetric) {
+                    p.volumetric.ensureTargets();
+                }
 
-                beginRendering(cmd, true, true, false);
+                beginRendering(cmd, true, hasTransparent3D, false);
                 p.mesh.drawOpaque(frameIndex, p.meshGeometry, cmd);
                 p.multiMesh.drawOpaque(frameIndex, p.meshGeometry, cmd);
                 p.skeleton.drawOpaque(frameIndex, p.skeletonGeometry, cmd);
                 vkCmdEndRendering(cmd.vkCommandBuffer);
 
-                const uint32_t imageIndex = swapchain.imageIndex;
-                p.oit.beginAccumulation(
-                    frameIndex,
-                    cmd,
-                    framebuffers.depthImages[imageIndex].vkImage,
-                    framebuffers.depthImages[imageIndex].vkImageView
-                );
-                p.mesh.drawTransparent(frameIndex, p.meshGeometry, cmd);
-                p.multiMesh.drawTransparent(frameIndex, p.meshGeometry, cmd);
-                p.skeleton.drawTransparent(frameIndex, p.skeletonGeometry, cmd);
-                p.oit.endAccumulation(frameIndex, cmd);
+                if (hasVolumetric) {
+                    p.volumetric.beginPass(frameIndex, cmd);
+                    p.multiMesh.drawVolumetric(frameIndex, p.meshGeometry, cmd);
+                    p.volumetric.endPass(frameIndex, cmd);
+                }
+
+                if (hasTransparent3D) {
+                    const uint32_t imageIndex = swapchain.imageIndex;
+                    p.oit.beginAccumulation(
+                        frameIndex,
+                        cmd,
+                        framebuffers.depthImages[imageIndex].vkImage,
+                        framebuffers.depthImages[imageIndex].vkImageView
+                    );
+                    p.mesh.drawTransparent(frameIndex, p.meshGeometry, cmd);
+                    p.multiMesh.drawTransparent(frameIndex, p.meshGeometry, cmd);
+                    p.skeleton.drawTransparent(frameIndex, p.skeletonGeometry, cmd);
+                    p.oit.endAccumulation(frameIndex, cmd);
+                }
 
                 beginCompositeRendering(cmd);
-                p.oit.composite(frameIndex, cmd);
+                if (hasVolumetric) {
+                    p.volumetric.composite(frameIndex, cmd);
+                }
+                if (hasTransparent3D) {
+                    p.oit.composite(frameIndex, cmd);
+                }
                 if (has2D) {
                     p.mesh2D.drawOpaque(frameIndex, p.mesh2DGeometry, cmd);
                     p.transparent2D.draw(frameIndex, p.mesh2DGeometry, p.mesh2D, p.font, cmd);
@@ -493,7 +536,8 @@ namespace Lu {
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                 VK_ACCESS_SHADER_READ_BIT
             );

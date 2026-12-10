@@ -34,6 +34,7 @@ namespace Lu{
             VkBlendFactor dstAlphaBlendFactor{VK_BLEND_FACTOR_ZERO};
             std::vector<VkPipelineColorBlendAttachmentState> colorBlendAttachments{};
             bool alphaToCoverageEnable{false};
+            bool dynamicViewportScissor{false};
         };
 
         template<typename Vertex>
@@ -46,6 +47,7 @@ namespace Lu{
                 void create(const VkPipelineLayout& pipelineLayout, const bool depthVertexMode, const InternalGraphicsPipelineConfig& config);
                 void createOpaque(const VkPipelineLayout& pipelineLayout, const GraphicsPipelineConfig& config);
                 void createTransparentWboit(const VkPipelineLayout& pipelineLayout, const TransparentGraphicsPipelineConfig& config);
+                void createVolumetric(const VkPipelineLayout& pipelineLayout, const VolumetricGraphicsPipelineConfig& config);
                 void createOpaque2D(const VkPipelineLayout& pipelineLayout, const Graphics2DPipelineConfig& config);
                 void createTransparent2D(const VkPipelineLayout& pipelineLayout, const TransparentGraphics2DPipelineConfig& config);
         };
@@ -107,6 +109,33 @@ namespace Lu{
             revealBlend.alphaBlendOp = VK_BLEND_OP_ADD;
 
             internal.colorBlendAttachments = {accumBlend, revealBlend};
+            create(pipelineLayout, false, internal);
+        }
+
+        template<typename Vertex>
+        void GraphicsPipeline<Vertex>::createVolumetric(
+            const VkPipelineLayout& pipelineLayout,
+            const VolumetricGraphicsPipelineConfig& config)
+        {
+            InternalGraphicsPipelineConfig internal{};
+            internal.vertexShader = config.vertexShader;
+            internal.fragmentShader = config.fragmentShader;
+            internal.topology = config.topology;
+            internal.polygonMode = config.polygonMode;
+            internal.cullMode = config.cullMode;
+            internal.frontFace = config.frontFace;
+            internal.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+            internal.depthTestEnable = false;
+            internal.depthWriteEnable = false;
+            internal.hasColorAttachments = true;
+            internal.colorAttachments = {VK_FORMAT_R16G16B16A16_SFLOAT};
+            internal.depthAttachmentFormat = VK_FORMAT_UNDEFINED;
+            internal.blendEnable = true;
+            internal.srcColorBlendFactor = config.srcColorBlendFactor;
+            internal.dstColorBlendFactor = config.dstColorBlendFactor;
+            internal.srcAlphaBlendFactor = config.srcAlphaBlendFactor;
+            internal.dstAlphaBlendFactor = config.dstAlphaBlendFactor;
+            internal.dynamicViewportScissor = true;
             create(pipelineLayout, false, internal);
         }
 
@@ -281,6 +310,15 @@ namespace Lu{
                 ? nullptr
                 : colorBlendAttachments.data();
 
+            std::array<VkDynamicState, 2> dynamicStates = {
+                VK_DYNAMIC_STATE_VIEWPORT,
+                VK_DYNAMIC_STATE_SCISSOR
+            };
+            VkPipelineDynamicStateCreateInfo dynamicStateCreateInfo{};
+            dynamicStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+            dynamicStateCreateInfo.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size());
+            dynamicStateCreateInfo.pDynamicStates = dynamicStates.data();
+
             VkGraphicsPipelineCreateInfo graphicsPipelineCreateInfo{};
             graphicsPipelineCreateInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
             graphicsPipelineCreateInfo.stageCount = static_cast<uint32_t>(shaderStages.size());
@@ -292,6 +330,7 @@ namespace Lu{
             graphicsPipelineCreateInfo.pMultisampleState = &multisampleStateCreateInfo;
             graphicsPipelineCreateInfo.pDepthStencilState = &depthStencilStateCreateInfo;
             graphicsPipelineCreateInfo.pColorBlendState = config.hasColorAttachments ? &colorBlendStateCreateInfo : nullptr;
+            graphicsPipelineCreateInfo.pDynamicState = config.dynamicViewportScissor ? &dynamicStateCreateInfo : nullptr;
             graphicsPipelineCreateInfo.layout = pipelineLayout;
             graphicsPipelineCreateInfo.pNext = &renderingInfo;
             graphicsPipelineCreateInfo.renderPass = VK_NULL_HANDLE;

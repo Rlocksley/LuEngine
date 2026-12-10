@@ -38,6 +38,28 @@ namespace Lu{
         VkCompareOp depthCompareOp{VK_COMPARE_OP_LESS};
     };
 
+    // Half-resolution volumetric 3D graphics pipeline configuration (SDF fire, smoke, glow, fog).
+    // Renders into the 1/2-res R16G16B16A16_SFLOAT target (1x MSAA, no depth attachment; shaders sample
+    // full-res SceneDepthMap at binding 8) and composites via depth-aware bilateral upsampling.
+    struct VolumetricGraphicsPipelineConfig{
+        std::string name;
+        uint32_t capacity{0};
+
+        std::string vertexShader;
+        std::string fragmentShader;
+
+        VkPrimitiveTopology topology{VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+        VkPolygonMode polygonMode{VK_POLYGON_MODE_FILL};
+        VkCullModeFlags cullMode{VK_CULL_MODE_NONE};
+        VkFrontFace frontFace{VK_FRONT_FACE_CLOCKWISE};
+        // Premultiplied "over" default: result = src.rgb + dst.rgb * (1 - src.a).
+        // Output alpha = 0 for purely additive glow/sparks, alpha > 0 for fire/smoke.
+        VkBlendFactor srcColorBlendFactor{VK_BLEND_FACTOR_ONE};
+        VkBlendFactor dstColorBlendFactor{VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA};
+        VkBlendFactor srcAlphaBlendFactor{VK_BLEND_FACTOR_ONE};
+        VkBlendFactor dstAlphaBlendFactor{VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA};
+    };
+
     // Non-transparent (opaque) 2D graphics pipeline configuration (Mesh2DPipe).
     // Always writes depth (when depthTestEnable is true) and disables color blending.
     // Supports alphaToCoverageEnable (with MSAA) for crisp, order-independent SDF edges.

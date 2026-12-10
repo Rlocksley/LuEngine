@@ -3,6 +3,7 @@
 #include "Channel.hpp"
 #include "instance/TransformInstance.hpp"
 #include "instance/SkeletonInstance.hpp"
+#include "instance/MultiMeshInstance.hpp"
 #include "Constant.hpp"
 #include <atomic>
 
@@ -43,6 +44,30 @@ namespace Lu{
         inline TripleBuffer<SkeletonPoseSnapshot>& GetSkeletonPoseTripleBuffer(){
             static TripleBuffer<SkeletonPoseSnapshot> poses;
             return poses;
+        }
+
+        // One ECS frame of dirty-range CPU MultiMesh updates (CpuDynamic mode).
+        // Supports any compact instance format (Full256, Particle64, Foliage48) as packed bytes.
+        struct MultiMeshCpuPatchHeader {
+            flecs::entity_t entity{0};
+            uint32_t dstByteOffset{0};
+            uint32_t srcByteOffset{0};
+            uint32_t byteSize{0};
+        };
+
+        struct MultiMeshCpuUpdateSnapshot {
+            std::vector<MultiMeshCpuPatchHeader> headers;
+            std::vector<std::byte> bytes;
+
+            void clear() {
+                headers.clear();
+                bytes.clear();
+            }
+        };
+
+        inline TripleBuffer<MultiMeshCpuUpdateSnapshot>& GetMultiMeshCpuTripleBuffer(){
+            static TripleBuffer<MultiMeshCpuUpdateSnapshot> patches;
+            return patches;
         }
     }
 }

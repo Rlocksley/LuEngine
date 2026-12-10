@@ -1,74 +1,32 @@
 #include "App.hpp"
+#include "ResourceHelpers.hpp"
 #include "Shape.hpp"
 #include "FlyingCamera.hpp"
+#include "FireVfxModule.hpp"
 #include "component/Material.hpp"
 #include "component/Mesh.hpp"
-#include "component/MultiMesh.hpp"
 #include "component/Transform.hpp"
 #include "component/TransformGpu.hpp"
+#include <cmath>
+#include <string>
 
 // =============================================================================
-// main5: AAA style fire particle system built from four MultiMeshes.
+// main5 (Phase 7): Constant-FPS Realistic SDF Fire Demo
 //
-// All four layers use the same geometry (Shape::Square), the same compute shader
-// (multi_mesh_fire_move.comp) and the same vertex shader (multi_mesh_fire.vert);
-// they differ in their particle `kind` and in their fragment shader:
+// Uses Lu::Module::FireVfx + Lu::Component::FireEmitter:
+//   * Single-proxy 1x-overdraw Volumetric SDF Flame Core (half-res volumetric pass
+//     + hardware 3D noise + full-res SceneDepthMap clamping + bilateral upsample)
+//   * GPU-simulated 64-byte ParticleInstance Smoke (overdraw-budgeted) & Sparks
+//   * Live flickering PointLights illuminating the logs and ground
 //
-//   Smoke  multi_mesh_fire_smoke.frag   dark puffs, lit orange from below
-//   Flame  multi_mesh_fire.frag         SDF flame tongues, temperature colours
-//   Spark  multi_mesh_fire_spark.frag   velocity-stretched, twinkling embers
-//   Glow   multi_mesh_fire_glow.frag    a few huge faint halos (fake bloom)
-//
-// Draw order in the engine == registration order of the MultiMesh pipelines, so
-// smoke is registered first (drawn first), the light emitting layers afterwards.
-//
+// Fly as close as you want — even straight INTO the flames — with flat, rock-solid FPS!
 // Controls: WASD + hold right mouse button (FlyingCamera).
-//
-// The per particle state lives inside the MultiMeshInstance (the instance buffer
-// is ping-ponged by the engine), see the slot table in multi_mesh_fire_move.comp.
-// The CPU only fills in the constant slots:
-//     material.texturesIds = (particle index, -1 => "spawn + pre-warm", kind, 0)
 // =============================================================================
 
-namespace FireKind {
-    constexpr int Flame = 0;
-    constexpr int Smoke = 1;
-    constexpr int Spark = 2;
-    constexpr int Glow  = 3;
-}
-
-struct FireModule {
-    // Creates one fire layer (a MultiMesh child of `parent`).
-    static void createLayer(flecs::world& world, flecs::entity parent, const char* name,
-                            int kind, uint32_t count, const glm::vec4& cullSphere,
-                            const char* graphicsPipe) {
-        std::vector<Lu::Component::MultiMeshInstance> instances;
-        instances.reserve(count);
-        for (uint32_t i = 0; i < count; ++i) {
-            Lu::Component::MultiMeshInstance instance{};
-            instance.transform.position = glm::vec3(0.0f);
-            instance.transform.scale = glm::vec3(0.001f);        // invisible until the first compute pass
-            //instance.material.texturesIds = glm::ivec4(static_cast<int>(i), -1, kind, 0);
-            instance.material.albedo = glm::vec4(1.0f);
-            instance.material.ambient = glm::vec4(0.0f);
-            instance.material.emission = glm::vec4(0.0f);        // age = 0, life = 0, seed = 0, clock = 0
-            instances.push_back(std::move(instance));
-        }
-
-        world.entity(name)
-            .child_of(parent)
-            .set(Lu::Component::MultiMesh{
-                world.lookup("Mesh::FireSquare"),
-                world.lookup("MultiMeshCompute::FireMove"),
-                world.lookup(graphicsPipe),
-                std::move(instances),
-                cullSphere       // xyz = centre (parent local), w = radius: the whole layer is culled with it
-            });
-    }
-
-    static void createLog(flecs::world& world, const std::string& name, float angle, float radius) {
-        const glm::vec3 position(radius * std::cos(angle), 0.30f, radius * std::sin(angle));
-        // long axis of the cube mesh is +Z: yaw it towards the centre and lean it up like a tepee
+struct FireDemoModule {
+    static void createLog(flecs::world& world, flecs::entity cubeMesh, flecs::entity meshPipe,
+                          const std::string& name, const glm::vec3& origin, float angle, float radius) {
+        const glm::vec3 position = origin + glm::vec3(radius * std::cos(angle), 0.30f, radius * std::sin(angle));
         const float yaw = std::atan2(-std::cos(angle), -std::sin(angle));
         const float lean = 0.85f;
 
@@ -84,25 +42,38 @@ struct FireModule {
         world.entity((name + "_Mesh").c_str())
             .child_of(parent)
             .set(Lu::Component::Mesh{
-                .mesh = world.lookup("Mesh::Cube"),
-                .pipeline = world.lookup("MeshPipe::Basic")
+                .mesh = cubeMesh,
+                .pipeline = meshPipe
             })
             .set(Lu::Component::Material{
-                .albedo = glm::vec4(0.10f, 0.055f, 0.03f, 1.0f),
-                .ambient = glm::vec4(0.01f, 0.008f, 0.006f, 1.0f),
-                .emission = glm::vec4(0.22f, 0.045f, 0.008f, 1.0f)   // glowing embers on the wood
+                .albedo = glm::vec4(0.16f, 0.09f, 0.05f, 1.0f),
+                .ambient = glm::vec4(0.015f, 0.01f, 0.008f, 1.0f),
+                .emission = glm::vec4(0.24f, 0.045f, 0.006f, 1.0f) // glowing embers on the wood
             });
     }
 
-    explicit FireModule(flecs::world& world) {
+    explicit FireDemoModule(flecs::world& world) {
         world.import<Lu::Module::FlyingCamera>();
+        world.import<Lu::Module::FireVfx>();
+
+        // Register opaque scene pipeline & cube mesh inside the module via EcsRequests.
+        const flecs::entity meshPipe = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
+            .name = "MeshPipe::Basic",
+            .capacity = 64,
+            .vertexShader = "shader/mesh_basic.vert.spv",
+            .fragmentShader = "shader/mesh_basic.frag.spv"
+        });
+
+        const flecs::entity cubeMesh = Lu::Assets::registerShape(
+            world, "Mesh::Cube",
+            Lu::Shape::Cube{.halfSize = glm::vec3(0.5f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)});
 
         world.entity("Camera")
             .set(Lu::Component::FlyingCamera{
-                .position = glm::vec3(0.0f, 1.6f, 5.0f),
+                .position = glm::vec3(0.0f, 1.7f, 5.2f),
                 .angle = Lu::Component::FlyingCamera::lookAt(
-                    glm::vec3(0.0f, 1.6f, 5.0f), glm::vec3(0.0f, 1.1f, 0.0f)),
-                .speed = 4.0f,
+                    glm::vec3(0.0f, 1.7f, 5.2f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                .speed = 4.5f,
                 .rotationSpeed = 0.005f,
                 .fov = glm::radians(65.0f),
                 .nearClip = 0.05f,
@@ -110,90 +81,111 @@ struct FireModule {
             })
             .add<Lu::Component::Transform>();
 
-        // ---- ground -----------------------------------------------------------
+        // ---- Ground ---------------------------------------------------------
         {
             Lu::Component::Transform t{};
             t.position = glm::vec3(0.0f, -0.05f, 0.0f);
-            t.scale = glm::vec3(30.0f, 0.1f, 30.0f);
+            t.scale = glm::vec3(36.0f, 0.1f, 36.0f);
             const auto ground = world.entity("Ground")
                 .set<Lu::Component::Transform>(t)
                 .add<Lu::Component::TransformGpu>();
             world.entity("GroundMesh")
                 .child_of(ground)
-                .set(Lu::Component::Mesh{
-                    .mesh = world.lookup("Mesh::Cube"),
-                    .pipeline = world.lookup("MeshPipe::Basic")
-                })
+                .set(Lu::Component::Mesh{.mesh = cubeMesh, .pipeline = meshPipe})
                 .set(Lu::Component::Material{
-                    .albedo = glm::vec4(0.035f, 0.03f, 0.025f, 1.0f),
-                    .ambient = glm::vec4(0.004f, 0.004f, 0.005f, 1.0f)
+                    .albedo = glm::vec4(0.10f, 0.09f, 0.075f, 1.0f),
+                    .ambient = glm::vec4(0.008f, 0.008f, 0.010f, 1.0f)
                 });
         }
 
-        // ---- logs -------------------------------------------------------------
+        // ---- Main Campfire (center) -----------------------------------------
         constexpr int logCount = 6;
         for (int i = 0; i < logCount; ++i) {
-            createLog(world, "Log_" + std::to_string(i),
-                      6.2831853f * static_cast<float>(i) / logCount + 0.3f, 0.55f);
+            createLog(world, cubeMesh, meshPipe, "Log_" + std::to_string(i),
+                      glm::vec3(0.0f), 6.2831853f * static_cast<float>(i) / logCount + 0.3f, 0.55f);
         }
 
-        // ---- the fire -----------------------------------------------------------
-        // The parent places (and may move / rotate / scale) the whole fire. Noise is
-        // evaluated in the parent's local space, so the flames travel with it.
-        const auto fire = world.entity("Fire")
+        world.entity("Campfire")
             .set<Lu::Component::Transform>({})
-            .add<Lu::Component::TransformGpu>();
+            .add<Lu::Component::TransformGpu>()
+            .set(Lu::Component::FireEmitter{
+                .preset = Lu::FirePreset::Campfire,
+                .scale = 1.0f,
+                .intensity = 1.25f,
+                .smokeCount = 72,
+                .sparkCount = 64,
+                .enablePointLight = true,
+                .seed = 0.1f
+            });
 
-        //                                      kind              count  cullSphere (local)          pipeline
-        createLayer(world, fire, "FireSmoke", FireKind::Smoke, 160, {0.0f, 2.5f, 0.0f, 5.0f}, "MultiMeshPipe::FireSmoke");
-        createLayer(world, fire, "FireFlame", FireKind::Flame, 160, {0.0f, 1.0f, 0.0f, 2.6f}, "MultiMeshPipe::FireFlame");
-        createLayer(world, fire, "FireSpark", FireKind::Spark,  50, {0.0f, 2.0f, 0.0f, 5.0f}, "MultiMeshPipe::FireSpark");
-        createLayer(world, fire, "FireGlow",  FireKind::Glow,    14, {0.0f, 0.8f, 0.0f, 3.5f}, "MultiMeshPipe::FireGlow");
+        // ---- Secondary Torch (left) -----------------------------------------
+        {
+            Lu::Component::Transform postT{};
+            postT.position = glm::vec3(-3.2f, 0.75f, -0.8f);
+            postT.scale = glm::vec3(0.14f, 1.5f, 0.14f);
+            const auto post = world.entity("TorchPost")
+                .set(postT)
+                .add<Lu::Component::TransformGpu>();
+            world.entity("TorchPostMesh")
+                .child_of(post)
+                .set(Lu::Component::Mesh{.mesh = cubeMesh, .pipeline = meshPipe})
+                .set(Lu::Component::Material{
+                    .albedo = glm::vec4(0.14f, 0.09f, 0.05f, 1.0f),
+                    .ambient = glm::vec4(0.01f, 0.008f, 0.006f, 1.0f)
+                });
+
+            Lu::Component::Transform torchT{};
+            torchT.position = glm::vec3(-3.2f, 1.48f, -0.8f);
+            world.entity("TorchFire")
+                .set(torchT)
+                .add<Lu::Component::TransformGpu>()
+                .set(Lu::Component::FireEmitter{
+                    .preset = Lu::FirePreset::Torch,
+                    .scale = 1.0f,
+                    .intensity = 1.2f,
+                    .smokeCount = 32,
+                    .sparkCount = 28,
+                    .enablePointLight = true,
+                    .seed = 3.7f
+                });
+        }
+
+        // ---- Magic Blue Brazier (right) -------------------------------------
+        {
+            Lu::Component::Transform pedT{};
+            pedT.position = glm::vec3(3.2f, 0.35f, -0.8f);
+            pedT.scale = glm::vec3(0.75f, 0.7f, 0.75f);
+            const auto ped = world.entity("BrazierBase")
+                .set(pedT)
+                .add<Lu::Component::TransformGpu>();
+            world.entity("BrazierBaseMesh")
+                .child_of(ped)
+                .set(Lu::Component::Mesh{.mesh = cubeMesh, .pipeline = meshPipe})
+                .set(Lu::Component::Material{
+                    .albedo = glm::vec4(0.14f, 0.15f, 0.18f, 1.0f),
+                    .ambient = glm::vec4(0.01f, 0.012f, 0.018f, 1.0f)
+                });
+
+            Lu::Component::Transform magicT{};
+            magicT.position = glm::vec3(3.2f, 0.70f, -0.8f);
+            world.entity("MagicBrazierFire")
+                .set(magicT)
+                .add<Lu::Component::TransformGpu>()
+                .set(Lu::Component::FireEmitter{
+                    .preset = Lu::FirePreset::MagicBlue,
+                    .scale = 0.9f,
+                    .intensity = 1.3f,
+                    .smokeCount = 40,
+                    .sparkCount = 40,
+                    .enablePointLight = true,
+                    .seed = 8.4f
+                });
+        }
     }
 };
 
-// Premultiplied alpha blending (see GraphicsPipelineConfig):
-//   result = src.rgb + dst.rgb * (1 - src.a)
-// src.a = 0  -> purely additive light (sparks, glow)
-// src.a = a  -> "over" with emitted light (flames, smoke)
-// Depth is tested against the opaque scene but not written, quads are two sided.
-static Lu::GraphicsPipelineConfig firePipe(const char* name, const char* fragmentShader) {
-    Lu::GraphicsPipelineConfig config{};
-    config.name = name;
-    config.capacity = Lu::Core::MAX_MULTI_MESH_INSTANCES;
-    config.vertexShader = "shader/multi_mesh_fire.vert.spv";
-    config.fragmentShader = fragmentShader;
-    config.cullMode = VK_CULL_MODE_NONE;
-    config.depthTestEnable = true;
-    config.depthWriteEnable = false;
-    config.blendEnable = true;
-    config.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-    config.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    return config;
-}
-
 int main() {
-    Lu::App("LuEngine Fire", false, 1600, 1000)
-        // opaque scene
-        .registerMeshPipe(Lu::GraphicsPipelineConfig{
-            .name = "MeshPipe::Basic",
-            .capacity = 64,
-            .vertexShader = "shader/mesh_basic.vert.spv",
-            .fragmentShader = "shader/mesh_basic.frag.spv"
-        })
-        // fire layers: registration order == draw order (back to front)
-        .registerMultiMeshPipe(firePipe("MultiMeshPipe::FireSmoke", "shader/multi_mesh_fire_smoke.frag.spv"))
-        .registerMultiMeshPipe(firePipe("MultiMeshPipe::FireFlame", "shader/multi_mesh_fire.frag.spv"))
-        .registerMultiMeshPipe(firePipe("MultiMeshPipe::FireSpark", "shader/multi_mesh_fire_spark.frag.spv"))
-        .registerMultiMeshPipe(firePipe("MultiMeshPipe::FireGlow",  "shader/multi_mesh_fire_glow.frag.spv"))
-        // one compute shader moves all four layers (particle kind is stored per instance)
-        .registerMultiMeshComputePipe(Lu::ComputePipelineConfig{
-            .name = "MultiMeshCompute::FireMove",
-            .computeShader = "shader/multi_mesh_fire_move.comp.spv"
-        })
-        // geometry
-        .registerShape("Mesh::FireSquare", Lu::Shape::Square{.halfSize = 0.5f, .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
-        .registerShape("Mesh::Cube", Lu::Shape::Cube{.halfSize = glm::vec3(0.5f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)})
-        .importModule<FireModule>()
+    Lu::App("LuEngine Phase 7 - Constant-FPS Volumetric SDF Fire", false, 1600, 1000)
+        .importModule<FireDemoModule>()
         .run();
 }

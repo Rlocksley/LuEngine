@@ -1,0 +1,215 @@
+#version 460
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+// =============================================================================
+// multi_mesh_particle_fire.comp
+//
+// 64-wide GPU compute simulation for compact 64-byte ParticleInstance (Smoke & Sparks).
+// Uses hardware 3D noise (binding 2) and MultiMeshParams (binding 1) — zero Material
+// slot abuse!
+//
+// ParticleInstance (64 B):
+//   posSize        = (localPos.xyz, currentSize)
+//   velRoll        = (velocity.xyz, rollAngle)
+//   ageLifeSeedClk = (age, life, seed, clock)
+//   colorFlags     = (tint.rgb, brightness)
+//
+// MultiMeshParams:
+//   params[0] = (emitterRadius, riseSpeed, turbStrength, windStrength)
+//   params[1] = (sizeMin, sizeMax, lifeMin, lifeMax)
+//   params[2] = (spawnYMin, spawnYMax, kind [1=smoke, 2=spark], stretch)
+//   params[3] = (tint.rgb, baseBrightness)
+// =============================================================================
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct ParticleInstance {
+    vec4 posSize;
+    vec4 velRoll;
+    vec4 ageLifeSeedClk;
+    vec4 colorFlags;
+};
+
+struct MultiMesh {
+    uint transformId;
+    uint computePipeId;
+    uint pipelineId;
+    uint meshInfoId;
+    uint size;
+    uint valid;
+    uint mode;
+    uint format;
+    uint64_t meshInstanceBufferAddress[2];
+    vec4 cullSphere;
+};
+
+struct MultiMeshParams {
+    vec4 params[8];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer ParticleInstanceBuffer {
+    ParticleInstance values[];
+};
+
+layout(set = 0, binding = 0, std430) readonly buffer MultiMeshBuffer {
+    MultiMesh values[];
+} multiMeshes;
+
+layout(set = 0, binding = 1, std430) readonly buffer MultiMeshParamsBuffer {
+    MultiMeshParams values[];
+} multiMeshParams;
+
+layout(set = 0, binding = 2) uniform sampler3D noise3D;
+
+layout(push_constant) uniform MultiMeshDispatchData {
+    uint multiMeshId;
+    uint transformBufferLength;
+    float deltaTime;
+} pc;
+
+uint pcgHash(uint x) {
+    uint state = x * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float rand01(inout uint s) {
+    s = pcgHash(s);
+    return float(s) * (1.0 / 4294967296.0);
+}
+
+vec3 windAt(float clock) {
+    return vec3(
+        sin(clock * 0.63) + 0.6 * sin(clock * 1.71 + 1.3),
+        0.0,
+        0.5 * sin(clock * 0.41 + 0.7) + 0.3 * sin(clock * 1.37)
+    );
+}
+
+// Fast 3D turbulence vector from 2 hardware trilinear 3D noise fetches!
+vec3 sampleTurb(vec3 p) {
+    vec4 a = texture(noise3D, p);
+    vec4 b = texture(noise3D, p + vec3(0.37, 0.71, 0.19));
+    return (vec3(a.r - b.g, a.g - b.b, a.b - b.r)) * 2.2;
+}
+
+void spawnParticle(inout ParticleInstance inst, uint idx, uint cycle, MultiMeshParams mp) {
+    float emitterR = max(mp.params[0].x, 0.10);
+    float rise     = mp.params[0].y;
+    float lifeMin  = max(mp.params[1].z, 0.25);
+    float lifeMax  = max(mp.params[1].w, lifeMin + 0.1);
+    float yMin     = mp.params[2].x;
+    float yMax     = mp.params[2].y;
+    int   kind     = int(mp.params[2].z + 0.5);
+    vec3  baseTint = mp.params[3].rgb;
+    float baseBri  = max(mp.params[3].w, 0.1);
+
+    uint s = pcgHash(idx * 0x9E3779B1u ^ pcgHash(cycle * 0x85EBCA6Bu + uint(kind) * 0xC2B2AE35u + 12345u));
+    float u0 = rand01(s), u1 = rand01(s), u2 = rand01(s), u3 = rand01(s);
+    float u4 = rand01(s), u5 = rand01(s), u6 = rand01(s), u7 = rand01(s);
+
+    float r = emitterR * sqrt(u0);
+    float th = 6.2831853 * u1;
+    vec3 pos = vec3(r * cos(th), mix(yMin, yMax, u2), r * sin(th));
+
+    float life = (kind == 2) ? mix(lifeMin, lifeMax, u3 * u3) : mix(lifeMin, lifeMax, u3);
+    float spread = (kind == 2) ? 1.15 : 0.28;
+    vec3 vel = vec3((u4 - 0.5) * spread, rise * mix(0.65, 1.30, u5), (u6 - 0.5) * spread);
+
+    inst.posSize.xyz = pos;
+    inst.velRoll = vec4(vel, (kind == 1) ? u7 * 6.2831853 : 0.0);
+    inst.ageLifeSeedClk.x = 0.0;
+    inst.ageLifeSeedClk.y = life;
+    inst.ageLifeSeedClk.z = rand01(s);
+    inst.colorFlags = vec4(baseTint * mix(0.75, 1.25, u7), baseBri * mix(0.70, 1.30, u6));
+}
+
+void integrateParticle(inout ParticleInstance inst, float dt, MultiMeshParams mp) {
+    float rise     = mp.params[0].y;
+    float turbAmp  = mp.params[0].z;
+    float windAmp  = mp.params[0].w;
+    int   kind     = int(mp.params[2].z + 0.5);
+
+    float age   = inst.ageLifeSeedClk.x;
+    float life  = max(inst.ageLifeSeedClk.y, 1e-3);
+    float seed  = inst.ageLifeSeedClk.z;
+    float clock = inst.ageLifeSeedClk.w;
+    float a     = clamp(age / life, 0.0, 1.0);
+
+    vec3 pos = inst.posSize.xyz;
+    vec3 vel = inst.velRoll.xyz;
+    float relax = (kind == 2) ? 1.6 : 1.3;
+
+    vec3 turb = sampleTurb(pos * ((kind == 2) ? 0.35 : 0.16) + vec3(0.0, -clock * ((kind == 2) ? 0.35 : 0.12), 0.0)) * turbAmp;
+    vec3 target;
+    if (kind == 2) {
+        // Sparks: buoyant burst then gentle gravity drag + swirl
+        target = vec3(0.0, rise * (1.0 - 0.72 * a) - 0.85 * a * a, 0.0)
+               + turb + windAt(clock) * (windAmp * (0.4 + a));
+    } else {
+        // Smoke: rising billowing column
+        target = vec3(0.0, rise * (1.0 - 0.35 * a), 0.0)
+               + turb * (0.4 + a) + windAt(clock) * (windAmp * (0.3 + a));
+        inst.velRoll.w += (seed * 2.0 - 1.0) * 0.55 * dt;
+    }
+
+    vel += (target - vel) * (1.0 - exp(-relax * dt));
+    pos += vel * dt;
+
+    inst.posSize.xyz = pos;
+    inst.velRoll.xyz = vel;
+    inst.ageLifeSeedClk.x = age + dt;
+    inst.ageLifeSeedClk.w = clock + dt;
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.transformBufferLength) {
+        return;
+    }
+
+    MultiMesh mesh = multiMeshes.values[pc.multiMeshId];
+    if (mesh.valid == 0u) {
+        return;
+    }
+
+    MultiMeshParams mp = multiMeshParams.values[pc.multiMeshId];
+    ParticleInstanceBuffer bufIn  = ParticleInstanceBuffer(mesh.meshInstanceBufferAddress[0]);
+    ParticleInstanceBuffer bufOut = ParticleInstanceBuffer(mesh.meshInstanceBufferAddress[1]);
+
+    ParticleInstance inst = bufIn.values[idx];
+    float dt = clamp(pc.deltaTime, 0.0, 0.05);
+
+    // Uninitialized sentinel: life <= 0 triggers one-time steady-state pre-warm!
+    if (inst.ageLifeSeedClk.y <= 0.0) {
+        inst.ageLifeSeedClk.w = 0.0;
+        spawnParticle(inst, idx, 0u, mp);
+        uint s = pcgHash(idx * 2654435761u + 77u);
+        float targetAge = rand01(s) * inst.ageLifeSeedClk.y;
+        int steps = clamp(int(ceil(targetAge / 0.06)), 1, 80);
+        float h = targetAge / float(steps);
+        inst.ageLifeSeedClk.w = -targetAge;
+        for (int i = 0; i < steps; ++i) {
+            integrateParticle(inst, h, mp);
+        }
+        inst.ageLifeSeedClk.w = 0.0;
+    } else {
+        integrateParticle(inst, dt, mp);
+        if (inst.ageLifeSeedClk.x >= inst.ageLifeSeedClk.y) {
+            uint cycle = uint(max(inst.ageLifeSeedClk.w * 7.0, 1.0)) + idx;
+            spawnParticle(inst, idx, cycle, mp);
+        }
+    }
+
+    // Size over life curve
+    float a = clamp(inst.ageLifeSeedClk.x / max(inst.ageLifeSeedClk.y, 1e-3), 0.0, 1.0);
+    float sizeBase = mix(mp.params[1].x, mp.params[1].y, inst.ageLifeSeedClk.z);
+    int kind = int(mp.params[2].z + 0.5);
+    float size = (kind == 2)
+        ? sizeBase * (1.0 - 0.55 * a * a)          // sparks shrink as they cool
+        : sizeBase * (0.45 + 1.75 * sqrt(a));      // smoke puffs expand as they rise
+    inst.posSize.w = max(size, 0.005);
+
+    bufOut.values[idx] = inst;
+}

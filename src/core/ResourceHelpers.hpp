@@ -103,6 +103,15 @@ namespace Lu {
             return pipe;
         }
 
+        inline flecs::entity registerVolumetricMultiMeshPipe(flecs::world& world, const VolumetricGraphicsPipelineConfig& config) {
+            ScopedRootScope root(world);
+            LU_ASSERT(!config.name.empty(), "Assets", "registerVolumetricMultiMeshPipe", "VolumetricGraphicsPipelineConfig needs a name.");
+            if (const auto existing = world.lookup(config.name.c_str())) return existing;
+            const flecs::entity pipe = world.entity(config.name.c_str());
+            GetChannel(world).send(EcsRequest::RegisterVolumetricMultiMeshPipe{pipe.id(), config});
+            return pipe;
+        }
+
         inline void unregisterMultiMeshPipe(flecs::world& world, const std::string& name) {
             ScopedRootScope root(world);
             const flecs::entity pipe = world.lookup(name.c_str());

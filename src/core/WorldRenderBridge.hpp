@@ -81,6 +81,7 @@ namespace Lu {
             TripleBuffer<std::vector<EcsRequest::UpdateMeshTransform>> meshTransformTripleBuffer{};
             TripleBuffer<std::vector<EcsRequest::UpdateTransform2D>> transform2DTripleBuffer{};
             TripleBuffer<SkeletonPoseSnapshot> skeletonPoseTripleBuffer{};
+            TripleBuffer<MultiMeshCpuUpdateSnapshot> multiMeshCpuTripleBuffer{};
             AnimationLibrary animationLibrary{};
             FontMetricsRegistry fontMetrics{};
             InputChannel inputChannel{};

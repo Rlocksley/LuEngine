@@ -93,6 +93,14 @@ namespace Lu{
             flecs::entity_t pipe;
             glm::vec4 cullSphere;
             std::vector<Component::MultiMeshInstance> instances;
+            Core::MultiMeshRawPayload rawPayload{};
+            Component::MultiMeshMode mode{Component::MultiMeshMode::Static};
+            Component::MultiMeshInstanceFormat format{Component::MultiMeshInstanceFormat::Full256};
+        };
+
+        struct UpdateMultiMeshParams{
+            flecs::entity_t entity;
+            Core::MultiMeshParams params;
         };
 
         struct DestroyMultiMesh{
@@ -264,6 +272,7 @@ namespace Lu{
 
         struct RegisterMultiMeshPipe { flecs::entity_t entity; GraphicsPipelineConfig config; };
         struct RegisterTransparentMultiMeshPipe { flecs::entity_t entity; TransparentGraphicsPipelineConfig config; };
+        struct RegisterVolumetricMultiMeshPipe { flecs::entity_t entity; VolumetricGraphicsPipelineConfig config; };
         struct UnregisterMultiMeshPipe { flecs::entity_t entity; };
 
         struct RegisterMultiMeshComputePipe { flecs::entity_t entity; ComputePipelineConfig config; };
@@ -281,7 +290,7 @@ namespace Lu{
 
         using EcsRequest = std::variant<
             CreateTransform, DestroyTransform, CreateMeshTransform, DestroyMeshTransform,
-            CreateMesh, DestroyMesh, CreateMultiMesh, DestroyMultiMesh,
+            CreateMesh, DestroyMesh, CreateMultiMesh, UpdateMultiMeshParams, DestroyMultiMesh,
             CreateLight, DestroyLight, UpdateCamera,
             CreateSkeleton, DestroySkeleton, CreateSkeletonMesh, DestroySkeletonMesh,
             CreateTransform2D, UpdateTransform2D, DestroyTransform2D,
@@ -295,7 +304,7 @@ namespace Lu{
             RegisterFont, UnregisterFont,
             RegisterMeshPipe, RegisterTransparentMeshPipe, UnregisterMeshPipe,
             RegisterSkeletonPipe, RegisterTransparentSkeletonPipe, UnregisterSkeletonPipe,
-            RegisterMultiMeshPipe, RegisterTransparentMultiMeshPipe, UnregisterMultiMeshPipe,
+            RegisterMultiMeshPipe, RegisterTransparentMultiMeshPipe, RegisterVolumetricMultiMeshPipe, UnregisterMultiMeshPipe,
             RegisterMultiMeshComputePipe, UnregisterMultiMeshComputePipe,
             RegisterMesh2DPipe, RegisterTransparentMesh2DPipe, UnregisterMesh2DPipe,
             RegisterFontPipe, UnregisterFontPipe,

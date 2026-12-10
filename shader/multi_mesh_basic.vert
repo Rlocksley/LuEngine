@@ -15,6 +15,9 @@ layout(location = 3) flat out vec4 outMaterialAlbedo;
 layout(location = 4) flat out vec4 outMaterialAmbient;
 layout(location = 5) out vec3 outWorldPos;
 layout(location = 6) flat out vec4 outMaterialEmission;
+layout(location = 7) flat out uvec4 outTextureIds;
+layout(location = 8) flat out uint outEmissionTextureId;
+layout(location = 9) flat out vec2 outRoughnessMetallic;
 
 struct Transform {
     mat4 model;
@@ -25,13 +28,13 @@ struct Transform {
 };
 
 struct Material {
-    ivec4 texturesIds;
+    uvec4 texturesIds;
     vec4 albedo;
     vec4 ambient;
     vec4 emission;
     float roughness;
     float metallic;
-    uint pad0;
+    uint emissionTextureId;
     uint pad1;
 };
 
@@ -47,8 +50,8 @@ struct MultiMesh {
     uint meshInfoId;
     uint size;
     uint valid;
-    uint _pad0;
-    uint _pad1;
+    uint mode;
+    uint format;
     uint64_t meshInstanceBufferAddress[2];
     vec4 cullSphere;
 };
@@ -59,15 +62,15 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Me
 
 layout(set = 0, binding = 0) uniform CameraBuffer {
     vec4 frustumPlanes[6];
-    mat4 projection;       // Projection matrix
-    mat4 view;             // View matrix (world → view)
+    mat4 projection;
+    mat4 view;
     mat4 viewProjection;
-    mat4 inverseProjection;// Inverse of projection
+    mat4 inverseProjection;
     vec4 camPos;
     vec4 camDir;
-    vec2 screenSize;       // Width, height in pixels
-    float nearClip;        // Near plane distance
-    float farClip;         // Far plane distance
+    vec2 screenSize;
+    float nearClip;
+    float farClip;
     float deltaTime;
     float time;
 } camera;
@@ -98,4 +101,7 @@ void main() {
     outMaterialAmbient = instance.material.ambient;
     outWorldPos = worldPosition.xyz;
     outMaterialEmission = instance.material.emission;
+    outTextureIds = instance.material.texturesIds;
+    outEmissionTextureId = instance.material.emissionTextureId;
+    outRoughnessMetallic = vec2(instance.material.roughness, instance.material.metallic);
 }

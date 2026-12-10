@@ -10,18 +10,17 @@ namespace Lu{
         const uint32_t MAX_VERTICES_PER_MESH = 1024 * 512;
         const uint32_t MAX_INDICES_PER_MESH = 1024 * 512;
         const uint32_t MAX_ECS_REQUESTS_PROCESSED_PER_FRAME = 1024 * 256; 
-        const uint32_t MAX_ECS_REQUEST_CREATE_MULTI_MESH_PER_FRAME = 5;
+        const uint32_t MAX_ECS_REQUEST_CREATE_MULTI_MESH_PER_FRAME = 64;
         const uint32_t MAX_TRANSFORMS = 1024 * 256;
         const uint32_t MAX_MESHES = 1024 * 256;
         const uint32_t MAX_MULTI_MESHES = 1024 * 2;
         const uint32_t MAX_MESH_PIPELINES = 256;
         const uint32_t MAX_MULTI_MESH_PIPELINES = 256;
         const uint32_t MAX_MULTI_MESH_COMPUTE_PIPELINES = 256;
-        const uint32_t MAX_MULTI_MESH_INSTANCES = 10000;
-        const uint32_t MAX_MULTI_MESH_UPLOAD_INSTANCES =
-                        MAX_MULTI_MESH_INSTANCES * 
-                        MAX_ECS_REQUEST_CREATE_MULTI_MESH_PER_FRAME * //check if this is correct 
-                        MAX_FRAMES_IN_FLIGHT;
+        const uint32_t MAX_MULTI_MESH_INSTANCES = 100000;
+        const uint32_t MAX_MULTI_MESH_STAGING_INSTANCES = 65536;
+        const uint32_t MAX_MULTI_MESH_STAGING_BYTES = 16 * 1024 * 1024; // 16 MB per frame-in-flight
+        const uint32_t MAX_MULTI_MESH_UPLOAD_INSTANCES = MAX_MULTI_MESH_STAGING_INSTANCES;
         const uint32_t MAX_TEXTURES = 256;
         const uint32_t MAX_LIGHTS = 1024;
 

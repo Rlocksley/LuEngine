@@ -207,6 +207,11 @@ namespace Lu{
             return *this;
         }
 
+        App& registerVolumetricMultiMeshPipe(const VolumetricGraphicsPipelineConfig& config){
+            Assets::registerVolumetricMultiMeshPipe(*world, config);
+            return *this;
+        }
+
         App& registerMultiMeshComputePipe(const ComputePipelineConfig& config){
             Assets::registerMultiMeshComputePipe(*world, config);
             return *this;

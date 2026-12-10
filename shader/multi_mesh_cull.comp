@@ -19,10 +19,14 @@ struct MultiMesh {
     uint meshInfoId;
     uint size;
     uint valid;
-    uint _pad0;
-    uint _pad1;
+    uint mode;
+    uint format;
     uint64_t meshInstanceBufferAddress[2];
     vec4 cullSphere;
+};
+
+struct MultiMeshParams {
+    vec4 params[8];
 };
 
 struct IndirectDispatch {
@@ -44,15 +48,15 @@ struct DrawIndexedIndirectCommand {
 
 layout(set = 0, binding = 0) uniform CameraBuffer {
     vec4 frustumPlanes[6];
-    mat4 projection;       // Projection matrix
-    mat4 view;             // View matrix (world → view)
+    mat4 projection;
+    mat4 view;
     mat4 viewProjection;
-    mat4 inverseProjection;// Inverse of projection
+    mat4 inverseProjection;
     vec4 camPos;
     vec4 camDir;
-    vec2 screenSize;       // Width, height in pixels
-    float nearClip;        // Near plane distance
-    float farClip;         // Far plane distance
+    vec2 screenSize;
+    float nearClip;
+    float farClip;
     float deltaTime;
     float time;
 } camera;
@@ -72,6 +76,19 @@ layout(set = 0, binding = 3, std430) buffer DispatchBuffer {
 layout(set = 0, binding = 4, std430) buffer DrawBuffer {
     DrawIndexedIndirectCommand commands[];
 } drawBuffers[];
+
+layout(set = 0, binding = 5, std430) readonly buffer MultiMeshParamsBuffer {
+    MultiMeshParams values[];
+} multiMeshParams;
+
+// Per-MultiMesh dynamic cull output:
+//   x = activeRatio (activeDrawCount / mesh.size)
+//   y = compensation (mesh.size / max(activeDrawCount, 1)) -> opacity boost or width boost
+//   z = projectedCoverage (worldRadius / max(distToCenter, 0.1))
+//   w = distToSurface (max(0, distToCenter - worldRadius))
+layout(set = 0, binding = 6, std430) writeonly buffer MultiMeshCullStateBuffer {
+    vec4 values[];
+} cullStates;
 
 layout(push_constant) uniform CullPushConstants {
     uint multiMeshCount;
@@ -101,15 +118,58 @@ void main() {
     Transform parent = parentTransforms.values[mesh.transformId];
     vec3 worldCenter = (parent.model * vec4(mesh.cullSphere.xyz, 1.0)).xyz;
     float maxScale = max(max(abs(parent.scale.x), abs(parent.scale.y)), abs(parent.scale.z));
-    bool visible = mesh.size > 0u && isVisible(vec4(worldCenter, mesh.cullSphere.w * maxScale));
+    float worldRadius = mesh.cullSphere.w * maxScale;
 
+    float distToCenter = length(worldCenter - camera.camPos.xyz);
+    float distToSurface = max(0.0, distToCenter - worldRadius);
+    float projectedCoverage = clamp(worldRadius / max(distToCenter, 0.1), 0.0, 2.0);
+
+    // Optional cull / thinning / overdraw-budget config in params[7] (defaults to all 0 = pure frustum cull).
+    vec4 cullCfg = multiMeshParams.values[id].params[7];
+    float maxDrawDist = cullCfg.x;
+    float thinStartOrMode = cullCfg.y;
+    float minFracOrK = cullCfg.z;
+    uint minInstances = uint(max(cullCfg.w, 1.0));
+
+    bool visible = mesh.size > 0u && isVisible(vec4(worldCenter, worldRadius));
+    if (visible && maxDrawDist > 0.0 && distToSurface > maxDrawDist) {
+        visible = false;
+    }
+
+    const uint INVALID_COMPUTE_PIPE = 0xFFFFFFFFu;
     if (visible) {
-        dispatchBuffers[nonuniformEXT(mesh.computePipeId)].commands[id] =
-            IndirectDispatch(id, mesh.size, pc.deltaTime, mesh.size, 1u, 1u);
-        drawBuffers[nonuniformEXT(mesh.pipelineId)].commands[id].instanceCount = mesh.size;
+        uint activeDrawCount = mesh.size;
+
+        if (thinStartOrMode > 0.0 && maxDrawDist > thinStartOrMode) {
+            // Distance density thinning for shuffled static foliage chunks (0 per-instance compute).
+            float minFrac = (minFracOrK > 0.0) ? clamp(minFracOrK, 0.05, 1.0) : 0.20;
+            float t = clamp((distToSurface - thinStartOrMode) / (maxDrawDist - thinStartOrMode), 0.0, 1.0);
+            float density = mix(1.0, minFrac, t * t * (3.0 - 2.0 * t));
+            activeDrawCount = clamp(uint(float(mesh.size) * density), min(minInstances, mesh.size), mesh.size);
+        } else if (thinStartOrMode < 0.0 && minFracOrK > 0.0) {
+            // Close-up screen-coverage overdraw budget for billboard particles (fire/smoke).
+            float cov = clamp(projectedCoverage, 0.0, 1.5);
+            float factor = 1.0 / (1.0 + minFracOrK * cov * cov);
+            activeDrawCount = clamp(uint(float(mesh.size) * factor), min(minInstances, mesh.size), mesh.size);
+        }
+
+        float activeRatio = float(activeDrawCount) / float(mesh.size);
+        float compensation = float(mesh.size) / max(float(activeDrawCount), 1.0);
+        cullStates.values[id] = vec4(activeRatio, compensation, projectedCoverage, distToSurface);
+
+        if (mesh.computePipeId != INVALID_COMPUTE_PIPE) {
+            // Always simulate full particle buffer while visible so throttled particles stay in sync.
+            uint groupsX = (mesh.size + 63u) / 64u;
+            dispatchBuffers[nonuniformEXT(mesh.computePipeId)].commands[id] =
+                IndirectDispatch(id, mesh.size, pc.deltaTime, groupsX, 1u, 1u);
+        }
+        drawBuffers[nonuniformEXT(mesh.pipelineId)].commands[id].instanceCount = activeDrawCount;
     } else {
-        dispatchBuffers[nonuniformEXT(mesh.computePipeId)].commands[id] =
-            IndirectDispatch(id, mesh.size, pc.deltaTime, 0u, 0u, 0u);
+        cullStates.values[id] = vec4(0.0, 1.0, projectedCoverage, distToSurface);
+        if (mesh.computePipeId != INVALID_COMPUTE_PIPE) {
+            dispatchBuffers[nonuniformEXT(mesh.computePipeId)].commands[id] =
+                IndirectDispatch(id, mesh.size, pc.deltaTime, 0u, 0u, 0u);
+        }
         drawBuffers[nonuniformEXT(mesh.pipelineId)].commands[id].instanceCount = 0u;
     }
 }

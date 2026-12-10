@@ -22,6 +22,8 @@
 #include "TextPackage.hpp"
 #include "Mesh2DPackage.hpp"
 #include "Transparent2DPackage.hpp"
+#include "Noise3DPackage.hpp"
+#include "VolumetricPackage.hpp"
 #include "OitPackage.hpp"
 
 #include <atomic>
@@ -86,6 +88,7 @@ namespace Lu {
                 LightPackage lights;
                 GeometryPackage<Vertex::Mesh> meshGeometry;
                 TexturePackage texture;
+                Noise3DPackage noise3D;
                 MeshPackage mesh;
                 MultiMeshPackage multiMesh;
                 GeometryPackage<Vertex::Skeleton> skeletonGeometry;
@@ -100,6 +103,7 @@ namespace Lu {
                 GeometryPackage<Vertex::Vertex2D> mesh2DGeometry;
                 Mesh2DPackage mesh2D;
                 Transparent2DPackage transparent2D;
+                VolumetricPackage volumetric;
                 OitPackage oit;
 
                 explicit Packages(const RenderSceneConfig& cfg)
@@ -113,8 +117,9 @@ namespace Lu {
                           cfg.maxIndicesPerMesh,
                           cfg.maxMeshInfos),
                       texture(),
+                      noise3D(),
                       mesh(camera, lights, transform, texture, meshGeometry),
-                      multiMesh(camera, transform, meshGeometry),
+                      multiMesh(camera, lights, transform, texture, meshGeometry, noise3D),
                       skeletonGeometry(
                           cfg.maxSkeletonVertexBufferSize,
                           cfg.maxSkeletonIndexBufferSize,
