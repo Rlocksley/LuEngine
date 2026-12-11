@@ -77,7 +77,7 @@ Keep the open-world simulation cleanly modularized as Flecs modules, launched fr
 
 ---
 
-### Phase 3: Procedural 3D Shapes for Trees, Plants & Stones
+### Phase 3: Procedural 3D Shapes for Trees, Plants & Stones `[DONE]`
 **Goal:** Author a rich library of procedural 3D `Lu::Shape` mesh generators for trees, understory plants, and rocks so the open world has detailed, varied silhouettes without requiring external 3D art packs.
 
 - **Key Deliverables (`FantasyShapes.hpp` / `src/shape/`):**

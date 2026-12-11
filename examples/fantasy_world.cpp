@@ -10,6 +10,7 @@
 #include "fantasy/FantasyTerrainGen.hpp"
 #include "fantasy/FantasyTerrainStreaming.hpp"
 #include "fantasy/FantasyGrassStreaming.hpp"
+#include "fantasy/FantasyShapes.hpp"
 #include "component/AnimationStateMachine.hpp"
 #include "component/InputState.hpp"
 #include "component/Light.hpp"
@@ -102,6 +103,10 @@ namespace {
             const flecs::entity cubeMesh = Lu::Assets::registerShape(
                 world, "Mesh::FantasyCampLogCube",
                 Lu::Shape::Cube{.halfSize = glm::vec3(0.5f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)});
+
+            // ---- Phase 3: Register all procedural tree, plant, and stone shapes ----
+            const auto shapes = Fantasy::Shapes::registerAllFantasyShapes(world);
+            world.set<Fantasy::Shapes::ShapeCatalog>(shapes);
 
             // ---- Prewarm initial physics, visual terrain & grass chunks around spawn ----
             const auto& gen = world.get<Fantasy::TerrainStreamingState>().generator;
@@ -241,6 +246,58 @@ namespace {
                     .seed = 0.5f
                 });
 
+            // ---- Phase 3 Showcase Grove Framing the Spawn Clearing ----
+            auto spawnProp = [&](const char* name, flecs::entity mesh, float x, float z,
+                                 float yaw, float scale, const Lu::Component::Material& mat, float yBias = 0.0f) {
+                const float y = gen.sampleHeight(x, z) + yBias;
+                Lu::Component::Transform t{};
+                t.position = glm::vec3(x, y, z);
+                t.rotation = glm::angleAxis(yaw, glm::vec3(0, 1, 0));
+                t.scale = glm::vec3(scale);
+                const auto p = world.entity(name).set(t).add<Lu::Component::TransformGpu>();
+                world.entity((std::string(name) + "_Mesh").c_str())
+                    .child_of(p)
+                    .set(Lu::Component::Mesh{.mesh = mesh, .pipeline = propPipe})
+                    .set(mat);
+            };
+
+            const Lu::Component::Material pineBarkMat  {.albedo = {0.30f, 0.21f, 0.14f, 1.0f}, .ambient = {0.10f, 0.08f, 0.06f, 1.0f}, .roughness = 0.90f};
+            const Lu::Component::Material pineLeafMat  {.albedo = {0.17f, 0.34f, 0.16f, 1.0f}, .ambient = {0.09f, 0.14f, 0.09f, 1.0f}, .roughness = 0.82f};
+            const Lu::Component::Material oakBarkMat   {.albedo = {0.28f, 0.22f, 0.16f, 1.0f}, .ambient = {0.10f, 0.08f, 0.06f, 1.0f}, .roughness = 0.90f};
+            const Lu::Component::Material oakLeafMat   {.albedo = {0.24f, 0.44f, 0.16f, 1.0f}, .ambient = {0.10f, 0.16f, 0.08f, 1.0f}, .roughness = 0.80f};
+            const Lu::Component::Material birchBarkMat {.albedo = {0.82f, 0.80f, 0.74f, 1.0f}, .ambient = {0.20f, 0.20f, 0.19f, 1.0f}, .roughness = 0.78f};
+            const Lu::Component::Material birchLeafMat {.albedo = {0.42f, 0.56f, 0.18f, 1.0f}, .ambient = {0.14f, 0.18f, 0.08f, 1.0f}, .roughness = 0.76f};
+            const Lu::Component::Material bushMat      {.albedo = {0.20f, 0.40f, 0.16f, 1.0f}, .ambient = {0.09f, 0.14f, 0.08f, 1.0f}, .roughness = 0.84f};
+            const Lu::Component::Material fernMat      {.albedo = {0.24f, 0.50f, 0.18f, 1.0f}, .ambient = {0.10f, 0.17f, 0.09f, 1.0f}, .roughness = 0.75f};
+            const Lu::Component::Material neutralMat   {.albedo = {1.00f, 1.00f, 1.00f, 1.0f}, .ambient = {0.22f, 0.22f, 0.22f, 1.0f}, .roughness = 0.74f};
+            const Lu::Component::Material stoneMat     {.albedo = {0.56f, 0.55f, 0.53f, 1.0f}, .ambient = {0.16f, 0.16f, 0.17f, 1.0f}, .roughness = 0.88f};
+
+            // Trees around the clearing perimeter
+            spawnProp("GrovePineA_Trunk",  shapes.pineTrunkA,  -10.5f, -7.5f, 0.4f, 1.05f, pineBarkMat);
+            spawnProp("GrovePineA_Canopy", shapes.pineCanopyA, -10.5f, -7.5f, 0.4f, 1.05f, pineLeafMat);
+            spawnProp("GrovePineB_Trunk",  shapes.pineTrunkB,  -13.2f, -2.5f, 1.8f, 0.95f, pineBarkMat);
+            spawnProp("GrovePineB_Canopy", shapes.pineCanopyB, -13.2f, -2.5f, 1.8f, 0.95f, pineLeafMat);
+            spawnProp("GroveOakA_Trunk",   shapes.oakTrunkA,    11.0f, -6.5f, 0.9f, 1.00f, oakBarkMat);
+            spawnProp("GroveOakA_Canopy",  shapes.oakCanopyA,   11.0f, -6.5f, 0.9f, 1.00f, oakLeafMat);
+            spawnProp("GroveBirch_Trunk",  shapes.birchTrunk,    9.2f,  6.2f, 2.3f, 1.00f, birchBarkMat);
+            spawnProp("GroveBirch_Canopy", shapes.birchCanopy,   9.2f,  6.2f, 2.3f, 1.00f, birchLeafMat);
+
+            // Fallen log, mushrooms, ferns, bushes, flowers, boulders & standing stone
+            spawnProp("GroveFallenLog",    shapes.fallenLog,    -6.8f,  4.2f, 0.65f, 1.0f, oakBarkMat);
+            spawnProp("GroveMushroomRed",  shapes.mushroomRed,  -5.6f,  3.7f, 0.20f, 1.2f, neutralMat);
+            spawnProp("GroveMushroomAmb",  shapes.mushroomAmber,-7.6f,  4.9f, 1.40f, 1.1f, neutralMat);
+            spawnProp("GroveBushA",        shapes.bushA,        -8.2f, -5.2f, 0.30f, 1.0f, bushMat);
+            spawnProp("GroveBushB",        shapes.bushB,         8.6f, -4.4f, 2.10f, 0.9f, bushMat);
+            spawnProp("GroveFernA",        shapes.fernRosette,  -8.4f, -3.4f, 0.80f, 1.1f, fernMat);
+            spawnProp("GroveFernB",        shapes.fernRosette,   7.5f, -5.8f, 2.40f, 1.0f, fernMat);
+            spawnProp("GroveFlowerGold",   shapes.wildflowerGold,     4.8f,  2.8f, 0.5f, 1.15f, neutralMat);
+            spawnProp("GroveFlowerLav",    shapes.wildflowerLavender, 5.6f,  1.2f, 1.7f, 1.15f, neutralMat);
+            spawnProp("GroveFlowerCrim",   shapes.wildflowerCrimson, -4.6f, -3.2f, 2.5f, 1.15f, neutralMat);
+            spawnProp("GroveBoulderA",     shapes.boulderA,      6.5f, -8.8f, 0.70f, 1.1f, stoneMat, -0.10f);
+            spawnProp("GroveBoulderB",     shapes.boulderB,     -7.2f, -9.4f, 2.20f, 0.9f, stoneMat, -0.12f);
+            spawnProp("GrovePebbles",      shapes.pebbleCluster, 5.2f, -7.2f, 0.40f, 1.2f, stoneMat);
+            spawnProp("GroveStandingStone",shapes.standingStone, 0.0f,-11.5f, 0.15f, 1.0f, stoneMat);
+
             // ---- Periodic Open-World Streaming Telemetry ----
             auto logTimer = std::make_shared<float>(0.0f);
             world.system<const Lu::Component::Transform>("FantasyWorldTelemetry")
@@ -374,7 +431,44 @@ namespace {
         F1_CHECK(gs.activeBladeCount > 50000,
                  "Active grass blanket around player must maintain dense Foliage48 blade count");
 
-        std::cout << "[PASS] Fantasy World Phase 1 & 2 headless verification succeeded!\n";
+        // 3. Verify Phase 3 procedural 3D shapes (non-empty, valid indices, finite unit normals)
+        auto verifyShape = [](const char* name, const Fantasy::Shapes::MeshData& md) -> bool {
+            if (md.vertices.empty() || md.indices.empty() || (md.indices.size() % 3u) != 0u) {
+                std::cerr << "[FAIL] Shape " << name << " has empty or non-triangle geometry\n";
+                return false;
+            }
+            for (uint32_t idx : md.indices) {
+                if (idx >= md.vertices.size()) {
+                    std::cerr << "[FAIL] Shape " << name << " has out-of-range index\n";
+                    return false;
+                }
+            }
+            for (const auto& v : md.vertices) {
+                const float nLen = glm::length(v.normal);
+                if (!std::isfinite(nLen) || std::abs(nLen - 1.0f) > 0.05f) {
+                    std::cerr << "[FAIL] Shape " << name << " has invalid normal length " << nLen << "\n";
+                    return false;
+                }
+            }
+            return true;
+        };
+        F1_CHECK(verifyShape("PineTrunk",         Fantasy::Shapes::PineTrunk{}.build()),         "PineTrunk invalid");
+        F1_CHECK(verifyShape("PineCanopy",        Fantasy::Shapes::PineCanopy{}.build()),        "PineCanopy invalid");
+        F1_CHECK(verifyShape("OakTrunk",          Fantasy::Shapes::OakTrunk{}.build()),          "OakTrunk invalid");
+        F1_CHECK(verifyShape("OakCanopy",         Fantasy::Shapes::OakCanopy{}.build()),         "OakCanopy invalid");
+        F1_CHECK(verifyShape("BirchTrunk",        Fantasy::Shapes::BirchTrunk{}.build()),        "BirchTrunk invalid");
+        F1_CHECK(verifyShape("BirchCanopy",       Fantasy::Shapes::BirchCanopy{}.build()),       "BirchCanopy invalid");
+        F1_CHECK(verifyShape("FallenLog",         Fantasy::Shapes::FallenLog{}.build()),         "FallenLog invalid");
+        F1_CHECK(verifyShape("BushCluster",       Fantasy::Shapes::BushCluster{}.build()),       "BushCluster invalid");
+        F1_CHECK(verifyShape("FernRosette",       Fantasy::Shapes::FernRosette{}.build()),       "FernRosette invalid");
+        F1_CHECK(verifyShape("WildflowerCluster", Fantasy::Shapes::WildflowerCluster{}.build()), "WildflowerCluster invalid");
+        F1_CHECK(verifyShape("MushroomCluster",   Fantasy::Shapes::MushroomCluster{}.build()),   "MushroomCluster invalid");
+        F1_CHECK(verifyShape("FacetedBoulder",    Fantasy::Shapes::FacetedBoulder{}.build()),    "FacetedBoulder invalid");
+        F1_CHECK(verifyShape("PebbleCluster",     Fantasy::Shapes::PebbleCluster{}.build()),     "PebbleCluster invalid");
+        F1_CHECK(verifyShape("StandingStone",     Fantasy::Shapes::StandingStone{}.build()),     "StandingStone invalid");
+        std::cout << "  [Shapes] All 14 procedural vegetation & stone shapes verified!\n";
+
+        std::cout << "[PASS] Fantasy World Phase 1, 2 & 3 headless verification succeeded!\n";
         return 0;
     }
 
@@ -387,7 +481,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    Lu::App("LuEngine Fantasy Open World — Phase 2 (Terrain + HeightField + Streamed Foliage48 Grass)", false, 1600, 1000)
+    Lu::App("LuEngine Fantasy Open World — Phase 3 (Terrain + Grass + Procedural Trees/Plants/Stones)", false, 1600, 1000)
         .registerSkeletonPipe(Lu::GraphicsPipelineConfig{
             .name = "SkeletonPipe::Simple",
             .capacity = 4096,
