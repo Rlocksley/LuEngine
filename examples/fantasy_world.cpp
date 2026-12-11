@@ -1,0 +1,376 @@
+#include "App.hpp"
+#include "ResourceHelpers.hpp"
+#include "Shape.hpp"
+#include "CharacterCamera.hpp"
+#include "PhysicsModule.hpp"
+#include "CharacterCapsule.hpp"
+#include "GrassModule.hpp"
+#include "FireVfxModule.hpp"
+#include "fantasy/FantasyWorldConfig.hpp"
+#include "fantasy/FantasyTerrainGen.hpp"
+#include "fantasy/FantasyTerrainStreaming.hpp"
+#include "component/AnimationStateMachine.hpp"
+#include "component/InputState.hpp"
+#include "component/Light.hpp"
+#include "component/Material.hpp"
+#include "component/Mesh.hpp"
+#include "component/Skeleton.hpp"
+#include "component/Transform.hpp"
+#include "component/TransformGpu.hpp"
+
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+// =============================================================================
+// LuEngine Open-World Fantasy Landscape — Phase 1:
+//   * Playable animated Adventurer (CharacterCapsule + AnimationStateMachine +
+//     GrassTrampler + PhysicsFocus) followed by third-person CharacterCamera
+//   * Deterministic seeded multi-biome terrain generator (Sunlit Meadow,
+//     Ancient Pine Forest, Oak Glade, Mossy Valley, Rocky Highlands)
+//   * Flecs-driven streaming of visual terrain meshes AND Jolt HeightField
+//     TerrainChunks with hysteresis, per-frame budgets, seam continuity, and
+//     clean GPU/physics eviction
+//   * Spawn clearing campfire (FireVfxModule) as a central landmark
+//
+// Controls:
+//   W / A / D   : walk forward / turn left & right
+//   Shift       : run (sprint across the open world)
+//   Space       : jump
+//   Left Click  : wave
+//   Right Drag  : orbit CharacterCamera      Scroll : zoom
+//
+// Usage:
+//   lu_example4.exe            -> Interactive 3D Vulkan open-world demo
+//   lu_example4.exe --headless -> Automated Phase 1 streaming & seam verification
+// =============================================================================
+
+namespace {
+
+    constexpr const char* kModel = "AdventurerFantasy";
+    constexpr const char* kModelFile = "asset\\adventurer\\Adventurer.gltf";
+    constexpr const char* kUpperBodyRoot = "Torso";
+    constexpr float kMeshScale = 0.6f;
+    constexpr float kMeshFrontYawDegrees = 180.0f;
+
+    struct HeroTag {};
+
+    void createCampfireLog(flecs::world& world, flecs::entity cubeMesh, flecs::entity meshPipe,
+                           const std::string& name, float angle, float radius, float baseY) {
+        const glm::vec3 position(radius * std::cos(angle), baseY + 0.28f, radius * std::sin(angle));
+        const float yaw = std::atan2(-std::cos(angle), -std::sin(angle));
+        Lu::Component::Transform t{};
+        t.position = position;
+        t.rotation = glm::angleAxis(yaw, glm::vec3(0, 1, 0)) * glm::angleAxis(-0.85f, glm::vec3(1, 0, 0));
+        t.scale = glm::vec3(0.15f, 0.15f, 1.2f);
+
+        const auto logEnt = world.entity(name.c_str())
+            .set(t)
+            .add<Lu::Component::TransformGpu>();
+        world.entity((name + "_Mesh").c_str())
+            .child_of(logEnt)
+            .set(Lu::Component::Mesh{.mesh = cubeMesh, .pipeline = meshPipe})
+            .set(Lu::Component::Material{
+                .albedo    = glm::vec4(0.16f, 0.09f, 0.05f, 1.0f),
+                .ambient   = glm::vec4(0.03f, 0.02f, 0.014f, 1.0f),
+                .emission  = glm::vec4(0.22f, 0.045f, 0.006f, 1.0f),
+                .roughness = 0.85f,
+                .metallic  = 0.0f
+            });
+    }
+
+    struct FantasyWorldPhase1Module {
+        explicit FantasyWorldPhase1Module(flecs::world& world) {
+            world.import<Lu::Module::CharacterCamera>();
+            world.import<Lu::Module::CharacterCapsuleModule>();
+            world.import<Lu::Module::Grass>();
+            world.import<Lu::Module::FireVfx>();
+            world.import<Fantasy::TerrainStreamingModule>();
+
+            const flecs::entity propPipe = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
+                .name = "MeshPipe::FantasyPropBasic",
+                .capacity = 256,
+                .vertexShader = "shader/mesh_basic.vert.spv",
+                .fragmentShader = "shader/mesh_pbr.frag.spv"
+            });
+
+            const flecs::entity cubeMesh = Lu::Assets::registerShape(
+                world, "Mesh::FantasyCampLogCube",
+                Lu::Shape::Cube{.halfSize = glm::vec3(0.5f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)});
+
+            // ---- Prewarm initial physics & visual terrain chunks around spawn ----
+            const auto& gen = world.get<Fantasy::TerrainStreamingState>().generator;
+            const float spawnY = gen.sampleHeight(0.0f, 4.5f);
+            const glm::vec3 heroSpawn(0.0f, spawnY + 0.20f, 4.5f);
+            Fantasy::TerrainStreamingModule::prewarmAround(world, heroSpawn, /*initialVisualRadius=*/3);
+
+            // ---- Adventurer Animation Graph & Playable Character ----
+            auto& library = Lu::Core::GetAnimationLibrary(world);
+            library.createMaskFromNode("AdventurerFantasy::UpperBody", kModel, kUpperBodyRoot);
+
+            Lu::AnimationGraphBuilder("AdventurerFantasyGraph", kModel)
+                .clip("Idle", "Idle")
+                .clip("Walk", "Walk")
+                .clip("Run",  "Run")
+                .blend1D("Locomotion", "speed", {{"Idle", 0.0f}, {"Walk", 0.5f}, {"Run", 1.0f}})
+                .clip("Wave", "Wave", /*looping=*/false)
+                .layer("Interaction", "Wave", "Locomotion", "AdventurerFantasy::UpperBody",
+                       0.1f, 0.15f, "Locomotion")
+                .start("Locomotion")
+                .build();
+
+            const flecs::entity hero = world.entity("AdventurerHero")
+                .is_a(world.lookup((std::string("Skeleton::") + kModel).c_str()))
+                .add<HeroTag>()
+                .set<Lu::Component::Transform>({heroSpawn, 0.0f, glm::vec3(0, 1, 0), glm::vec3(1.0f)})
+                .set<Lu::Component::MeshTransform>(Lu::Component::MeshTransform(
+                    glm::vec3(0.0f), glm::radians(kMeshFrontYawDegrees),
+                    glm::vec3(0, 1, 0), glm::vec3(kMeshScale)))
+                .set<Lu::Component::AnimationStateMachine>(
+                    Lu::Component::AnimationStateMachine::create("AdventurerFantasyGraph"))
+                .set<Lu::Component::CharacterCapsule>({
+                    .radius = 0.35f,
+                    .halfHeight = 0.55f,
+                    .maxWalkSpeed = 3.6f,
+                    .maxRunSpeed = 8.5f
+                })
+                .set<Lu::Component::GrassTrampler>({.radius = 1.45f, .strength = 1.35f})
+                .add<Lu::Component::PhysicsFocus>();
+
+            // ---- Third-Person CharacterCamera ----
+            world.entity("HeroCamera")
+                .set(Lu::Component::CharacterCamera{
+                    .target = hero,
+                    .yaw = 0.0f,
+                    .pitch = 0.28f,
+                    .distance = 6.8f,
+                    .minDistance = 2.2f,
+                    .maxDistance = 24.0f,
+                    .fov = glm::radians(60.0f),
+                    .nearClip = 0.1f,
+                    .farClip = 450.0f,
+                    .targetOffset = glm::vec3(0.0f, 1.35f, 0.0f)
+                })
+                .add<Lu::Component::Transform>();
+
+            // ---- Adventurer Controller System (WASD + Shift + Space + LeftClick) ----
+            const auto probe = Lu::Component::AnimationStateMachine::create("AdventurerFantasyGraph");
+            const Lu::Core::ParamId speedParam = probe.findParam("speed");
+            const Lu::Core::StateId waveState = probe.findState("Interaction");
+
+            flecs::entity prePhysics = world.lookup("PrePhysics");
+            world.system<Lu::Component::CharacterCapsule, Lu::Component::AnimationStateMachine, const Lu::Component::InputState>("FantasyHeroController")
+                .with<HeroTag>()
+                .kind(prePhysics)
+                .each([=](Lu::Component::CharacterCapsule& capsule,
+                          Lu::Component::AnimationStateMachine& anim,
+                          const Lu::Component::InputState& input) {
+                    using Lu::KeyCode;
+                    const float dt = 1.0f / 60.0f;
+                    if (input.isKeyDown(KeyCode::keyA)) capsule.turn(2.5f * dt);
+                    if (input.isKeyDown(KeyCode::keyD)) capsule.turn(-2.5f * dt);
+
+                    if (input.isKeyDown(KeyCode::keyW)) {
+                        capsule.moveForward(input.isKeyDown(KeyCode::keyShift));
+                    } else {
+                        capsule.stop();
+                    }
+
+                    if (input.wasKeyPressedThisFrame(KeyCode::keySpace)) {
+                        capsule.jump();
+                    }
+
+                    const float walk = capsule.maxWalkSpeed;
+                    const float run = capsule.maxRunSpeed;
+                    const float s = capsule.moveSpeed;
+                    anim.setParam(speedParam, s <= walk ? 0.5f * s / walk : 0.5f + 0.5f * (s - walk) / (run - walk));
+
+                    if (input.wasMouseButtonPressedThisFrame(Lu::MouseButton::mouseLeft) &&
+                        anim.activeState() != waveState) {
+                        anim.setState(waveState);
+                    }
+                });
+
+            // ---- Warm Golden-Hour Sunlight + Soft Sky Fill ----
+            {
+                Lu::Component::Transform sunT{};
+                sunT.rotation = glm::quatLookAt(glm::normalize(glm::vec3(-0.55f, -0.62f, -0.45f)), glm::vec3(0, 1, 0));
+                world.entity("FantasySunLight")
+                    .set(sunT)
+                    .add<Lu::Component::TransformGpu>()
+                    .set(Lu::Component::Light{
+                        .type = Lu::LightType::Directional,
+                        .color = glm::vec3(1.0f, 0.92f, 0.78f),
+                        .intensity = 2.4f
+                    });
+
+                Lu::Component::Transform fillT{};
+                fillT.rotation = glm::quatLookAt(glm::normalize(glm::vec3(0.45f, -0.50f, 0.65f)), glm::vec3(0, 1, 0));
+                world.entity("FantasySkyFillLight")
+                    .set(fillT)
+                    .add<Lu::Component::TransformGpu>()
+                    .set(Lu::Component::Light{
+                        .type = Lu::LightType::Directional,
+                        .color = glm::vec3(0.55f, 0.72f, 0.95f),
+                        .intensity = 0.55f
+                    });
+            }
+
+            // ---- Spawn Clearing Campfire Landmark ----
+            const float fireBaseY = gen.sampleHeight(0.0f, 0.0f);
+            for (int i = 0; i < 6; ++i) {
+                createCampfireLog(world, cubeMesh, propPipe, "SpawnCampLog_" + std::to_string(i),
+                                  6.2831853f * static_cast<float>(i) / 6.0f + 0.25f, 0.52f, fireBaseY);
+            }
+            world.entity("SpawnCampfire")
+                .set(Lu::Component::Transform{glm::vec3(0.0f, fireBaseY, 0.0f), glm::vec3(0.0f), glm::vec3(1.0f)})
+                .add<Lu::Component::TransformGpu>()
+                .set(Lu::Component::FireEmitter{
+                    .preset = Lu::FirePreset::Campfire,
+                    .scale = 1.0f,
+                    .intensity = 1.25f,
+                    .smokeCount = 64,
+                    .sparkCount = 56,
+                    .enablePointLight = true,
+                    .seed = 0.5f
+                });
+
+            // ---- Periodic Open-World Streaming Telemetry ----
+            auto logTimer = std::make_shared<float>(0.0f);
+            world.system<const Lu::Component::Transform>("FantasyWorldTelemetry")
+                .with<HeroTag>()
+                .kind(flecs::OnUpdate)
+                .each([logTimer](flecs::iter& it, size_t, const Lu::Component::Transform& tr) {
+                    *logTimer += it.delta_time();
+                    if (*logTimer < 2.0f) return;
+                    *logTimer = 0.0f;
+
+                    const auto& st = it.world().get<Fantasy::TerrainStreamingState>();
+                    const auto biome = st.generator.sampleBiome(tr.position.x, tr.position.z);
+                    std::cout << "[FantasyWorld] pos=(" << tr.position.x << ", " << tr.position.y << ", " << tr.position.z
+                              << ") chunk=(" << st.lastFocusChunk.x << ", " << st.lastFocusChunk.y
+                              << ") biome=" << Fantasy::biomeName(biome.dominant)
+                              << " visualChunks=" << st.visualChunks.size()
+                              << " physicsChunks=" << st.physicsChunks.size()
+                              << " (created V:" << st.totalVisualCreated << "/P:" << st.totalPhysicsCreated
+                              << " evicted V:" << st.totalVisualEvicted << "/P:" << st.totalPhysicsEvicted << ")\n";
+                });
+        }
+    };
+
+#define F1_CHECK(cond, msg)                                                                 \
+    do {                                                                                    \
+        if (!(cond)) {                                                                      \
+            std::cerr << "[FAIL] " << msg << " (" << __FILE__ << ":" << __LINE__ << ")\n";  \
+            return 1;                                                                       \
+        }                                                                                   \
+    } while (0)
+
+    int runHeadlessPhase1Test() {
+        std::cout << std::unitbuf;
+        std::cout << "=== LuEngine Fantasy World Phase 1 Headless Verification ===\n";
+
+        flecs::world world;
+        world.import<Lu::Module::PhysicsModule>();
+
+        // Disable visual GPU mesh registration in headless mode (no Vulkan renderer attached).
+        Fantasy::TerrainStreamingState initState{};
+        initState.enableVisuals = false;
+        world.set<Fantasy::TerrainStreamingState>(std::move(initState));
+        world.import<Fantasy::TerrainStreamingModule>();
+
+        const auto& gen = world.get<Fantasy::TerrainStreamingState>().generator;
+        const float startY = gen.sampleHeight(0.0f, 0.0f);
+
+        auto focus = world.entity("HeadlessFocus")
+            .add<Lu::Component::PhysicsFocus>()
+            .set<Lu::Component::Transform>({{0.0f, startY + 1.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}});
+
+        Fantasy::TerrainStreamingModule::prewarmAround(world, glm::vec3(0.0f, startY, 0.0f), 0);
+        world.progress(1.0f / 60.0f);
+
+        // 1. Validate exact heightfield seam continuity across adjacent chunks (+X and +Z)
+        {
+            const auto& st = world.get<Fantasy::TerrainStreamingState>();
+            const auto k00 = Fantasy::TerrainGenerator::chunkKey({0, 0});
+            const auto k10 = Fantasy::TerrainGenerator::chunkKey({1, 0});
+            const auto k01 = Fantasy::TerrainGenerator::chunkKey({0, 1});
+            const auto k11 = Fantasy::TerrainGenerator::chunkKey({1, 1});
+            F1_CHECK(st.physicsChunks.count(k00) && st.physicsChunks.count(k10) &&
+                     st.physicsChunks.count(k01) && st.physicsChunks.count(k11),
+                     "Prewarmed 5x5 physics grid must contain (0,0), (1,0), (0,1), (1,1)");
+
+            const auto& tc00 = st.physicsChunks.at(k00).chunkEntity.get<Lu::Component::TerrainChunk>();
+            const auto& tc10 = st.physicsChunks.at(k10).chunkEntity.get<Lu::Component::TerrainChunk>();
+            const auto& tc01 = st.physicsChunks.at(k01).chunkEntity.get<Lu::Component::TerrainChunk>();
+            const auto& tc11 = st.physicsChunks.at(k11).chunkEntity.get<Lu::Component::TerrainChunk>();
+
+            F1_CHECK(tc00.isValidForJolt(), "TerrainChunk (0,0) must be valid for Jolt");
+            F1_CHECK(tc00.validateSeamWith(tc10), "Seam (0,0)-(1,0) must match exactly");
+            F1_CHECK(tc00.validateSeamWith(tc01), "Seam (0,0)-(0,1) must match exactly");
+            F1_CHECK(tc10.validateSeamWith(tc11), "Seam (1,0)-(1,1) must match exactly");
+            F1_CHECK(tc01.validateSeamWith(tc11), "Seam (0,1)-(1,1) must match exactly");
+        }
+
+        // 2. Traverse 520 meters diagonally across 16+ chunks and verify bounded chunk count & zero leaks
+        const int totalSteps = 260;
+        const float stepMeters = 2.0f;
+        for (int step = 0; step < totalSteps; ++step) {
+            const float wx = static_cast<float>(step) * stepMeters;
+            const float wz = static_cast<float>(step) * stepMeters * 0.65f;
+            const float wy = gen.sampleHeight(wx, wz) + 1.0f;
+            focus.set<Lu::Component::Transform>({{wx, wy, wz}, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}});
+            world.progress(1.0f / 60.0f);
+        }
+
+        // Let streaming settle for a few frames
+        for (int i = 0; i < 20; ++i) world.progress(1.0f / 60.0f);
+
+        const auto& st = world.get<Fantasy::TerrainStreamingState>();
+        const size_t expectedMaxActive = static_cast<size_t>((2 * gen.config().physicsEvictRadiusChunks + 1) *
+                                                             (2 * gen.config().physicsEvictRadiusChunks + 1));
+        std::cout << "  [Streaming] finalChunk=(" << st.lastFocusChunk.x << ", " << st.lastFocusChunk.y
+                  << ") activePhysicsChunks=" << st.physicsChunks.size()
+                  << " totalCreated=" << st.totalPhysicsCreated
+                  << " totalEvicted=" << st.totalPhysicsEvicted << "\n";
+
+        F1_CHECK(st.lastFocusChunk.x >= 15, "Focus must have traversed at least 15 chunks in +X");
+        F1_CHECK(st.totalPhysicsCreated > 80, "Long traversal must dynamically create many physics chunks");
+        F1_CHECK(st.totalPhysicsEvicted > 50, "Long traversal must evict distant physics chunks");
+        F1_CHECK(st.physicsChunks.size() <= expectedMaxActive,
+                 "Active physics chunk count must remain bounded by eviction radius (no leaks)");
+
+        // Verify terrainChunks index in PhysicsWorldContext matches active physicsChunks
+        const auto& physCtx = world.get<Lu::Component::PhysicsWorldContext>();
+        F1_CHECK(physCtx.terrainChunks.size() == st.physicsChunks.size(),
+                 "PhysicsWorldContext::terrainChunks must stay in sync with TerrainStreamingState");
+
+        std::cout << "[PASS] Fantasy World Phase 1 headless verification succeeded!\n";
+        return 0;
+    }
+
+} // namespace
+
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--headless") == 0) {
+            return runHeadlessPhase1Test();
+        }
+    }
+
+    Lu::App("LuEngine Fantasy Open World — Phase 1 (HeightField & Terrain Streaming)", false, 1600, 1000)
+        .registerSkeletonPipe(Lu::GraphicsPipelineConfig{
+            .name = "SkeletonPipe::Simple",
+            .capacity = 4096,
+            .vertexShader = "shader/skeleton_basic.vert.spv",
+            .fragmentShader = "shader/skeleton_pbr.frag.spv"
+        })
+        .loadSkeletonModel(kModel, kModelFile, "Skeleton::", "SkeletonPipe::Simple", 30.0f)
+        .importModule<FantasyWorldPhase1Module>()
+        .run();
+
+    return 0;
+}
