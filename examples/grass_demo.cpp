@@ -1,28 +1,55 @@
 #include "App.hpp"
 #include "ResourceHelpers.hpp"
 #include "Shape.hpp"
-#include "FlyingCamera.hpp"
+#include "CharacterCamera.hpp"
+#include "PhysicsModule.hpp"
+#include "CharacterCapsule.hpp"
 #include "GrassModule.hpp"
 #include "FireVfxModule.hpp"
+#include "component/AnimationStateMachine.hpp"
+#include "component/InputState.hpp"
 #include "component/Light.hpp"
 #include "component/Material.hpp"
 #include "component/Mesh.hpp"
+#include "component/Skeleton.hpp"
 #include "component/Transform.hpp"
 #include "component/TransformGpu.hpp"
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
 
 // =============================================================================
-// Phase 8 Showcase (grass_demo.cpp):
+// Phase 8 Full Interactive Showcase (grass_demo.cpp):
 //   * 100,000 realistic V-folded grass blades (5x5 = 25 shuffled Static Foliage48
-//     MultiMesh chunks, 4.8 MB VRAM total, zero per-instance compute)
-//   * Gently rolling terrain heightfield with a cleared dirt ring around a campfire
-//   * Live flickering Volumetric SDF Campfire (Phase 7 FireVfxModule) casting warm
-//     tiled point light onto the surrounding swaying grass blades
-//   * Interactive GrassTrampler on BOTH the flying camera and an orbiting spirit orb
-//     so grass smoothly parts around moving entities!
+//     MultiMesh chunks, 4.8 MB VRAM total)
+//   * Visual rolling terrain mesh + matching 2x2 Jolt Physics HeightField TerrainChunks
+//   * Playable animated Adventurer (CharacterCapsule + AnimationStateMachine + GrassTrampler)
+//     followed by a third-person CharacterCamera — walk/run through the meadow and watch
+//     the grass part around the Adventurer just like around the orbiting spirit orb!
+//   * Central Volumetric SDF Campfire casting warm flickering light onto the swaying grass
+//
+// Controls:
+//   W / A / D   : walk forward / turn left & right
+//   Shift       : run
+//   Space       : jump
+//   Left Click  : wave
+//   Right Drag  : orbit CharacterCamera      Scroll : zoom
 // =============================================================================
+
+namespace {
+    constexpr const char* kModel = "AdventurerGrass";
+    constexpr const char* kModelFile = "asset\\adventurer\\Adventurer.gltf";
+    constexpr const char* kUpperBodyRoot = "Torso";
+    constexpr float kMeshScale = 0.6f;
+    constexpr float kMeshFrontYawDegrees = 180.0f;
+
+    constexpr uint32_t kTerrainSamples = 33; // 32 cells * 0.75m = 24m per chunk (2x2 chunks = 48m x 48m)
+    constexpr float kTerrainCellSize = 0.75f;
+    constexpr float kTerrainHalfSize = 24.0f;
+
+    struct HeroTag {};
+}
 
 struct GrassDemoModule {
     struct OrbitOrb {
@@ -105,7 +132,8 @@ struct GrassDemoModule {
     }
 
     explicit GrassDemoModule(flecs::world& world) {
-        world.import<Lu::Module::FlyingCamera>();
+        world.import<Lu::Module::CharacterCamera>();
+        world.import<Lu::Module::CharacterCapsuleModule>();
         world.import<Lu::Module::Grass>();
         world.import<Lu::Module::FireVfx>();
 
@@ -126,40 +154,31 @@ struct GrassDemoModule {
 
         std::vector<Lu::Vertex::Mesh> terrainVerts;
         std::vector<uint32_t> terrainIndices;
-        buildTerrainMesh(terrainVerts, terrainIndices, 22.0f, 48);
+        buildTerrainMesh(terrainVerts, terrainIndices, kTerrainHalfSize, 64);
         const flecs::entity terrainMesh = Lu::Assets::registerMeshGeometry(
             world, "Mesh::RollingTerrain", terrainVerts, terrainIndices);
 
-        // Flying camera also acts as a GrassTrampler — fly low over the meadow to part the grass!
-        world.entity("Camera")
-            .set(Lu::Component::FlyingCamera{
-                .position = glm::vec3(0.0f, 3.0f, 11.5f),
-                .angle = Lu::Component::FlyingCamera::lookAt(
-                    glm::vec3(0.0f, 3.0f, 11.5f), glm::vec3(0.0f, 0.6f, 0.0f)),
-                .speed = 7.5f,
-                .rotationSpeed = 0.005f,
-                .fov = glm::radians(60.0f),
-                .nearClip = 0.08f,
-                .farClip = 300.0f
-            })
-            .add<Lu::Component::Transform>()
-            .set(Lu::Component::GrassTrampler{.radius = 1.6f, .strength = 1.25f});
-
-        // Warm late-afternoon directional sunlight (illuminates terrain + 100k grass blades via tiled lighting)
-        {
-            Lu::Component::Transform sunT{};
-            sunT.rotation = glm::quatLookAt(glm::normalize(glm::vec3(-0.55f, -0.68f, -0.42f)), glm::vec3(0, 1, 0));
-            world.entity("SunLight")
-                .set(sunT)
-                .add<Lu::Component::TransformGpu>()
-                .set(Lu::Component::Light{
-                    .type = Lu::LightType::Directional,
-                    .color = glm::vec3(0.95f, 0.86f, 0.72f),
-                    .intensity = 0.75f
-                });
+        // ---- Physics HeightField (2x2 TerrainChunks covering [-24, 24]^2) ----
+        const float chunkWorldSize = static_cast<float>(kTerrainSamples - 1) * kTerrainCellSize;
+        for (int cz = -1; cz <= 0; ++cz) {
+            for (int cx = -1; cx <= 0; ++cx) {
+                std::vector<float> heights(kTerrainSamples * kTerrainSamples);
+                const float originX = static_cast<float>(cx) * chunkWorldSize;
+                const float originZ = static_cast<float>(cz) * chunkWorldSize;
+                for (uint32_t z = 0; z < kTerrainSamples; ++z) {
+                    for (uint32_t x = 0; x < kTerrainSamples; ++x) {
+                        const float wx = originX + static_cast<float>(x) * kTerrainCellSize;
+                        const float wz = originZ + static_cast<float>(z) * kTerrainCellSize;
+                        heights[z * kTerrainSamples + x] = terrainHeight(wx, wz);
+                    }
+                }
+                Lu::Module::spawnTerrainChunk(
+                    world, glm::ivec2(cx, cz), std::move(heights),
+                    kTerrainSamples, kTerrainCellSize, 1.0f, 0.0f, /*startActive=*/true);
+            }
         }
 
-        // Rolling earthy terrain mesh
+        // ---- Visual Rolling Ground Mesh --------------------------------------
         {
             const auto terrain = world.entity("Terrain")
                 .set(Lu::Component::Transform{})
@@ -173,8 +192,108 @@ struct GrassDemoModule {
                 });
         }
 
-        // 100,000 realistic grass blades (5x5 = 25 shuffled chunks x 4,000 blades)
-        // with a cleared 2.1m radius ring around the central campfire!
+        // ---- Adventurer Animation Graph & Playable Character -----------------
+        auto& library = Lu::Core::GetAnimationLibrary(world);
+        library.createMaskFromNode("AdventurerGrass::UpperBody", kModel, kUpperBodyRoot);
+
+        Lu::AnimationGraphBuilder("AdventurerGrassGraph", kModel)
+            .clip("Idle", "Idle")
+            .clip("Walk", "Walk")
+            .clip("Run",  "Run")
+            .blend1D("Locomotion", "speed", {{"Idle", 0.0f}, {"Walk", 0.5f}, {"Run", 1.0f}})
+            .clip("Wave", "Wave", /*looping=*/false)
+            .layer("Interaction", "Wave", "Locomotion", "AdventurerGrass::UpperBody",
+                   0.1f, 0.15f, "Locomotion")
+            .start("Locomotion")
+            .build();
+
+        const glm::vec3 heroSpawn(0.0f, terrainHeight(0.0f, 4.5f) + 0.15f, 4.5f);
+        const flecs::entity hero = world.entity("AdventurerHero")
+            .is_a(world.lookup((std::string("Skeleton::") + kModel).c_str()))
+            .add<HeroTag>()
+            .set<Lu::Component::Transform>({heroSpawn, 0.0f, glm::vec3(0, 1, 0), glm::vec3(1.0f)})
+            .set<Lu::Component::MeshTransform>(Lu::Component::MeshTransform(
+                glm::vec3(0.0f), glm::radians(kMeshFrontYawDegrees),
+                glm::vec3(0, 1, 0), glm::vec3(kMeshScale)))
+            .set<Lu::Component::AnimationStateMachine>(Lu::Component::AnimationStateMachine::create("AdventurerGrassGraph"))
+            .set<Lu::Component::CharacterCapsule>({
+                .radius = 0.35f,
+                .halfHeight = 0.55f,
+                .maxWalkSpeed = 3.2f,
+                .maxRunSpeed = 6.2f
+            })
+            .set<Lu::Component::GrassTrampler>({.radius = 1.45f, .strength = 1.35f})
+            .add<Lu::Component::PhysicsFocus>();
+
+        // ---- Third-Person CharacterCamera following the Adventurer -----------
+        world.entity("HeroCamera")
+            .set(Lu::Component::CharacterCamera{
+                .target = hero,
+                .yaw = 0.0f,
+                .pitch = 0.28f,
+                .distance = 6.2f,
+                .minDistance = 2.2f,
+                .maxDistance = 18.0f,
+                .fov = glm::radians(60.0f),
+                .nearClip = 0.08f,
+                .farClip = 300.0f,
+                .targetOffset = glm::vec3(0.0f, 1.35f, 0.0f)
+            })
+            .add<Lu::Component::Transform>();
+
+        // ---- Adventurer Controller System (WASD + Shift + Space + LeftClick) -
+        const auto probe = Lu::Component::AnimationStateMachine::create("AdventurerGrassGraph");
+        const Lu::Core::ParamId speedParam = probe.findParam("speed");
+        const Lu::Core::StateId waveState = probe.findState("Interaction");
+
+        flecs::entity prePhysics = world.lookup("PrePhysics");
+        world.system<Lu::Component::CharacterCapsule, Lu::Component::AnimationStateMachine, const Lu::Component::InputState>("HeroController")
+            .with<HeroTag>()
+            .kind(prePhysics)
+            .each([=](Lu::Component::CharacterCapsule& capsule,
+                      Lu::Component::AnimationStateMachine& anim,
+                      const Lu::Component::InputState& input) {
+                using Lu::KeyCode;
+                const float dt = 1.0f / 60.0f;
+                if (input.isKeyDown(KeyCode::keyA)) capsule.turn(2.5f * dt);
+                if (input.isKeyDown(KeyCode::keyD)) capsule.turn(-2.5f * dt);
+
+                if (input.isKeyDown(KeyCode::keyW)) {
+                    capsule.moveForward(input.isKeyDown(KeyCode::keyShift));
+                } else {
+                    capsule.stop();
+                }
+
+                if (input.wasKeyPressedThisFrame(KeyCode::keySpace)) {
+                    capsule.jump();
+                }
+
+                const float walk = capsule.maxWalkSpeed;
+                const float run = capsule.maxRunSpeed;
+                const float s = capsule.moveSpeed;
+                anim.setParam(speedParam, s <= walk ? 0.5f * s / walk : 0.5f + 0.5f * (s - walk) / (run - walk));
+
+                if (input.wasMouseButtonPressedThisFrame(Lu::MouseButton::mouseLeft) &&
+                    anim.activeState() != waveState) {
+                    anim.setState(waveState);
+                }
+            });
+
+        // ---- Warm Directional Sunlight ---------------------------------------
+        {
+            Lu::Component::Transform sunT{};
+            sunT.rotation = glm::quatLookAt(glm::normalize(glm::vec3(-0.55f, -0.68f, -0.42f)), glm::vec3(0, 1, 0));
+            world.entity("SunLight")
+                .set(sunT)
+                .add<Lu::Component::TransformGpu>()
+                .set(Lu::Component::Light{
+                    .type = Lu::LightType::Directional,
+                    .color = glm::vec3(0.95f, 0.86f, 0.72f),
+                    .intensity = 0.75f
+                });
+        }
+
+        // ---- 100,000 Realistic Grass Blades (5x5 Shuffled Static Chunks) -----
         world.entity("Meadow")
             .set(Lu::Component::Transform{})
             .add<Lu::Component::TransformGpu>()
@@ -195,7 +314,7 @@ struct GrassDemoModule {
                 .seed = 1337
             });
 
-        // Central campfire in the clearing (casts dynamic warm flickering light onto the surrounding grass!)
+        // ---- Central Campfire in the Clearing --------------------------------
         for (int i = 0; i < 6; ++i) {
             createLog(world, cubeMesh, meshPipe, "CampLog_" + std::to_string(i),
                       6.2831853f * static_cast<float>(i) / 6.0f + 0.25f, 0.52f);
@@ -213,7 +332,7 @@ struct GrassDemoModule {
                 .seed = 0.5f
             });
 
-        // Glowing orbiting orb that visibly parts the grass as it moves through the meadow!
+        // ---- Glowing Orbiting Spirit Orb (also tramples the grass) -----------
         {
             Lu::Component::Transform orbT{};
             orbT.position = glm::vec3(6.5f, 0.55f, 0.0f);
@@ -252,7 +371,14 @@ struct GrassDemoModule {
 };
 
 int main() {
-    Lu::App("LuEngine Phase 8 - 100k Realistic Grass + Trampling + Volumetric Fire", false, 1600, 1000)
+    Lu::App("LuEngine Phase 8 - Adventurer + HeightField + 100k Grass + Volumetric Fire", false, 1600, 1000)
+        .registerSkeletonPipe(Lu::GraphicsPipelineConfig{
+            .name = "SkeletonPipe::Simple",
+            .capacity = 4096,
+            .vertexShader = "shader/skeleton_basic.vert.spv",
+            .fragmentShader = "shader/skeleton_pbr.frag.spv"
+        })
+        .loadSkeletonModel(kModel, kModelFile, "Skeleton::", "SkeletonPipe::Simple", 30.0f)
         .importModule<GrassDemoModule>()
         .run();
 }
