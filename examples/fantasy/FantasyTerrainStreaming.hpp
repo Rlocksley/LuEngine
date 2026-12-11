@@ -35,6 +35,13 @@ namespace Fantasy {
     struct TerrainStreamingState {
         TerrainGenerator generator{};
         flecs::entity terrainPipe{};
+        Lu::Component::Material terrainMaterial{
+            .albedo    = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f),
+            .ambient   = glm::vec4(0.18f, 0.20f, 0.22f, 1.0f),
+            .emission  = glm::vec4(0.0f),
+            .roughness = 0.88f,
+            .metallic  = 0.0f
+        };
         bool enableVisuals{true};
 
         std::unordered_map<uint64_t, VisualTerrainChunkRecord> visualChunks{};
@@ -156,13 +163,7 @@ namespace Fantasy {
                     .mesh = meshGeom,
                     .pipeline = state.terrainPipe
                 })
-                .set(Lu::Component::Material{
-                    .albedo    = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f),
-                    .ambient   = glm::vec4(0.18f, 0.20f, 0.22f, 1.0f),
-                    .emission  = glm::vec4(0.0f),
-                    .roughness = 0.88f,
-                    .metallic  = 0.0f
-                });
+                .set(state.terrainMaterial);
 
             state.visualChunks.emplace(key, VisualTerrainChunkRecord{coord, parent, child, meshName});
             ++state.totalVisualCreated;

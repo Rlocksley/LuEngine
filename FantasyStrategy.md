@@ -101,7 +101,7 @@ Keep the open-world simulation cleanly modularized as Flecs modules, launched fr
 
 ---
 
-### Phase 4: Custom Procedural PBR Textures (`LuEngine/asset/texture/fantasy/`) & Biome Materials
+### Phase 4: Custom Procedural PBR Textures (`LuEngine/asset/texture/fantasy/`) & Biome Materials `[DONE]`
 **Goal:** Generate tileable custom PBR texture sets (Albedo, Normal, Roughness) stored in `LuEngine/asset/texture/fantasy/` and wire them into the terrain and vegetation pipelines for rich surface detail.
 
 - **Key Deliverables:**

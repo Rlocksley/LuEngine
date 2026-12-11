@@ -268,8 +268,8 @@ namespace Fantasy {
                     const float slope = 1.0f - std::clamp(n.y, 0.0f, 1.0f);
                     const glm::vec3 col = evaluateTerrainColor(wx, wz, y, slope);
 
-                    // Seamless world-space tiled UVs (repeats every 6 meters) for Phase 4 PBR textures
-                    const glm::vec2 uv(wx / 6.0f, wz / 6.0f);
+                    // Seamless world-space tiled UVs (repeats every 3.5 meters) for crisp Phase 4 PBR ground detail
+                    const glm::vec2 uv(wx / 3.5f, wz / 3.5f);
                     outVerts.push_back(Lu::Vertex::Mesh{
                         {localX, y, localZ},
                         n,
