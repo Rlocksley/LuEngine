@@ -3,15 +3,14 @@
 #include "Global.hpp"
 #include "flecs.h"
 #include "PhysicsLayers.hpp"
+#include "PhysicsShapes.hpp"
+#include "PhysicsConstraints.hpp"
 #include "PhysicsComponents.hpp"
 #include "Physics.hpp"
 #include "CharacterCapsule.hpp"
 #include "../core/WorldRenderBridge.hpp"
 #include "../core/component/Transform.hpp"
 
-#include <Jolt/Physics/Collision/Shape/BoxShape.h>
-#include <Jolt/Physics/Collision/Shape/SphereShape.h>
-#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseQuery.h>
 #include <Jolt/Physics/Collision/RayCast.h>
@@ -49,13 +48,17 @@ inline PhysicsLayer resolveTerrainLayer(const PhysicsLayerRegistry& reg, const T
     return c.layer.isValid() ? c.layer : reg.defaultStaticLayer();
 }
 
-inline ::JPH::ShapeRefC makePrimitiveShape(ShapeKind kind, const glm::vec3& halfExtents) {
+inline ::JPH::EMotionType toJoltMotionType(BodyKind kind) {
     switch (kind) {
-    case ShapeKind::Box:     return new ::JPH::BoxShape(Core::toJoltVec3(glm::max(halfExtents, glm::vec3(0.01f))));
-    case ShapeKind::Sphere:  return new ::JPH::SphereShape(std::max(halfExtents.x, 0.01f));
-    case ShapeKind::Capsule: return new ::JPH::CapsuleShape(std::max(halfExtents.y, 0.01f), std::max(halfExtents.x, 0.01f));
+    case BodyKind::Static:    return ::JPH::EMotionType::Static;
+    case BodyKind::Kinematic: return ::JPH::EMotionType::Kinematic;
+    case BodyKind::Dynamic:   return ::JPH::EMotionType::Dynamic;
     }
-    return new ::JPH::BoxShape(Core::toJoltVec3(glm::max(halfExtents, glm::vec3(0.01f))));
+    return ::JPH::EMotionType::Dynamic;
+}
+
+inline ::JPH::EMotionQuality toJoltMotionQuality(MotionQuality mq) {
+    return (mq == MotionQuality::LinearCast) ? ::JPH::EMotionQuality::LinearCast : ::JPH::EMotionQuality::Discrete;
 }
 
 inline void ensurePhysicsInitialized(flecs::world world) {
@@ -153,25 +156,39 @@ inline void thawBodiesAround(flecs::entity chunk, const TerrainChunk& c) {
     }), frozen.end());
 }
 
-inline ::JPH::BodyID makeRigidBody(Core::Physics& phys, const PhysicsLayerRegistry& reg,
+inline ::JPH::BodyID makeRigidBody(flecs::world world, PhysicsWorldContext& ctx,
+                                   const PhysicsLayerRegistry& reg,
                                    flecs::entity e, const RigidBodyDesc& d,
                                    const glm::vec3& pos, const glm::quat& rot) {
-    ::JPH::ShapeRefC shape = makePrimitiveShape(d.shape, d.halfExtents);
-    ::JPH::EMotionType motion = d.kind == BodyKind::Static    ? ::JPH::EMotionType::Static
-                              : d.kind == BodyKind::Kinematic ? ::JPH::EMotionType::Kinematic
-                                                              : ::JPH::EMotionType::Dynamic;
+    ::JPH::ShapeRefC shape = Core::buildOrGetShape(
+        world, ctx.shapeCache, d.shape, d.halfExtents,
+        d.localOffset, d.localRotation, d.centerOfMassOffset,
+        d.meshAsset, d.meshScale, d.convexPoints, d.subShapes);
+    if (!shape) return ::JPH::BodyID();
+
+    const ::JPH::EMotionType motion = toJoltMotionType(d.kind);
     const PhysicsLayer layer = resolveRigidBodyLayer(reg, d);
     ::JPH::BodyCreationSettings s(shape.GetPtr(), ::JPH::RVec3(pos.x, pos.y, pos.z),
-                                  Core::toJoltQuat(rot), motion, static_cast<::JPH::ObjectLayer>(layer));
+                                  Core::toJoltQuat(glm::normalize(rot)), motion,
+                                  static_cast<::JPH::ObjectLayer>(layer));
     s.mFriction = d.friction;
     s.mRestitution = d.restitution;
     s.mIsSensor = d.isSensor;
     s.mLinearVelocity = Core::toJoltVec3(d.linearVelocity);
+    s.mMotionQuality = toJoltMotionQuality(d.motionQuality);
+    s.mAllowedDOFs = static_cast<::JPH::EAllowedDOFs>(d.allowedDOFs);
+    s.mGravityFactor = d.gravityFactor;
+    s.mLinearDamping = d.linearDamping;
+    s.mAngularDamping = d.angularDamping;
+    s.mMaxLinearVelocity = d.maxLinearVelocity;
+    s.mMaxAngularVelocity = d.maxAngularVelocity;
+    s.mAllowSleeping = d.allowSleeping;
+
     if (d.kind == BodyKind::Dynamic) {
         s.mOverrideMassProperties = ::JPH::EOverrideMassProperties::CalculateInertia;
-        s.mMassPropertiesOverride.mMass = d.mass;
+        s.mMassPropertiesOverride.mMass = std::max(d.mass, 0.001f);
     }
-    return phys.createBody(s, e.id());
+    return ctx.physics->createBody(s, e.id());
 }
 
 inline ::JPH::BodyID makeHeightfieldBody(Core::Physics& phys, const PhysicsLayerRegistry& reg,
@@ -187,8 +204,6 @@ inline ::JPH::BodyID makeHeightfieldBody(Core::Physics& phys, const PhysicsLayer
     return phys.createBody(s, e.id());
 }
 
-// Removes all Touching / Overlapping / ContactInfo pairs involving entity `e`
-// and cleans up the reciprocal pairs on any still-alive partners.
 inline void clearContactsForEntity(flecs::entity e) {
     if (!e.is_alive()) return;
     flecs::world world = e.world();
@@ -211,8 +226,6 @@ inline void clearContactsForEntity(flecs::entity e) {
     }
 }
 
-// Drain the world's Jolt event queue and turn it into ECS relations using a flat sorted
-// vector (zero std::map per-node heap allocations).
 inline void dispatchContacts(flecs::world world) {
     auto* ctx = world.try_get_mut<PhysicsWorldContext>();
     if (!ctx || !ctx->physics) return;
@@ -307,10 +320,6 @@ inline void dispatchContacts(flecs::world world) {
 
 } // namespace PhysicsDetail
 
-// -----------------------------------------------------------------------------
-// Create a heightfield chunk entity. Built lazily in PrePhysics (after any game
-// module has registered its custom hit layers).
-// -----------------------------------------------------------------------------
 inline flecs::entity spawnTerrainChunk(flecs::world& world, glm::ivec2 coord, std::vector<float> heights,
                                        uint32_t sampleCount, float cellSize, float heightScale = 1.f,
                                        float baseY = 0.f, bool startActive = false,
@@ -348,13 +357,22 @@ struct PhysicsModule {
     PhysicsModule(flecs::world& world) {
         using namespace Component;
 
-        // Register world-scoped singletons (Jolt PhysicsSystem itself is initialized
-        // lazily on the first PrePhysics tick so game modules can define custom layers).
         world.component<PhysicsLayerRegistry>();
         world.component<PhysicsSimulationConfig>();
         world.component<PhysicsWorldContext>();
+        world.component<RigidBodyDesc>();
         world.component<PhysicsBody>();
         world.component<PhysicsPose>();
+        world.component<PhysicsForce>();
+        world.component<PhysicsImpulse>();
+        world.component<PhysicsVelocity>();
+        world.component<PhysicsTeleport>();
+        world.component<PhysicsWake>();
+        world.component<PhysicsSleep>();
+        world.component<PhysicsSleeping>();
+        world.component<PhysicsConstraint>();
+        world.component<PhysicsConstraintHandle>();
+        world.component<PhysicsConstraintDirty>();
         world.component<PhysicsBodyDirty>();
         world.component<PhysicsActivationDirty>();
         world.component<PhysicsConfigDirty>();
@@ -402,6 +420,16 @@ struct PhysicsModule {
             PhysicsDetail::clearContactsForEntity(e);
         });
 
+        world.component<PhysicsConstraintHandle>().on_remove([](flecs::entity e, PhysicsConstraintHandle& h) {
+            if (!h.constraint) return;
+            flecs::world w = e.world();
+            if (auto* ctx = w.try_get_mut<PhysicsWorldContext>();
+                ctx && ctx->physics && ctx->physics->isInitialized()) {
+                ctx->physics->getPhysicsSystem().RemoveConstraint(h.constraint.GetPtr());
+            }
+            h.constraint = nullptr;
+        });
+
         world.component<TerrainChunk>().on_remove([](flecs::entity e, TerrainChunk& c) {
             flecs::world w = e.world();
             const int64_t key = TerrainIndex::key(c.coord);
@@ -417,8 +445,6 @@ struct PhysicsModule {
         });
 
         // ---- Flecs 4.1 order-independent dirty-tag observers -----------------
-        // Observers NEVER call Jolt directly or spawn/mutate physics handles;
-        // they only stamp idempotent dirty tags processed by immediate PrePhysics systems.
         world.observer<const RigidBodyDesc>("MarkRigidBodyDirtyOnDesc")
             .with<Lu::Component::Transform>().filter()
             .event(flecs::OnSet)
@@ -438,6 +464,12 @@ struct PhysicsModule {
             .event(flecs::OnSet)
             .each([](flecs::entity e, const TerrainChunk&) {
                 if (!e.has<PhysicsBody>()) e.add<PhysicsBodyDirty>();
+            });
+
+        world.observer<const PhysicsConstraint>("MarkConstraintDirty")
+            .event(flecs::OnSet)
+            .each([](flecs::entity e, const PhysicsConstraint&) {
+                e.add<PhysicsConstraintDirty>();
             });
 
         world.observer<>("MarkActivationDirtyOnActive")
@@ -467,20 +499,22 @@ struct PhysicsModule {
                 }
             });
 
-        // ---- PrePhysics 1: Batched immediate build & activation sync ---------
-        auto qDirtyRigid = world.query<const RigidBodyDesc, const Lu::Component::Transform>();
-        auto qDirtyTerrain = world.query<const TerrainChunk>();
+        // ---- PrePhysics 1: Batched immediate build, mutation & activation ----
+        auto qDirtyRigid      = world.query<const RigidBodyDesc, const Lu::Component::Transform>();
+        auto qDirtyTerrain    = world.query<const TerrainChunk>();
+        auto qDirtyConfig     = world.query<const RigidBodyDesc, const PhysicsBody>();
         auto qDirtyActivation = world.query<const PhysicsBody>();
 
         world.system("PhysicsBuildAndSyncBodies")
             .kind(prePhysics).immediate()
-            .run([qDirtyRigid, qDirtyTerrain, qDirtyActivation](flecs::iter& it) {
+            .run([qDirtyRigid, qDirtyTerrain, qDirtyConfig, qDirtyActivation](flecs::iter& it) {
                 while (it.next()) {
                     flecs::world w = it.world();
                     auto* ctx = w.try_get_mut<PhysicsWorldContext>();
                     const auto* reg = w.try_get<PhysicsLayerRegistry>();
                     if (!ctx || !ctx->physics || !ctx->physics->isInitialized() || !reg) continue;
                     auto& phys = *ctx->physics;
+                    auto& bi = phys.getBodyInterface();
 
                     // 1A. Drain dirty RigidBodyDesc + Transform entities
                     struct PendingRigid {
@@ -503,14 +537,15 @@ struct PhysicsModule {
                         }
                     });
 
-                    std::vector<::JPH::BodyID> batchAddActive;
-                    batchAddActive.reserve(pendingRigid.size() + pendingTerrain.size());
+                    std::vector<::JPH::BodyID> batchAddAwake;
+                    std::vector<::JPH::BodyID> batchAddAsleep;
+                    batchAddAwake.reserve(pendingRigid.size() + pendingTerrain.size());
                     bool addedStaticOrTerrain = false;
 
                     for (const auto& item : pendingRigid) {
                         if (!item.e.is_alive()) continue;
                         ::JPH::BodyID id = PhysicsDetail::makeRigidBody(
-                            phys, *reg, item.e, item.desc, item.tf.position, item.tf.rotation);
+                            w, *ctx, *reg, item.e, item.desc, item.tf.position, item.tf.rotation);
                         item.e.remove<PhysicsBodyDirty>();
                         if (id.IsInvalid()) continue;
 
@@ -535,9 +570,15 @@ struct PhysicsModule {
                         } else {
                             item.e.remove<PhysicsInactive>();
                             item.e.add<PhysicsActive>();
-                            batchAddActive.push_back(id);
+                            if (item.desc.startAsleep && item.desc.kind == BodyKind::Dynamic) {
+                                batchAddAsleep.push_back(id);
+                                item.e.add<PhysicsSleeping>();
+                            } else {
+                                batchAddAwake.push_back(id);
+                            }
                         }
                         item.e.remove<PhysicsActivationDirty>();
+                        item.e.remove<PhysicsConfigDirty>();
                     }
 
                     for (flecs::entity e : pendingTerrain) {
@@ -553,7 +594,7 @@ struct PhysicsModule {
                         addedStaticOrTerrain = true;
                         if (e.has<PhysicsActive>()) {
                             e.remove<PhysicsInactive>();
-                            batchAddActive.push_back(id);
+                            batchAddAwake.push_back(id);
                         } else {
                             e.remove<PhysicsActive>();
                             e.add<PhysicsInactive>();
@@ -561,11 +602,74 @@ struct PhysicsModule {
                         e.remove<PhysicsActivationDirty>();
                     }
 
-                    if (!batchAddActive.empty()) {
-                        phys.addBodies(batchAddActive, true);
-                    }
-                    if (addedStaticOrTerrain) {
-                        phys.markBroadPhaseDirty();
+                    if (!batchAddAwake.empty())  phys.addBodies(batchAddAwake, true);
+                    if (!batchAddAsleep.empty()) phys.addBodies(batchAddAsleep, false);
+                    if (addedStaticOrTerrain)    phys.markBroadPhaseDirty();
+
+                    // 1C. Live property mutation for existing RigidBody entities (Phase 2.2)
+                    struct PendingConfig {
+                        flecs::entity e;
+                        RigidBodyDesc desc;
+                        ::JPH::BodyID id;
+                    };
+                    std::vector<PendingConfig> pendingCfg;
+                    qDirtyConfig.each([&](flecs::entity e, const RigidBodyDesc& d, const PhysicsBody& b) {
+                        if (e.has<PhysicsConfigDirty>()) {
+                            pendingCfg.push_back({e, d, b.id});
+                        }
+                    });
+
+                    for (const auto& item : pendingCfg) {
+                        flecs::entity e = item.e;
+                        if (!e.is_alive()) continue;
+                        e.remove<PhysicsConfigDirty>();
+                        const auto& d = item.desc;
+                        const ::JPH::BodyID id = item.id;
+
+                        bi.SetFriction(id, d.friction);
+                        bi.SetRestitution(id, d.restitution);
+                        bi.SetGravityFactor(id, d.gravityFactor);
+                        bi.SetMotionQuality(id, PhysicsDetail::toJoltMotionQuality(d.motionQuality));
+
+                        const PhysicsLayer newLayer = PhysicsDetail::resolveRigidBodyLayer(*reg, d);
+                        if (bi.GetObjectLayer(id) != static_cast<::JPH::ObjectLayer>(newLayer)) {
+                            bi.SetObjectLayer(id, static_cast<::JPH::ObjectLayer>(newLayer));
+                        }
+
+                        const ::JPH::EMotionType desiredMotion = PhysicsDetail::toJoltMotionType(d.kind);
+                        if (bi.GetMotionType(id) != desiredMotion) {
+                            bi.SetMotionType(id, desiredMotion, ::JPH::EActivation::Activate);
+                            e.remove<PhysicsDynamic>();
+                            e.remove<PhysicsKinematic>();
+                            if (d.kind == BodyKind::Dynamic) {
+                                e.add<PhysicsDynamic>();
+                                if (const auto* tf = e.try_get<Lu::Component::Transform>()) {
+                                    e.set<PhysicsPose>({tf->position, tf->rotation, tf->position, tf->rotation, true});
+                                }
+                            } else if (d.kind == BodyKind::Kinematic) {
+                                e.add<PhysicsKinematic>();
+                            } else {
+                                phys.markBroadPhaseDirty();
+                            }
+                        }
+
+                        ::JPH::ShapeRefC newShape = Core::buildOrGetShape(
+                            w, ctx->shapeCache, d.shape, d.halfExtents,
+                            d.localOffset, d.localRotation, d.centerOfMassOffset,
+                            d.meshAsset, d.meshScale, d.convexPoints, d.subShapes);
+                        if (newShape && newShape.GetPtr() != bi.GetShape(id).GetPtr()) {
+                            bi.SetShape(id, newShape.GetPtr(), d.kind == BodyKind::Dynamic, ::JPH::EActivation::Activate);
+                        }
+
+                        // Preserve explicit RigidBodyDesc::mass (SetShape recalculates density-based mass)
+                        if (d.kind == BodyKind::Dynamic) {
+                            ::JPH::BodyLockWrite lock(phys.getPhysicsSystem().GetBodyLockInterface(), id);
+                            if (lock.Succeeded()) {
+                                if (auto* mp = lock.GetBody().GetMotionPropertiesUnchecked()) {
+                                    mp->ScaleToMass(std::max(d.mass, 0.001f));
+                                }
+                            }
+                        }
                     }
 
                     // 2. Drain activation transitions (Active / Inactive / Inactivate)
@@ -612,14 +716,12 @@ struct PhysicsModule {
                         }
                     }
 
-                    // Freeze bodies above deactivating chunks BEFORE removing chunks from broadphase
                     for (flecs::entity chunk : deactivatedChunks) {
                         if (const auto* tc = chunk.try_get<TerrainChunk>()) {
                             PhysicsDetail::freezeBodiesOfChunk(chunk, *tc);
                         }
                     }
 
-                    // Process any newly stamped Inactivate commands from freezeBodiesOfChunk
                     if (!deactivatedChunks.empty()) {
                         std::vector<PendingAct> newlyFrozen;
                         qDirtyActivation.each([&](flecs::entity e, const PhysicsBody& b) {
@@ -649,7 +751,6 @@ struct PhysicsModule {
                         if (!activatedChunks.empty()) phys.markBroadPhaseDirty();
                     }
 
-                    // Thaw bodies after activating chunks are in Jolt
                     for (flecs::entity chunk : activatedChunks) {
                         if (const auto* tc = chunk.try_get<TerrainChunk>()) {
                             PhysicsDetail::thawBodiesAround(chunk, *tc);
@@ -660,7 +761,173 @@ struct PhysicsModule {
                 }
             });
 
-        // ---- PrePhysics 2: streaming -----------------------------------------
+        // ---- PrePhysics 2: Build / rebuild PhysicsConstraints (Phase 2.4) ----
+        auto qDirtyConstraints = world.query<const PhysicsConstraint>();
+
+        world.system("PhysicsBuildConstraints")
+            .kind(prePhysics).immediate()
+            .run([qDirtyConstraints](flecs::iter& it) {
+                while (it.next()) {
+                    flecs::world w = it.world();
+                    auto* ctx = w.try_get_mut<PhysicsWorldContext>();
+                    if (!ctx || !ctx->physics || !ctx->physics->isInitialized()) continue;
+
+                    struct PendingConstraint {
+                        flecs::entity e;
+                        PhysicsConstraint desc;
+                    };
+                    std::vector<PendingConstraint> batch;
+                    qDirtyConstraints.each([&](flecs::entity e, const PhysicsConstraint& c) {
+                        if (e.has<PhysicsConstraintDirty>()) batch.push_back({e, c});
+                    });
+
+                    for (const auto& item : batch) {
+                        if (!item.e.is_alive()) continue;
+                        flecs::entity entA(w, item.desc.bodyA);
+                        const auto* bodyA = entA.is_alive() ? entA.try_get<PhysicsBody>() : nullptr;
+                        if (!bodyA || bodyA->id.IsInvalid()) continue; // wait until bodyA exists
+
+                        ::JPH::BodyID idB;
+                        if (item.desc.bodyB != 0) {
+                            flecs::entity entB(w, item.desc.bodyB);
+                            const auto* bodyB = entB.is_alive() ? entB.try_get<PhysicsBody>() : nullptr;
+                            if (!bodyB || bodyB->id.IsInvalid()) continue; // wait until bodyB exists
+                            idB = bodyB->id;
+                        }
+
+                        item.e.remove<PhysicsConstraintDirty>();
+                        if (item.e.has<PhysicsConstraintHandle>()) {
+                            item.e.remove<PhysicsConstraintHandle>(); // triggers on_remove cleanup
+                        }
+
+                        auto constraint = Core::createJoltConstraint(*ctx->physics, item.desc, bodyA->id, idB);
+                        if (constraint) {
+                            item.e.set<PhysicsConstraintHandle>({std::move(constraint)});
+                        }
+                    }
+                }
+            });
+
+        // ---- PrePhysics 3: Apply runtime commands (Phase 2.2 / 2.3) ----------
+        auto qTeleports = world.query<const PhysicsTeleport, const PhysicsBody>();
+        auto qVelCmds   = world.query<PhysicsVelocity, const PhysicsBody>();
+        auto qForces    = world.query<const PhysicsForce, const PhysicsBody>();
+        auto qImpulses  = world.query<const PhysicsImpulse, const PhysicsBody>();
+        auto qWakeSleep = world.query<const PhysicsBody>();
+
+        world.system("PhysicsApplyCommands")
+            .kind(prePhysics).immediate()
+            .run([qTeleports, qVelCmds, qForces, qImpulses, qWakeSleep](flecs::iter& it) {
+                while (it.next()) {
+                    flecs::world w = it.world();
+                    auto* ctx = w.try_get_mut<PhysicsWorldContext>();
+                    if (!ctx || !ctx->physics || !ctx->physics->isInitialized()) continue;
+                    auto& bi = ctx->physics->getBodyInterface();
+
+                    // Teleports
+                    struct PendingTeleport { flecs::entity e; PhysicsTeleport tp; ::JPH::BodyID id; };
+                    std::vector<PendingTeleport> teleports;
+                    qTeleports.each([&](flecs::entity e, const PhysicsTeleport& tp, const PhysicsBody& b) {
+                        teleports.push_back({e, tp, b.id});
+                    });
+                    for (const auto& item : teleports) {
+                        if (!item.e.is_alive()) continue;
+                        const glm::quat rot = item.tp.useRotation
+                            ? glm::normalize(item.tp.rotation)
+                            : Core::toGlmQuat(bi.GetRotation(item.id));
+                        bi.SetPositionAndRotation(
+                            item.id,
+                            ::JPH::RVec3(item.tp.position.x, item.tp.position.y, item.tp.position.z),
+                            Core::toJoltQuat(rot),
+                            ::JPH::EActivation::Activate);
+                        if (item.tp.resetVelocity && bi.GetMotionType(item.id) == ::JPH::EMotionType::Dynamic) {
+                            bi.SetLinearAndAngularVelocity(item.id, ::JPH::Vec3::sZero(), ::JPH::Vec3::sZero());
+                        }
+                        if (auto* tf = item.e.try_get_mut<Lu::Component::Transform>()) {
+                            tf->position = item.tp.position;
+                            tf->rotation = rot;
+                        }
+                        if (auto* pose = item.e.try_get_mut<PhysicsPose>()) {
+                            pose->prevPosition = pose->currPosition = item.tp.position;
+                            pose->prevRotation = pose->currRotation = rot;
+                            pose->initialized = true;
+                        }
+                        item.e.remove<PhysicsTeleport>();
+                    }
+
+                    // Velocity overrides
+                    qVelCmds.each([&](flecs::entity, PhysicsVelocity& v, const PhysicsBody& b) {
+                        if (v.applyLinear) {
+                            bi.SetLinearVelocity(b.id, Core::toJoltVec3(v.linear));
+                            v.applyLinear = false;
+                        }
+                        if (v.applyAngular) {
+                            bi.SetAngularVelocity(b.id, Core::toJoltVec3(v.angular));
+                            v.applyAngular = false;
+                        }
+                    });
+
+                    // Forces & Torques
+                    std::vector<flecs::entity> appliedForces;
+                    qForces.each([&](flecs::entity e, const PhysicsForce& f, const PhysicsBody& b) {
+                        if (glm::dot(f.force, f.force) > 1e-10f) {
+                            if (f.atCenter) {
+                                bi.AddForce(b.id, Core::toJoltVec3(f.force));
+                            } else {
+                                bi.AddForce(b.id, Core::toJoltVec3(f.force),
+                                            ::JPH::RVec3(f.point.x, f.point.y, f.point.z));
+                            }
+                        }
+                        if (glm::dot(f.torque, f.torque) > 1e-10f) {
+                            bi.AddTorque(b.id, Core::toJoltVec3(f.torque));
+                        }
+                        appliedForces.push_back(e);
+                    });
+                    for (flecs::entity e : appliedForces) {
+                        if (e.is_alive()) e.remove<PhysicsForce>();
+                    }
+
+                    // Impulses
+                    std::vector<flecs::entity> appliedImpulses;
+                    qImpulses.each([&](flecs::entity e, const PhysicsImpulse& imp, const PhysicsBody& b) {
+                        if (glm::dot(imp.impulse, imp.impulse) > 1e-10f) {
+                            if (imp.atCenter) {
+                                bi.AddImpulse(b.id, Core::toJoltVec3(imp.impulse));
+                            } else {
+                                bi.AddImpulse(b.id, Core::toJoltVec3(imp.impulse),
+                                              ::JPH::RVec3(imp.point.x, imp.point.y, imp.point.z));
+                            }
+                        }
+                        if (glm::dot(imp.angularImpulse, imp.angularImpulse) > 1e-10f) {
+                            bi.AddAngularImpulse(b.id, Core::toJoltVec3(imp.angularImpulse));
+                        }
+                        appliedImpulses.push_back(e);
+                    });
+                    for (flecs::entity e : appliedImpulses) {
+                        if (e.is_alive()) e.remove<PhysicsImpulse>();
+                    }
+
+                    // Wake / Sleep commands
+                    std::vector<std::pair<flecs::entity, ::JPH::BodyID>> toWake;
+                    std::vector<std::pair<flecs::entity, ::JPH::BodyID>> toSleep;
+                    qWakeSleep.each([&](flecs::entity e, const PhysicsBody& b) {
+                        if (e.has<PhysicsWake>())  toWake.push_back({e, b.id});
+                        if (e.has<PhysicsSleep>()) toSleep.push_back({e, b.id});
+                    });
+                    for (auto& [e, id] : toWake) {
+                        bi.ActivateBody(id);
+                        e.remove<PhysicsWake>();
+                        e.remove<PhysicsSleeping>();
+                    }
+                    for (auto& [e, id] : toSleep) {
+                        bi.DeactivateBody(id);
+                        e.remove<PhysicsSleep>();
+                        e.add<PhysicsSleeping>();
+                    }
+                }
+            });
+
+        // ---- PrePhysics 4: streaming -----------------------------------------
         auto foci = std::make_shared<std::vector<glm::vec3>>();
 
         world.system("ClearStreamingFoci").kind(prePhysics)
@@ -689,7 +956,7 @@ struct PhysicsModule {
             });
 
         // ---- PhysicsStep: Fixed-timestep substep loop ------------------------
-        auto qDynamicPose = world.query<PhysicsPose, const PhysicsBody>();
+        auto qDynamicPose     = world.query<PhysicsPose, const PhysicsBody>();
         auto qKinematicBodies = world.query<const Lu::Component::Transform, const PhysicsBody>();
 
         world.system("PhysicsUpdate").kind(physicsStep)
@@ -716,26 +983,27 @@ struct PhysicsModule {
                     if (steps > 0) {
                         auto& bi = phys.getBodyInterface();
                         for (int s = 0; s < steps; ++s) {
-                            // Snapshot previous pose before this substep
-                            qDynamicPose.each([&](flecs::entity e, PhysicsPose& pose, const PhysicsBody& b) {
+                            qDynamicPose.each([&](flecs::entity e, PhysicsPose& pose, const PhysicsBody&) {
                                 if (!e.has<PhysicsDynamic>() || !e.has<PhysicsActive>()) return;
                                 pose.prevPosition = pose.currPosition;
                                 pose.prevRotation = pose.currRotation;
                             });
 
-                            // Push kinematic bodies with the exact substep dt
                             qKinematicBodies.each([&](flecs::entity e, const Lu::Component::Transform& tf, const PhysicsBody& b) {
                                 if (!e.has<PhysicsKinematic>() || !e.has<PhysicsActive>()) return;
-                                bi.MoveKinematic(
-                                    b.id,
-                                    ::JPH::RVec3(tf.position.x, tf.position.y, tf.position.z),
-                                    Core::toJoltQuat(tf.rotation),
-                                    cfg->fixedTimeStep);
+                                const auto* desc = e.try_get<RigidBodyDesc>();
+                                const bool teleportMode = desc && desc->kinematicMode == KinematicMoveMode::Teleport;
+                                const ::JPH::RVec3 jPos(tf.position.x, tf.position.y, tf.position.z);
+                                const ::JPH::Quat jRot = Core::toJoltQuat(glm::normalize(tf.rotation));
+                                if (teleportMode) {
+                                    bi.SetPositionAndRotation(b.id, jPos, jRot, ::JPH::EActivation::Activate);
+                                } else {
+                                    bi.MoveKinematic(b.id, jPos, jRot, cfg->fixedTimeStep);
+                                }
                             });
 
                             phys.stepSingle(cfg->fixedTimeStep);
 
-                            // Read latest Jolt pose into curr
                             qDynamicPose.each([&](flecs::entity e, PhysicsPose& pose, const PhysicsBody& b) {
                                 if (!e.has<PhysicsDynamic>() || !e.has<PhysicsActive>()) return;
                                 if (!bi.IsActive(b.id)) return;
@@ -755,16 +1023,32 @@ struct PhysicsModule {
                 }
             });
 
-        // ---- PostPhysics: Interpolate dynamic bodies -> Transform ------------
+        // ---- PostPhysics: Interpolate dynamic bodies + sleep tag + velocity --
         world.system<Lu::Component::Transform, const PhysicsPose, const PhysicsBody>("PullDynamicBodies")
             .with<PhysicsDynamic>().with<PhysicsActive>().kind(postPhysics)
-            .each([](flecs::iter& it, size_t, Lu::Component::Transform& transform,
-                     const PhysicsPose& pose, const PhysicsBody&) {
-                if (!pose.initialized) return;
-                const auto* ctx = it.world().try_get<PhysicsWorldContext>();
-                const float alpha = ctx ? ctx->interpolationAlpha : 1.0f;
-                transform.position = glm::mix(pose.prevPosition, pose.currPosition, alpha);
-                transform.rotation = glm::normalize(glm::slerp(pose.prevRotation, pose.currRotation, alpha));
+            .each([](flecs::iter& it, size_t row, Lu::Component::Transform& transform,
+                     const PhysicsPose& pose, const PhysicsBody& b) {
+                flecs::entity e = it.entity(row);
+                auto* ctx = it.world().try_get<PhysicsWorldContext>();
+                if (pose.initialized) {
+                    const float alpha = ctx ? ctx->interpolationAlpha : 1.0f;
+                    transform.position = glm::mix(pose.prevPosition, pose.currPosition, alpha);
+                    transform.rotation = glm::normalize(glm::slerp(pose.prevRotation, pose.currRotation, alpha));
+                }
+
+                if (ctx && ctx->physics && ctx->physics->isInitialized()) {
+                    auto& bi = ctx->physics->getBodyInterface();
+                    const bool sleeping = !bi.IsActive(b.id);
+                    if (sleeping && !e.has<PhysicsSleeping>())      e.add<PhysicsSleeping>();
+                    else if (!sleeping && e.has<PhysicsSleeping>()) e.remove<PhysicsSleeping>();
+
+                    if (auto* vel = e.try_get_mut<PhysicsVelocity>()) {
+                        const ::JPH::Vec3 lv = bi.GetLinearVelocity(b.id);
+                        const ::JPH::Vec3 av = bi.GetAngularVelocity(b.id);
+                        vel->linear = glm::vec3(lv.GetX(), lv.GetY(), lv.GetZ());
+                        vel->angular = glm::vec3(av.GetX(), av.GetY(), av.GetZ());
+                    }
+                }
             });
 
         world.system("DispatchContacts").kind(postPhysics)
@@ -862,7 +1146,6 @@ struct PhysicsModule {
                     }
                 }
 
-                // CharacterVirtual fallback (until Phase 5 inner rigid body replaces this)
                 characterCapsules.each([&](flecs::entity characterEntity, const CharacterCapsule& capsule) {
                     if (!capsule.character) return;
                     if (request.ignoreEntity != 0 && characterEntity.id() == request.ignoreEntity) return;
@@ -917,7 +1200,10 @@ struct PhysicsModule {
                     }
                 }
 
-                ::JPH::ShapeRefC shape = PhysicsDetail::makePrimitiveShape(req.shape, req.halfExtents);
+                ::JPH::ShapeRefC shape = Core::buildOrGetShape(
+                    it.world(), ctx->shapeCache, req.shape, req.halfExtents);
+                if (!shape) return;
+
                 const glm::vec3 dir = req.direction / dirLen;
                 const ::JPH::RMat44 start = ::JPH::RMat44::sRotationTranslation(
                     Core::toJoltQuat(req.rotation),
@@ -981,7 +1267,6 @@ struct PhysicsModule {
                 }
             });
 
-        // character hits are valid for one frame only
         world.system("CleanupCharacterHits").kind(flecs::PostFrame).multi_threaded(false)
             .run([](flecs::iter& it) {
                 while (it.next()) it.world().remove_all<CharacterHitInfo>(flecs::Wildcard);

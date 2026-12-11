@@ -13,61 +13,31 @@
 #include "../core/component/Transform.hpp"
 #include "../core/component/TransformGpu.hpp"
 
-#include <array>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
-// ============================================================================
-//  PhysicsDebug: renders the JoltPhysics shapes as wireframe meshes
-//
-//      Lu::App("Game")
-//          ...
-//          .importModule<Lu::Module::PhysicsDebug>()     // <- the only line you need
-//          .run();
-//
-//  Every entity that owns a Jolt shape gets an additional debug root (+ one Mesh child) per visual part:
-//
-//      physics entity   Transform (+ RigidBodyDesc / CharacterCapsule)      <- Jolt writes this
-//      debug root       Transform + TransformGpu + PhysicsDebugPart         <- WORLD transform of the Jolt shape (own root)
-//        '- debug       Mesh + Material (wireframe line pipeline)           <- Transform parent = debug root
-//
-//  The debug root follows the physics entity every frame (PostPhysics phase) and is destroyed
-//  together with it / when its Jolt shape disappears. Why a root with an own Transform instead of
-//  putting the Mesh directly below the physics entity: the Transform::scale / MeshTransform of the
-//  physics entity are *visual* scales (e.g. a floor scaled 80x1x80 or a character mesh scaled 0.6),
-//  but the debug mesh has to show the real Jolt shape size.
-//
-//  Supported shapes:
-//      RigidBodyDesc  ShapeKind::Box / Sphere / Capsule   (colour depends on Static/Kinematic/Dynamic/Sensor)
-//      CharacterCapsule (Jolt CharacterVirtual, capsule lifted so that Transform = feet)
-//  Meshes are unit meshes that are scaled by the debug root, so no geometry has to be created at
-//  runtime (the renderer only accepts new geometry before App::run()). A capsule can not be
-//  scaled non uniformly, so it is built from three parts: cylinder + upper + lower hemisphere.
-//
-//  Tuning (before App::run(), e.g. at the start of main):
-//      Lu::GetPhysicsDebugConfig().capacity = 16384;      // max. number of debug meshes
-//      Lu::GetPhysicsDebugConfig().depthTest = false;     // draw through walls
-//  Disable at start / toggle at runtime:  .importModule<Lu::Module::PhysicsDebug>(Lu::ModulImportType::disabled)
-// ============================================================================
-
 namespace Lu {
 
 struct PhysicsDebugConfig {
-    uint32_t capacity{8192};          // size of the debug mesh pipeline, 1 box/sphere = 1 mesh, 1 capsule = 3 meshes
+    uint32_t capacity{8192};
     bool depthTest{true};
     std::string vertexShader{"shader/mesh_basic.vert.spv"};
     std::string fragmentShader{"shader/mesh_basic.frag.spv"};
-    uint32_t sphereSegments{20};      // longitudes of spheres / capsules
-    uint32_t sphereRings{10};         // latitudes of a (half) sphere
+    uint32_t sphereSegments{20};
+    uint32_t sphereRings{10};
 
     glm::vec4 staticColor{0.25f, 0.55f, 1.00f, 1.0f};
     glm::vec4 kinematicColor{1.00f, 0.85f, 0.20f, 1.0f};
     glm::vec4 dynamicColor{0.25f, 1.00f, 0.35f, 1.0f};
+    glm::vec4 sleepingDynamicColor{0.12f, 0.48f, 0.20f, 1.0f};
+    glm::vec4 inactiveColor{0.18f, 0.85f, 0.95f, 1.0f};
     glm::vec4 sensorColor{0.95f, 0.30f, 1.00f, 1.0f};
     glm::vec4 characterColor{1.00f, 0.50f, 0.15f, 1.0f};
+    glm::vec4 constraintColor{1.00f, 0.92f, 0.25f, 1.0f};
 };
 
 inline PhysicsDebugConfig& GetPhysicsDebugConfig() {
@@ -77,34 +47,35 @@ inline PhysicsDebugConfig& GetPhysicsDebugConfig() {
 
 namespace Component {
 
-// On the debug root entity: where it is relative to the physics entity that owns the Jolt shape.
 struct PhysicsDebugPart {
     flecs::entity owner;
-    glm::vec3 offset{0.0f};   // local to the owner's Transform (rotated with it)
-    glm::vec3 scale{1.0f};    // scale of the unit mesh
+    flecs::entity meshEntity;
+    glm::vec3 offset{0.0f};
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 scale{1.0f};
+    glm::vec4 lastColor{0.0f};
 };
 
-// On the physics entity: the debug roots that were created for it (destroyed with it).
 struct PhysicsDebugHandle {
-    std::array<flecs::entity, 3> parts{};
-    uint32_t count{0};
+    std::vector<flecs::entity> parts;
+};
+
+struct PhysicsDebugConstraintLine {
+    flecs::entity constraintEntity;
 };
 
 } // namespace Component
 
 namespace PhysicsDebugDetail {
 
-// flecs 3.x get<T>() returns T*, flecs 4.x returns const T& -> normalise
-template <typename T> const T& ref(const T* p) { return *p; }
-template <typename T> const T& ref(const T& r) { return r; }
-
 struct Assets {
     flecs::entity pipeline;
-    flecs::entity box;          // half size 0.5  -> scale = full size
-    flecs::entity sphere;       // radius 1       -> scale = radius
-    flecs::entity hemisphereUp; // radius 1, y >= 0
-    flecs::entity hemisphereDown; // radius 1, y <= 0
-    flecs::entity cylinder;     // radius 1, y in [-1, 1] without caps -> scale = (r, halfHeight, r)
+    flecs::entity box;
+    flecs::entity sphere;
+    flecs::entity hemisphereUp;
+    flecs::entity hemisphereDown;
+    flecs::entity cylinder;
+    flecs::entity unitLine; // (0,0,0) -> (0,1,0)
 };
 
 struct MeshData {
@@ -125,37 +96,8 @@ inline MeshData makeBox() {
     return m;
 }
 
-// Surface of revolution around +Y. Profile = rings from bottom to top, each (y, radius, normalY, normalRadius).
-// The pipeline of the debug meshes does not cull, so the winding order does not matter.
 struct ProfilePoint { float y, radius, ny, nr; };
 
-inline MeshData makeLathe(const std::vector<ProfilePoint>& profile, uint32_t segments) {
-    constexpr float kTwoPi = 6.28318530718f;
-    MeshData m;
-    const glm::vec4 white(1.0f);
-    segments = std::max(segments, 3u);
-    for (size_t r = 0; r < profile.size(); ++r) {
-        for (uint32_t s = 0; s <= segments; ++s) {
-            const float a = kTwoPi * static_cast<float>(s) / static_cast<float>(segments);
-            const float c = std::cos(a), sn = std::sin(a);
-            m.vertices.push_back({
-                {profile[r].radius * c, profile[r].y, profile[r].radius * sn},
-                glm::normalize(glm::vec3(profile[r].nr * c, profile[r].ny, profile[r].nr * sn)),
-                white,
-                {static_cast<float>(s) / segments, static_cast<float>(r) / std::max<size_t>(profile.size() - 1, 1)}});
-        }
-    }
-    for (uint32_t r = 0; r + 1 < profile.size(); ++r) {
-        for (uint32_t s = 0; s < segments; ++s) {
-            const uint32_t a = r * (segments + 1) + s, b = a + segments + 1;
-            for (uint32_t i : {a, b, a + 1, a + 1, b, b + 1}) m.indices.push_back(i);
-        }
-    }
-    return m;
-}
-
-// Line-list version of a surface of revolution: draw each profile ring and each
-// longitudinal meridian once, without the triangle diagonals from a solid mesh.
 inline MeshData makeWireLathe(const std::vector<ProfilePoint>& profile, uint32_t segments) {
     constexpr float kTwoPi = 6.28318530718f;
     MeshData m;
@@ -183,18 +125,16 @@ inline MeshData makeWireLathe(const std::vector<ProfilePoint>& profile, uint32_t
     return m;
 }
 
-// Half sphere of radius 1: up = true -> y >= 0, otherwise y <= 0. full = whole sphere.
 inline MeshData makeSphere(uint32_t rings, uint32_t segments, bool up, bool full) {
     constexpr float kHalfPi = 1.57079632679f;
     rings = std::max(rings, 2u);
     std::vector<ProfilePoint> profile;
     const uint32_t steps = full ? rings * 2 : rings;
     for (uint32_t i = 0; i <= steps; ++i) {
-        // angle from the bottom pole (-pi/2) up to the top pole (+pi/2) for the full sphere
         float angle;
-        if (full)          angle = -kHalfPi + kHalfPi * 2.0f * i / steps;
-        else if (up)       angle = kHalfPi * i / steps;
-        else               angle = -kHalfPi + kHalfPi * i / steps;
+        if (full)    angle = -kHalfPi + kHalfPi * 2.0f * i / steps;
+        else if (up) angle = kHalfPi * i / steps;
+        else         angle = -kHalfPi + kHalfPi * i / steps;
         const float y = std::sin(angle), r = std::cos(angle);
         profile.push_back({y, r, y, r});
     }
@@ -205,101 +145,207 @@ inline MeshData makeCylinder(uint32_t segments) {
     return makeWireLathe({{-1.0f, 1.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 0.0f, 1.0f}}, segments);
 }
 
+inline MeshData makeUnitLine() {
+    MeshData m;
+    const glm::vec4 white(1.0f);
+    m.vertices.push_back({{0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, white, {0.0f, 0.0f}});
+    m.vertices.push_back({{0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, white, {0.0f, 1.0f}});
+    m.indices = {0, 1};
+    return m;
+}
+
+inline void orientSegmentTransform(Lu::Component::Transform& t, const glm::vec3& a, const glm::vec3& b) {
+    const glm::vec3 delta = b - a;
+    const float len = glm::length(delta);
+    t.position = a;
+    t.scale = glm::vec3(1.0f, std::max(len, 1e-4f), 1.0f);
+    if (len < 1e-5f) {
+        t.rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+    const glm::vec3 dir = delta / len;
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+    const float d = glm::dot(up, dir);
+    if (d > 0.9999f) {
+        t.rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    } else if (d < -0.9999f) {
+        t.rotation = glm::angleAxis(3.14159265f, glm::vec3(1.0f, 0.0f, 0.0f));
+    } else {
+        t.rotation = glm::rotation(up, dir);
+    }
+}
+
 inline flecs::entity registerMesh(flecs::world& world, const std::string& name, const MeshData& m) {
     return Lu::Assets::registerMeshGeometry(world, name, m.vertices, m.indices);
 }
 
-// ---- spawning -----------------------------------------------------------------------------------
-
 struct PartSpec {
     flecs::entity mesh;
-    glm::vec3 offset;
-    glm::vec3 scale;
+    glm::vec3 offset{0.0f};
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 scale{1.0f};
 };
 
-inline void spawnParts(flecs::entity owner, const Assets& assets, const PartSpec* specs, uint32_t count,
+inline Lu::Component::Material makeDebugMaterial(const glm::vec4& color) {
+    Lu::Component::Material material{};
+    material.albedo = color;
+    material.ambient = glm::vec4(glm::vec3(color) * 0.5f, color.a);
+    material.emission = glm::vec4(glm::vec3(color) * 0.25f, 0.0f);
+    material.roughness = 1.0f;
+    return material;
+}
+
+inline glm::vec4 resolveRigidBodyColor(flecs::entity owner, const Lu::Component::RigidBodyDesc& d) {
+    const auto& cfg = GetPhysicsDebugConfig();
+    if (owner.has<Lu::Component::PhysicsInactive>()) return cfg.inactiveColor;
+    if (d.isSensor) return cfg.sensorColor;
+    if (d.kind == Lu::Component::BodyKind::Static)    return cfg.staticColor;
+    if (d.kind == Lu::Component::BodyKind::Kinematic) return cfg.kinematicColor;
+    if (owner.has<Lu::Component::PhysicsSleeping>())  return cfg.sleepingDynamicColor;
+    return cfg.dynamicColor;
+}
+
+inline void appendShapeParts(flecs::world world, const Assets& assets,
+                             Lu::Component::ShapeKind kind,
+                             const glm::vec3& halfExtents,
+                             const glm::vec3& baseOffset,
+                             const glm::quat& baseRot,
+                             flecs::entity_t meshAsset,
+                             const glm::vec3& meshScale,
+                             const std::vector<glm::vec3>& convexPoints,
+                             std::vector<PartSpec>& out) {
+    switch (kind) {
+    case Lu::Component::ShapeKind::Box:
+        out.push_back({assets.box, baseOffset, baseRot, halfExtents * 2.0f});
+        break;
+    case Lu::Component::ShapeKind::Sphere:
+        out.push_back({assets.sphere, baseOffset, baseRot, glm::vec3(halfExtents.x)});
+        break;
+    case Lu::Component::ShapeKind::Cylinder:
+        out.push_back({assets.cylinder, baseOffset, baseRot, glm::vec3(halfExtents.x, halfExtents.y, halfExtents.x)});
+        break;
+    case Lu::Component::ShapeKind::Capsule: {
+        const float r = halfExtents.x, h = halfExtents.y;
+        out.push_back({assets.cylinder,       baseOffset,                                       baseRot, glm::vec3(r, h, r)});
+        out.push_back({assets.hemisphereUp,   baseOffset + baseRot * glm::vec3(0.0f,  h, 0.0f), baseRot, glm::vec3(r)});
+        out.push_back({assets.hemisphereDown, baseOffset + baseRot * glm::vec3(0.0f, -h, 0.0f), baseRot, glm::vec3(r)});
+        break;
+    }
+    case Lu::Component::ShapeKind::ConvexHull:
+    case Lu::Component::ShapeKind::TriangleMesh: {
+        glm::vec3 mn(FLT_MAX), mx(-FLT_MAX);
+        bool hasBounds = false;
+        if (!convexPoints.empty()) {
+            for (const auto& p : convexPoints) { mn = glm::min(mn, p * meshScale); mx = glm::max(mx, p * meshScale); }
+            hasBounds = true;
+        } else if (meshAsset != 0) {
+            flecs::entity asset(world, meshAsset);
+            if (const auto* geo = asset.is_alive() ? asset.try_get<Lu::Component::CpuMeshGeometry>() : nullptr) {
+                if (geo->data && !geo->data->empty()) {
+                    mn = geo->data->boundsMin * meshScale;
+                    mx = geo->data->boundsMax * meshScale;
+                    hasBounds = true;
+                }
+            }
+        }
+        if (hasBounds) {
+            const glm::vec3 center = 0.5f * (mn + mx);
+            const glm::vec3 size = glm::max(glm::abs(mx - mn), glm::vec3(0.05f));
+            out.push_back({assets.box, baseOffset + baseRot * center, baseRot, size});
+        } else {
+            out.push_back({assets.box, baseOffset, baseRot, halfExtents * 2.0f});
+        }
+        break;
+    }
+    case Lu::Component::ShapeKind::Compound:
+        break;
+    }
+}
+
+inline void spawnParts(flecs::entity owner, const Assets& assets, const std::vector<PartSpec>& specs,
                        const glm::vec4& color) {
     using namespace Lu::Component;
-    if (owner.has<PhysicsDebugHandle>()) return;   // already has a debug visual
+    if (owner.has<PhysicsDebugHandle>() || specs.empty()) return;
 
     flecs::world world = owner.world();
     const auto* ownerTransformPtr = owner.try_get<Transform>();
     if (!ownerTransformPtr) return;
     const Transform& ownerTransform = *ownerTransformPtr;
 
-    Lu::Component::Material material{};
-    material.albedo = color;
-    material.ambient = glm::vec4(glm::vec3(color) * 0.5f, color.a);
-    material.emission = glm::vec4(glm::vec3(color) * 0.25f, 0.0f);
-    material.roughness = 1.0f;
+    const Material material = makeDebugMaterial(color);
 
     PhysicsDebugHandle handle;
-    for (uint32_t i = 0; i < count && i < handle.parts.size(); ++i) {
+    handle.parts.reserve(specs.size());
+    for (const auto& spec : specs) {
         Transform t{};
-        t.position = ownerTransform.position + ownerTransform.rotation * specs[i].offset;
-        t.rotation = ownerTransform.rotation;
-        t.scale = specs[i].scale;
+        t.position = ownerTransform.position + ownerTransform.rotation * spec.offset;
+        t.rotation = ownerTransform.rotation * spec.rotation;
+        t.scale = spec.scale;
 
-        // debug root: Transform parent of the Mesh, has the (WORLD) transform of the Jolt shape.
-        // It must NOT be a child of the owner: a child's Transform is local to its parent's Transform, but
-        // `t` already is the world transform of the shape. The root is destroyed through PhysicsDebugHandle.
         flecs::entity root = world.entity()
             .set<Transform>(t)
-            .add<TransformGpu>()
-            .set<PhysicsDebugPart>({owner, specs[i].offset, specs[i].scale});
+            .add<TransformGpu>();
 
-        // debug mesh: wireframe line pipeline
-        world.entity()
+        flecs::entity meshEnt = world.entity()
             .set(flecs::Parent{root})
-            .set<Lu::Component::Mesh>({.mesh = specs[i].mesh, .pipeline = assets.pipeline})
+            .set<Lu::Component::Mesh>({.mesh = spec.mesh, .pipeline = assets.pipeline})
             .set<Lu::Component::Material>(material);
 
-        handle.parts[handle.count++] = root;
+        root.set<PhysicsDebugPart>({owner, meshEnt, spec.offset, spec.rotation, spec.scale, color});
+        handle.parts.push_back(root);
     }
-    owner.set<PhysicsDebugHandle>(handle);
+    owner.set<PhysicsDebugHandle>(std::move(handle));
 }
 
 inline void spawnRigidBody(flecs::entity e, const Assets& assets, const Lu::Component::RigidBodyDesc& d) {
-    const auto& cfg = GetPhysicsDebugConfig();
-    glm::vec4 color = d.kind == Lu::Component::BodyKind::Static    ? cfg.staticColor
-                    : d.kind == Lu::Component::BodyKind::Kinematic ? cfg.kinematicColor
-                                                                    : cfg.dynamicColor;
-    if (d.isSensor) color = cfg.sensorColor;
+    const glm::vec4 color = resolveRigidBodyColor(e, d);
+    std::vector<PartSpec> specs;
+    const glm::quat baseRot = glm::normalize(d.localRotation);
 
-    switch (d.shape) {
-    case Lu::Component::ShapeKind::Box: {
-        const PartSpec box{assets.box, glm::vec3(0.0f), d.halfExtents * 1.9f};
-        spawnParts(e, assets, &box, 1, color);
-        break;
+    if (d.shape == Lu::Component::ShapeKind::Compound) {
+        for (const auto& sub : d.subShapes) {
+            const glm::vec3 subOff = d.localOffset + baseRot * sub.localOffset;
+            const glm::quat subRot = baseRot * glm::normalize(sub.localRotation);
+            appendShapeParts(e.world(), assets, sub.shape, sub.halfExtents, subOff, subRot,
+                             sub.meshAsset, sub.meshScale, sub.convexPoints, specs);
+        }
+    } else {
+        appendShapeParts(e.world(), assets, d.shape, d.halfExtents, d.localOffset, baseRot,
+                         d.meshAsset, d.meshScale, d.convexPoints, specs);
     }
-    case Lu::Component::ShapeKind::Sphere: {
-        const PartSpec sphere{assets.sphere, glm::vec3(0.0f), glm::vec3(d.halfExtents.x * 0.9f)};
-        spawnParts(e, assets, &sphere, 1, color);
-        break;
-    }
-    case Lu::Component::ShapeKind::Capsule: {
-        // RigidBodyDesc: x = radius, y = half height of the cylinder part (Jolt CapsuleShape, axis Y)
-        const float r = d.halfExtents.x, h = d.halfExtents.y;
-        const PartSpec parts[3] = {
-            {assets.cylinder,       glm::vec3(0.0f),         glm::vec3(r, h, r)},
-            {assets.hemisphereUp,   glm::vec3(0.0f,  h, 0.0f), glm::vec3(r)},
-            {assets.hemisphereDown, glm::vec3(0.0f, -h, 0.0f), glm::vec3(r)},
-        };
-        spawnParts(e, assets, parts, 3, color);
-        break;
-    }
-    }
+    spawnParts(e, assets, specs, color);
 }
 
 inline void spawnCharacter(flecs::entity e, const Assets& assets, const Lu::Component::CharacterCapsule& c) {
-    // Transform is at the feet; Jolt lifts the capsule by halfHeight + radius.
     const float lift = c.halfHeight + c.radius;
-    const PartSpec parts[3] = {
-        {assets.cylinder,       glm::vec3(0.0f, lift, 0.0f),                glm::vec3(c.radius, c.halfHeight, c.radius)},
-        {assets.hemisphereUp,   glm::vec3(0.0f, lift + c.halfHeight, 0.0f), glm::vec3(c.radius)},
-        {assets.hemisphereDown, glm::vec3(0.0f, lift - c.halfHeight, 0.0f), glm::vec3(c.radius)},
+    const glm::quat id(1.0f, 0.0f, 0.0f, 0.0f);
+    std::vector<PartSpec> parts = {
+        {assets.cylinder,       glm::vec3(0.0f, lift, 0.0f),                id, glm::vec3(c.radius, c.halfHeight, c.radius)},
+        {assets.hemisphereUp,   glm::vec3(0.0f, lift + c.halfHeight, 0.0f), id, glm::vec3(c.radius)},
+        {assets.hemisphereDown, glm::vec3(0.0f, lift - c.halfHeight, 0.0f), id, glm::vec3(c.radius)},
     };
-    spawnParts(e, assets, parts, 3, GetPhysicsDebugConfig().characterColor);
+    spawnParts(e, assets, parts, GetPhysicsDebugConfig().characterColor);
+}
+
+inline void spawnConstraintLine(flecs::entity e, const Assets& assets) {
+    using namespace Lu::Component;
+    if (e.has<PhysicsDebugHandle>()) return;
+    flecs::world world = e.world();
+
+    Transform t{};
+    flecs::entity root = world.entity()
+        .set<Transform>(t)
+        .add<TransformGpu>()
+        .set<PhysicsDebugConstraintLine>({e});
+
+    world.entity()
+        .set(flecs::Parent{root})
+        .set<Lu::Component::Mesh>({.mesh = assets.unitLine, .pipeline = assets.pipeline})
+        .set<Lu::Component::Material>(makeDebugMaterial(GetPhysicsDebugConfig().constraintColor));
+
+    PhysicsDebugHandle handle;
+    handle.parts.push_back(root);
+    e.set<PhysicsDebugHandle>(std::move(handle));
 }
 
 } // namespace PhysicsDebugDetail
@@ -310,18 +356,12 @@ struct PhysicsDebug {
     PhysicsDebug(flecs::world& world) {
         using namespace Lu::Component;
         using namespace PhysicsDebugDetail;
-        using Lu::Component::CharacterCapsule;
-        using Lu::Component::PhysicsBody;
-        using Lu::Component::RigidBodyDesc;
 
-        // the observers below need the Jolt bodies / phases (no-op when it is already imported)
         world.import<Lu::Module::PhysicsModule>();
-
         world.component<PhysicsDebugPart>();
         world.component<PhysicsDebugHandle>();
+        world.component<PhysicsDebugConstraintLine>();
 
-        // ---- shared assets: unit wire meshes + line-list pipeline ---------------------------------
-        // (created now, the renderer does not accept new pipelines / geometry after App::run())
         const auto& cfg = GetPhysicsDebugConfig();
         auto assets = std::make_shared<PhysicsDebugDetail::Assets>();
         assets->box = registerMesh(world, "Mesh::PhysicsDebugBox", makeBox());
@@ -329,6 +369,7 @@ struct PhysicsDebug {
         assets->hemisphereUp = registerMesh(world, "Mesh::PhysicsDebugHemisphereUp", makeSphere(cfg.sphereRings, cfg.sphereSegments, true, false));
         assets->hemisphereDown = registerMesh(world, "Mesh::PhysicsDebugHemisphereDown", makeSphere(cfg.sphereRings, cfg.sphereSegments, false, false));
         assets->cylinder = registerMesh(world, "Mesh::PhysicsDebugCylinder", makeCylinder(cfg.sphereSegments));
+        assets->unitLine = registerMesh(world, "Mesh::PhysicsDebugUnitLine", makeUnitLine());
         assets->pipeline = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
             .name = "MeshPipe::PhysicsDebug", .capacity = cfg.capacity,
             .vertexShader = cfg.vertexShader, .fragmentShader = cfg.fragmentShader,
@@ -336,30 +377,32 @@ struct PhysicsDebug {
             .cullMode = VK_CULL_MODE_NONE,
             .depthTestEnable = cfg.depthTest});
 
-        // ---- destroy: the debug roots die with their Jolt shape (hook also fires when the owner is destructed) ----
         world.component<PhysicsDebugHandle>().on_remove([](flecs::entity owner, PhysicsDebugHandle& h) {
-            if (ecs_is_fini(owner.world().c_ptr())) return;   // world shutdown destroys everything anyway
-            for (uint32_t i = 0; i < h.count; ++i) {
-                if (h.parts[i].is_alive()) h.parts[i].destruct();   // the Mesh child goes with its parent
+            if (ecs_is_fini(owner.world().c_ptr())) return;
+            for (auto& part : h.parts) {
+                if (part.is_alive()) part.destruct();
             }
-            h.count = 0;
+            h.parts.clear();
         });
 
-        // ---- create: RigidBodyDesc + Transform => PhysicsBody exists => debug mesh -----------------------
         world.observer<const RigidBodyDesc, const Lu::Component::Transform>("PhysicsDebugCreateRigidBody")
             .event(flecs::OnAdd).with<PhysicsBody>()
             .each([assets](flecs::entity e, const RigidBodyDesc& d, const Lu::Component::Transform&) {
                 spawnRigidBody(e, *assets, d);
             });
 
-        // ---- create: CharacterCapsule + Transform (Jolt CharacterVirtual) -----------------------------------
         world.observer<const CharacterCapsule, const Lu::Component::Transform>("PhysicsDebugCreateCharacter")
             .event(flecs::OnSet)
             .each([assets](flecs::entity e, const CharacterCapsule& c, const Lu::Component::Transform&) {
                 spawnCharacter(e, *assets, c);
             });
 
-        // ---- destroy: shape removed => debug children removed (on_remove hook of PhysicsDebugHandle) --------
+        world.observer<const PhysicsConstraint>("PhysicsDebugCreateConstraint")
+            .event(flecs::OnAdd).with<PhysicsConstraintHandle>()
+            .each([assets](flecs::entity e, const PhysicsConstraint&) {
+                spawnConstraintLine(e, *assets);
+            });
+
         world.observer<>("PhysicsDebugDestroyRigidBody")
             .with<PhysicsBody>()
             .event(flecs::OnRemove)
@@ -370,21 +413,69 @@ struct PhysicsDebug {
             .event(flecs::OnRemove)
             .each([](flecs::entity e) { e.remove<PhysicsDebugHandle>(); });
 
-        // ---- follow the Jolt shape: after Jolt wrote the Transforms (PullDynamicBodies, CharacterCapsuleUpdate) ----
+        world.observer<>("PhysicsDebugDestroyConstraint")
+            .with<PhysicsConstraintHandle>()
+            .event(flecs::OnRemove)
+            .each([](flecs::entity e) { e.remove<PhysicsDebugHandle>(); });
+
         flecs::entity postPhysics = world.lookup("PostPhysics");
-        world.system<Lu::Component::Transform, const PhysicsDebugPart>("PhysicsDebugFollowShape")
+        world.system<Lu::Component::Transform, PhysicsDebugPart>("PhysicsDebugFollowShape")
             .kind(postPhysics)
-            .each([](Lu::Component::Transform& t, const PhysicsDebugPart& part) {
+            .each([](Lu::Component::Transform& t, PhysicsDebugPart& part) {
                 if (!part.owner.is_alive()) return;
                 const auto* ownerPtr = part.owner.try_get<Lu::Component::Transform>();
                 if (!ownerPtr) return;
                 const auto& owner = *ownerPtr;
                 t.position = owner.position + owner.rotation * part.offset;
-                t.rotation = owner.rotation;
+                t.rotation = owner.rotation * part.rotation;
                 t.scale = part.scale;
+
+                if (const auto* desc = part.owner.try_get<RigidBodyDesc>()) {
+                    const glm::vec4 desired = resolveRigidBodyColor(part.owner, *desc);
+                    if (glm::any(glm::greaterThan(glm::abs(desired - part.lastColor), glm::vec4(1e-3f)))) {
+                        part.lastColor = desired;
+                        if (part.meshEntity.is_alive()) {
+                            part.meshEntity.set<Lu::Component::Material>(makeDebugMaterial(desired));
+                        }
+                    }
+                }
             });
 
-        // ---- shapes that already exist (this module was imported after the scene was built) ---------------
+        world.system<Lu::Component::Transform, const PhysicsDebugConstraintLine>("PhysicsDebugFollowConstraints")
+            .kind(postPhysics)
+            .each([](flecs::iter& it, size_t, Lu::Component::Transform& t, const PhysicsDebugConstraintLine& line) {
+                if (!line.constraintEntity.is_alive()) return;
+                const auto* c = line.constraintEntity.try_get<PhysicsConstraint>();
+                if (!c) return;
+
+                flecs::world w = it.world();
+                glm::vec3 pA = c->pivotA;
+                glm::vec3 pB = c->pivotB;
+                if (c->bodyA != 0) {
+                    flecs::entity eA(w, c->bodyA);
+                    if (const auto* tfA = eA.is_alive() ? eA.try_get<Lu::Component::Transform>() : nullptr) {
+                        pA = tfA->position;
+                    }
+                }
+                if (c->bodyB != 0) {
+                    flecs::entity eB(w, c->bodyB);
+                    if (const auto* tfB = eB.is_alive() ? eB.try_get<Lu::Component::Transform>() : nullptr) {
+                        pB = tfB->position;
+                    }
+                }
+
+                if (c->kind == ConstraintKind::Distance) {
+                    orientSegmentTransform(t, pA, pB);
+                } else if (c->kind == ConstraintKind::Hinge || c->kind == ConstraintKind::Slider) {
+                    const glm::vec3 axis = glm::length(c->axisA) > 1e-5f
+                        ? glm::normalize(c->axisA)
+                        : glm::vec3(0.0f, 1.0f, 0.0f);
+                    orientSegmentTransform(t, c->pivotA - axis * 1.5f, c->pivotA + axis * 1.5f);
+                } else {
+                    orientSegmentTransform(t, pA, pB);
+                }
+            });
+
         world.defer_begin();
         world.query<const RigidBodyDesc, const Lu::Component::Transform, const PhysicsBody>()
             .each([assets](flecs::entity e, const RigidBodyDesc& d, const Lu::Component::Transform&, const PhysicsBody&) {
@@ -393,6 +484,10 @@ struct PhysicsDebug {
         world.query<const CharacterCapsule, const Lu::Component::Transform>()
             .each([assets](flecs::entity e, const CharacterCapsule& c, const Lu::Component::Transform&) {
                 spawnCharacter(e, *assets, c);
+            });
+        world.query<const PhysicsConstraint, const PhysicsConstraintHandle>()
+            .each([assets](flecs::entity e, const PhysicsConstraint&, const PhysicsConstraintHandle&) {
+                spawnConstraintLine(e, *assets);
             });
         world.defer_end();
     }

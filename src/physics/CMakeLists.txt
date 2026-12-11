@@ -4,6 +4,8 @@ project(LCA)
 
 add_library(lu_physics STATIC
 PhysicsLayers.hpp
+PhysicsShapes.hpp
+PhysicsConstraints.hpp
 Physics.hpp
 Physics.cpp
 PhysicsComponents.hpp

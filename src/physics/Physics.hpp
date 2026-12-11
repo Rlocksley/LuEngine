@@ -262,7 +262,7 @@ private:
     uint64_t broadPhaseOptimizeCount_{0};
     bool runtimeAcquired_{false};
 
-    Component::PhysicsLayerRegistry ownedFallbackLayers;
+    Component::PhysicsLayerRegistry frozenLayers_;
     BodyEntityTable bodyTable;
     CollisionQueue contactQueue;
     std::unique_ptr<DynamicBPLayerInterface> broadPhaseLayerInterface;

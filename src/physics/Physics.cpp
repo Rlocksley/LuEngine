@@ -48,6 +48,11 @@ void Physics::init(const Component::PhysicsLayerRegistry& layerRegistry) {
     acquireJoltRuntime();
     runtimeAcquired_ = true;
 
+    // Copy finalized layer registry by value so Jolt's filter interfaces never hold
+    // a dangling reference into Flecs singleton storage if archetype tables relocate.
+    frozenLayers_ = layerRegistry;
+    frozenLayers_.finalize();
+
     bodyTable.init(maxBodies);
 
     tempAllocator = std::make_unique<::JPH::TempAllocatorImpl>(tempAllocatorSize);
@@ -55,9 +60,9 @@ void Physics::init(const Component::PhysicsLayerRegistry& layerRegistry) {
     jobSystemThreadPool = std::make_unique<::JPH::JobSystemThreadPool>(
         ::JPH::cMaxPhysicsJobs, ::JPH::cMaxPhysicsBarriers, static_cast<int>(std::max(1u, hw - 1)));
 
-    broadPhaseLayerInterface      = std::make_unique<DynamicBPLayerInterface>(layerRegistry);
-    objectVsBroadPhaseLayerFilter = std::make_unique<DynamicObjectVsBPLayerFilter>(layerRegistry);
-    objectLayerPairFilter         = std::make_unique<DynamicObjectLayerPairFilter>(layerRegistry);
+    broadPhaseLayerInterface      = std::make_unique<DynamicBPLayerInterface>(frozenLayers_);
+    objectVsBroadPhaseLayerFilter = std::make_unique<DynamicObjectVsBPLayerFilter>(frozenLayers_);
+    objectLayerPairFilter         = std::make_unique<DynamicObjectLayerPairFilter>(frozenLayers_);
 
     physicsSystem = std::make_unique<::JPH::PhysicsSystem>();
     physicsSystem->Init(maxBodies, numBodyMutexes, maxBodyPairs, maxContactConstraints,
@@ -76,9 +81,9 @@ void Physics::init(const Component::PhysicsLayerRegistry& layerRegistry) {
 
 void Physics::init() {
     if (isInitialized()) return;
-    ownedFallbackLayers = Component::PhysicsLayerRegistry{};
-    ownedFallbackLayers.finalize();
-    init(ownedFallbackLayers);
+    Component::PhysicsLayerRegistry defaultLayers{};
+    defaultLayers.finalize();
+    init(defaultLayers);
 }
 
 void Physics::shutdown() {
