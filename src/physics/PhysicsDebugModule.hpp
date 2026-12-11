@@ -36,8 +36,11 @@ struct PhysicsDebugConfig {
     glm::vec4 sleepingDynamicColor{0.12f, 0.48f, 0.20f, 1.0f};
     glm::vec4 inactiveColor{0.18f, 0.85f, 0.95f, 1.0f};
     glm::vec4 sensorColor{0.95f, 0.30f, 1.00f, 1.0f};
+    glm::vec4 sensorActiveColor{1.00f, 0.70f, 1.00f, 1.0f};
     glm::vec4 characterColor{1.00f, 0.50f, 0.15f, 1.0f};
     glm::vec4 constraintColor{1.00f, 0.92f, 0.25f, 1.0f};
+    glm::vec4 terrainActiveColor{0.25f, 0.85f, 0.45f, 1.0f};
+    glm::vec4 terrainInactiveColor{0.35f, 0.38f, 0.42f, 1.0f};
 };
 
 inline PhysicsDebugConfig& GetPhysicsDebugConfig() {
@@ -197,12 +200,54 @@ inline Lu::Component::Material makeDebugMaterial(const glm::vec4& color) {
 
 inline glm::vec4 resolveRigidBodyColor(flecs::entity owner, const Lu::Component::RigidBodyDesc& d) {
     const auto& cfg = GetPhysicsDebugConfig();
-    if (owner.has<Lu::Component::PhysicsInactive>()) return cfg.inactiveColor;
+    if (owner.has<Lu::Component::PhysicsFrozenByTerrain>() || owner.has<Lu::Component::PhysicsInactive>()) return cfg.inactiveColor;
     if (d.isSensor) return cfg.sensorColor;
     if (d.kind == Lu::Component::BodyKind::Static)    return cfg.staticColor;
     if (d.kind == Lu::Component::BodyKind::Kinematic) return cfg.kinematicColor;
     if (owner.has<Lu::Component::PhysicsSleeping>())  return cfg.sleepingDynamicColor;
     return cfg.dynamicColor;
+}
+
+inline glm::vec4 resolveTerrainColor(flecs::entity chunk) {
+    const auto& cfg = GetPhysicsDebugConfig();
+    return chunk.has<Lu::Component::PhysicsActive>() ? cfg.terrainActiveColor : cfg.terrainInactiveColor;
+}
+
+inline void spawnTerrainChunkBounds(flecs::entity e, const Assets& assets, const Lu::Component::TerrainChunk& c) {
+    using namespace Lu::Component;
+    if (e.has<PhysicsDebugHandle>() || c.heights.empty()) return;
+    flecs::world world = e.world();
+
+    float minH = FLT_MAX, maxH = -FLT_MAX;
+    for (float h : c.heights) {
+        if (h == TerrainChunk::kHoleValue) continue;
+        minH = std::min(minH, h * c.heightScale);
+        maxH = std::max(maxH, h * c.heightScale);
+    }
+    if (minH > maxH) { minH = 0.0f; maxH = 0.0f; }
+    const float s = c.worldSize();
+    const float height = std::max(maxH - minH, 0.25f);
+    const glm::vec3 center(c.origin.x + s * 0.5f, c.origin.y + (minH + maxH) * 0.5f, c.origin.z + s * 0.5f);
+    const glm::vec3 scale(s, height, s);
+
+    const glm::vec4 color = resolveTerrainColor(e);
+    Transform t{};
+    t.position = center;
+    t.rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    t.scale = scale;
+
+    flecs::entity root = world.entity()
+        .set<Transform>(t)
+        .add<TransformGpu>();
+    flecs::entity meshEnt = world.entity()
+        .set(flecs::Parent{root})
+        .set<Lu::Component::Mesh>({.mesh = assets.box, .pipeline = assets.pipeline})
+        .set<Lu::Component::Material>(makeDebugMaterial(color));
+
+    root.set<PhysicsDebugPart>({e, meshEnt, center, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), scale, color});
+    PhysicsDebugHandle handle;
+    handle.parts.push_back(root);
+    e.set<PhysicsDebugHandle>(std::move(handle));
 }
 
 inline void appendShapeParts(flecs::world world, const Assets& assets,
@@ -316,6 +361,32 @@ inline void spawnRigidBody(flecs::entity e, const Assets& assets, const Lu::Comp
     spawnParts(e, assets, specs, color);
 }
 
+inline glm::vec4 resolveSensorColor(flecs::entity owner) {
+    const auto& cfg = GetPhysicsDebugConfig();
+    if (owner.has<Lu::Component::PhysicsInactive>()) return cfg.inactiveColor;
+    if (owner.has<Lu::Component::Overlapping>(flecs::Wildcard)) return cfg.sensorActiveColor;
+    return cfg.sensorColor;
+}
+
+inline void spawnSensor(flecs::entity e, const Assets& assets, const Lu::Component::PhysicsSensor& s) {
+    const glm::vec4 color = resolveSensorColor(e);
+    std::vector<PartSpec> specs;
+    const glm::quat baseRot = glm::normalize(s.localRotation);
+
+    if (s.shape == Lu::Component::ShapeKind::Compound) {
+        for (const auto& sub : s.subShapes) {
+            const glm::vec3 subOff = s.localOffset + baseRot * sub.localOffset;
+            const glm::quat subRot = baseRot * glm::normalize(sub.localRotation);
+            appendShapeParts(e.world(), assets, sub.shape, sub.halfExtents, subOff, subRot,
+                             sub.meshAsset, sub.meshScale, sub.convexPoints, specs);
+        }
+    } else {
+        appendShapeParts(e.world(), assets, s.shape, s.halfExtents, s.localOffset, baseRot,
+                         s.meshAsset, s.meshScale, s.convexPoints, specs);
+    }
+    spawnParts(e, assets, specs, color);
+}
+
 inline void spawnCharacter(flecs::entity e, const Assets& assets, const Lu::Component::CharacterCapsule& c) {
     const float lift = c.halfHeight + c.radius;
     const glm::quat id(1.0f, 0.0f, 0.0f, 0.0f);
@@ -391,6 +462,18 @@ struct PhysicsDebug {
                 spawnRigidBody(e, *assets, d);
             });
 
+        world.observer<const PhysicsSensor, const Lu::Component::Transform>("PhysicsDebugCreateSensor")
+            .event(flecs::OnAdd).with<PhysicsBody>()
+            .each([assets](flecs::entity e, const PhysicsSensor& s, const Lu::Component::Transform&) {
+                spawnSensor(e, *assets, s);
+            });
+
+        world.observer<const TerrainChunk>("PhysicsDebugCreateTerrain")
+            .event(flecs::OnAdd).with<PhysicsBody>()
+            .each([assets](flecs::entity e, const TerrainChunk& c) {
+                spawnTerrainChunkBounds(e, *assets, c);
+            });
+
         world.observer<const CharacterCapsule, const Lu::Component::Transform>("PhysicsDebugCreateCharacter")
             .event(flecs::OnSet)
             .each([assets](flecs::entity e, const CharacterCapsule& c, const Lu::Component::Transform&) {
@@ -423,6 +506,16 @@ struct PhysicsDebug {
             .kind(postPhysics)
             .each([](Lu::Component::Transform& t, PhysicsDebugPart& part) {
                 if (!part.owner.is_alive()) return;
+                if (part.owner.has<TerrainChunk>()) {
+                    const glm::vec4 desired = resolveTerrainColor(part.owner);
+                    if (glm::any(glm::greaterThan(glm::abs(desired - part.lastColor), glm::vec4(1e-3f)))) {
+                        part.lastColor = desired;
+                        if (part.meshEntity.is_alive()) {
+                            part.meshEntity.set<Lu::Component::Material>(makeDebugMaterial(desired));
+                        }
+                    }
+                    return;
+                }
                 const auto* ownerPtr = part.owner.try_get<Lu::Component::Transform>();
                 if (!ownerPtr) return;
                 const auto& owner = *ownerPtr;
@@ -432,6 +525,14 @@ struct PhysicsDebug {
 
                 if (const auto* desc = part.owner.try_get<RigidBodyDesc>()) {
                     const glm::vec4 desired = resolveRigidBodyColor(part.owner, *desc);
+                    if (glm::any(glm::greaterThan(glm::abs(desired - part.lastColor), glm::vec4(1e-3f)))) {
+                        part.lastColor = desired;
+                        if (part.meshEntity.is_alive()) {
+                            part.meshEntity.set<Lu::Component::Material>(makeDebugMaterial(desired));
+                        }
+                    }
+                } else if (part.owner.has<PhysicsSensor>()) {
+                    const glm::vec4 desired = resolveSensorColor(part.owner);
                     if (glm::any(glm::greaterThan(glm::abs(desired - part.lastColor), glm::vec4(1e-3f)))) {
                         part.lastColor = desired;
                         if (part.meshEntity.is_alive()) {
@@ -480,6 +581,14 @@ struct PhysicsDebug {
         world.query<const RigidBodyDesc, const Lu::Component::Transform, const PhysicsBody>()
             .each([assets](flecs::entity e, const RigidBodyDesc& d, const Lu::Component::Transform&, const PhysicsBody&) {
                 spawnRigidBody(e, *assets, d);
+            });
+        world.query<const PhysicsSensor, const Lu::Component::Transform, const PhysicsBody>()
+            .each([assets](flecs::entity e, const PhysicsSensor& s, const Lu::Component::Transform&, const PhysicsBody&) {
+                spawnSensor(e, *assets, s);
+            });
+        world.query<const TerrainChunk, const PhysicsBody>()
+            .each([assets](flecs::entity e, const TerrainChunk& c, const PhysicsBody&) {
+                spawnTerrainChunkBounds(e, *assets, c);
             });
         world.query<const CharacterCapsule, const Lu::Component::Transform>()
             .each([assets](flecs::entity e, const CharacterCapsule& c, const Lu::Component::Transform&) {

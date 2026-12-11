@@ -15,6 +15,7 @@
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseQuery.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollidePointResult.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -71,9 +72,87 @@ inline void ensurePhysicsInitialized(flecs::world world) {
     ctx->physics->init(reg);
     Core::SetActivePhysics(ctx->physics.get());
 
+    // Per-cell HeightFieldShape material combine hooks (zero-RTTI safe: Jolt.lib may be built with /GR-)
+    auto& ps = ctx->physics->getPhysicsSystem();
+    ps.SetCombineFriction([](const ::JPH::Body& b1, const ::JPH::SubShapeID& s1,
+                             const ::JPH::Body& b2, const ::JPH::SubShapeID& s2) -> float {
+        float f1 = b1.GetFriction();
+        float f2 = b2.GetFriction();
+        if (b1.GetShape()->GetSubType() == ::JPH::EShapeSubType::HeightField) {
+            const ::JPH::PhysicsMaterial* m1 = b1.GetShape()->GetMaterial(s1);
+            if (m1 && m1 != ::JPH::PhysicsMaterial::sDefault.GetPtr()) {
+                f1 = static_cast<const Core::TerrainPhysicsMaterial*>(m1)->friction();
+            }
+        }
+        if (b2.GetShape()->GetSubType() == ::JPH::EShapeSubType::HeightField) {
+            const ::JPH::PhysicsMaterial* m2 = b2.GetShape()->GetMaterial(s2);
+            if (m2 && m2 != ::JPH::PhysicsMaterial::sDefault.GetPtr()) {
+                f2 = static_cast<const Core::TerrainPhysicsMaterial*>(m2)->friction();
+            }
+        }
+        return std::sqrt(std::max(0.0f, f1 * f2));
+    });
+    ps.SetCombineRestitution([](const ::JPH::Body& b1, const ::JPH::SubShapeID& s1,
+                                const ::JPH::Body& b2, const ::JPH::SubShapeID& s2) -> float {
+        float r1 = b1.GetRestitution();
+        float r2 = b2.GetRestitution();
+        if (b1.GetShape()->GetSubType() == ::JPH::EShapeSubType::HeightField) {
+            const ::JPH::PhysicsMaterial* m1 = b1.GetShape()->GetMaterial(s1);
+            if (m1 && m1 != ::JPH::PhysicsMaterial::sDefault.GetPtr()) {
+                r1 = static_cast<const Core::TerrainPhysicsMaterial*>(m1)->restitution();
+            }
+        }
+        if (b2.GetShape()->GetSubType() == ::JPH::EShapeSubType::HeightField) {
+            const ::JPH::PhysicsMaterial* m2 = b2.GetShape()->GetMaterial(s2);
+            if (m2 && m2 != ::JPH::PhysicsMaterial::sDefault.GetPtr()) {
+                r2 = static_cast<const Core::TerrainPhysicsMaterial*>(m2)->restitution();
+            }
+        }
+        return std::max(r1, r2);
+    });
+
     const auto& cfg = world.ensure<PhysicsSimulationConfig>();
     ctx->physics->setGravity(cfg.gravity);
     ctx->appliedGravity = cfg.gravity;
+}
+
+inline PhysicsStreamingConfig& getWorldStreamingConfig(flecs::world world) {
+    return world.ensure<PhysicsStreamingConfig>();
+}
+
+inline bool isStreamableEntity(flecs::entity e) {
+    if (!e.is_alive() || e.has<TerrainChunk>() || e.has<PhysicsFocus>() || e.has<PhysicsAlwaysActive>()) {
+        return false;
+    }
+    if (const auto* sensor = e.try_get<PhysicsSensor>()) {
+        return sensor->streamWithTerrain;
+    }
+    if (const auto* rb = e.try_get<RigidBodyDesc>()) {
+        return rb->kind != BodyKind::Static || rb->isSensor;
+    }
+    if (e.has<CharacterCapsule>()) {
+        return true;
+    }
+    return false;
+}
+
+inline bool areFootprintChunksActive(flecs::world world,
+                                     const PhysicsWorldContext& ctx,
+                                     const PhysicsStreamingConfig& cfg,
+                                     const Core::ChunkFootprint& fp) {
+    if (ctx.terrainChunks.empty()) return true;
+    for (int32_t x = fp.x0; x <= fp.x1; ++x) {
+        for (int32_t z = fp.z0; z <= fp.z1; ++z) {
+            auto it = ctx.terrainChunks.find(TerrainIndex::key(glm::ivec2(x, z)));
+            if (it == ctx.terrainChunks.end()) {
+                if (cfg.boundaryPolicy == WorldBoundaryPolicy::RequireAllChunks) return false;
+                continue;
+            }
+            flecs::entity ch(world, it->second);
+            if (!ch.is_alive() || !ch.has<PhysicsActive>()) return false;
+        }
+    }
+    return true;
 }
 
 struct BodyIdCollector final : ::JPH::CollideShapeBodyCollector {
@@ -81,79 +160,161 @@ struct BodyIdCollector final : ::JPH::CollideShapeBodyCollector {
     void AddHit(const ::JPH::BodyID& id) override { ids.push_back(id); }
 };
 
-inline void freezeBodiesOfChunk(flecs::entity chunk, const TerrainChunk& c) {
-    flecs::world world = chunk.world();
-    auto* ctx = world.try_get_mut<PhysicsWorldContext>();
-    if (!ctx || !ctx->physics || !ctx->physics->isInitialized() || c.heights.empty()) return;
-    auto& phys = *ctx->physics;
-    const auto& cfg = GetStreamingConfig();
-
-    const auto [mn, mx] = std::minmax_element(c.heights.begin(), c.heights.end());
-    const float y0 = std::min(*mn * c.heightScale, *mx * c.heightScale);
-    const float y1 = std::max(*mn * c.heightScale, *mx * c.heightScale);
-    const float s  = c.worldSize();
-    const float eps = 1e-3f;
-    const glm::vec3 lo(c.origin.x + eps,     c.origin.y + y0 - cfg.freezeBelowTerrain, c.origin.z + eps);
-    const glm::vec3 hi(c.origin.x + s - eps, c.origin.y + y1 + cfg.freezeAboveTerrain, c.origin.z + s - eps);
-
-    BodyIdCollector hits;
-    phys.getPhysicsSystem().GetBroadPhaseQuery().CollideAABox(
-        ::JPH::AABox(Core::toJoltVec3(lo), Core::toJoltVec3(hi)), hits);
-
+// Freezes all streamable non-static RigidBodies and Sensors overlapping ANY deactivating chunk
+// (including 2-chunk edges and 4-chunk corners), deduplicating across simultaneous chunk deactivations.
+inline void freezeBodiesOfChunks(flecs::world world,
+                                 PhysicsWorldContext& ctx,
+                                 const PhysicsStreamingConfig& cfg,
+                                 const std::vector<flecs::entity>& deactivatedChunks,
+                                 std::vector<::JPH::BodyID>& outToDeactivate) {
+    if (deactivatedChunks.empty() || !ctx.physics || !ctx.physics->isInitialized()) return;
+    auto& phys = *ctx.physics;
     auto& bi = phys.getBodyInterface();
-    auto& frozen = ctx->frozenEntities;
+    const float pad = std::max(cfg.seamPadding, 0.0f);
 
-    for (const ::JPH::BodyID& id : hits.ids) {
-        if (bi.GetMotionType(id) == ::JPH::EMotionType::Static) continue;
-        flecs::entity collEntity(world, static_cast<flecs::entity_t>(bi.GetUserData(id)));
-        if (!collEntity.is_alive() || collEntity == chunk || collEntity.has<PhysicsFocus>()) continue;
-        collEntity.set<Inactivate>({chunk.id()});
-        if (std::find(frozen.begin(), frozen.end(), collEntity.id()) == frozen.end()) {
-            frozen.push_back(collEntity.id());
+    std::vector<flecs::entity_t> candidateIds;
+    for (flecs::entity chunk : deactivatedChunks) {
+        const auto* c = chunk.is_alive() ? chunk.try_get<TerrainChunk>() : nullptr;
+        if (!c || c->heights.empty()) continue;
+
+        float minH = FLT_MAX, maxH = -FLT_MAX;
+        for (float h : c->heights) {
+            if (h == TerrainChunk::kHoleValue) continue;
+            const float wy = h * c->heightScale;
+            minH = std::min(minH, wy);
+            maxH = std::max(maxH, wy);
+        }
+        if (minH > maxH) { minH = 0.0f; maxH = 0.0f; }
+
+        const float s = c->worldSize();
+        // Outward seamPadding ensures bodies sitting exactly on edges or corners are never missed.
+        const glm::vec3 lo(c->origin.x - pad,     c->origin.y + minH - cfg.freezeBelowTerrain, c->origin.z - pad);
+        const glm::vec3 hi(c->origin.x + s + pad, c->origin.y + maxH + cfg.freezeAboveTerrain, c->origin.z + s + pad);
+
+        BodyIdCollector hits;
+        phys.getPhysicsSystem().GetBroadPhaseQuery().CollideAABox(
+            ::JPH::AABox(Core::toJoltVec3(lo), Core::toJoltVec3(hi)), hits);
+
+        for (const ::JPH::BodyID& id : hits.ids) {
+            const flecs::entity_t entId = phys.getBodyTable().get(id);
+            if (entId != 0) candidateIds.push_back(entId);
+        }
+    }
+
+    if (candidateIds.empty()) return;
+    std::sort(candidateIds.begin(), candidateIds.end());
+    candidateIds.erase(std::unique(candidateIds.begin(), candidateIds.end()), candidateIds.end());
+
+    for (flecs::entity_t entId : candidateIds) {
+        flecs::entity e(world, entId);
+        if (!isStreamableEntity(e)) continue;
+        const auto* body = e.try_get<PhysicsBody>();
+        if (!body || body->id.IsInvalid()) continue;
+
+        const ::JPH::AABox bounds = bi.GetTransformedShape(body->id).GetWorldSpaceBounds();
+        const Core::ChunkFootprint fp = Core::computeChunkFootprint(bounds, cfg);
+        // Save linear & angular velocity before RemoveBody (Jolt's DeactivateBodies resets motion to 0)
+        glm::vec3 linVel(0.0f), angVel(0.0f);
+        const bool isDyn = (bi.GetMotionType(body->id) == ::JPH::EMotionType::Dynamic);
+        if (isDyn) {
+            const auto lv = bi.GetLinearVelocity(body->id);
+            const auto av = bi.GetAngularVelocity(body->id);
+            linVel = glm::vec3(lv.GetX(), lv.GetY(), lv.GetZ());
+            angVel = glm::vec3(av.GetX(), av.GetY(), av.GetZ());
+        }
+        ctx.frozenRegistry.insertOrUpdate(entId, fp, linVel, angVel, isDyn);
+
+        // Reconcile active contacts/overlaps according to SensorFreezePolicy
+        bool emitExit = true;
+        if (const auto* sensor = e.try_get<PhysicsSensor>()) {
+            emitExit = (sensor->freezePolicy == SensorFreezePolicy::EmitExitOnFreeze);
+        }
+        // Clear contacts before removing body (forward-declared below via lambda or helper)
+        if (!ecs_is_fini(world.c_ptr())) {
+            struct P { flecs::entity_t id; bool ov; };
+            std::vector<P> partners;
+            e.each<ContactInfo>([&](flecs::entity other) {
+                partners.push_back({other.id(), e.has<Overlapping>(other)});
+            });
+            for (const auto& p : partners) {
+                flecs::entity other(world, p.id);
+                if (other.is_alive()) {
+                    other.remove<Touching>(e);
+                    other.remove<Overlapping>(e);
+                    other.remove<ContactInfo>(e);
+                    if (emitExit && p.ov) other.add<SensorExit>(e);
+                }
+                e.remove<Touching>(other);
+                e.remove<Overlapping>(other);
+                e.remove<ContactInfo>(other);
+            }
+        }
+
+        e.remove<Inactivate>();
+        e.remove<PhysicsActive>();
+        e.add<PhysicsInactive>();
+        e.add<PhysicsFrozenByTerrain>();
+        e.remove<PhysicsActivationDirty>();
+        if (phys.isInWorld(body->id)) {
+            outToDeactivate.push_back(body->id);
         }
     }
 }
 
-inline void thawBodiesAround(flecs::entity chunk, const TerrainChunk& c) {
-    flecs::world world = chunk.world();
-    auto* ctx = world.try_get_mut<PhysicsWorldContext>();
-    if (!ctx || !ctx->physics || !ctx->physics->isInitialized()) return;
-    auto& frozen = ctx->frozenEntities;
-    if (frozen.empty()) return;
+struct ThawedVelocityRestore {
+    ::JPH::BodyID id;
+    glm::vec3 linearVel;
+    glm::vec3 angularVel;
+};
 
-    auto& phys = *ctx->physics;
-    auto& bi = phys.getBodyInterface();
-    const auto& index = ctx->terrainChunks;
-    const float cs  = GetStreamingConfig().chunkWorldSize;
-    const float s   = c.worldSize();
-    const float eps = 1e-3f;
+// Thaws frozen entities ONLY when 100% of the chunks in their XZ footprint are PhysicsActive.
+inline void thawBodiesForChunks(flecs::world world,
+                                PhysicsWorldContext& ctx,
+                                const PhysicsStreamingConfig& cfg,
+                                const std::vector<flecs::entity>& activatedChunks,
+                                std::vector<::JPH::BodyID>& outToActivate,
+                                std::vector<ThawedVelocityRestore>& outVelocities) {
+    if (activatedChunks.empty() || ctx.frozenRegistry.count() == 0 || !ctx.physics || !ctx.physics->isInitialized()) return;
 
-    frozen.erase(std::remove_if(frozen.begin(), frozen.end(), [&](flecs::entity_t id) -> bool {
+    std::vector<flecs::entity_t> candidates;
+    for (flecs::entity chunk : activatedChunks) {
+        if (const auto* c = chunk.is_alive() ? chunk.try_get<TerrainChunk>() : nullptr) {
+            ctx.frozenRegistry.collectBucketCandidates(c->coord, candidates);
+        }
+    }
+    if (candidates.empty()) return;
+    std::sort(candidates.begin(), candidates.end());
+    candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+
+    auto& bi = ctx.physics->getBodyInterface();
+    for (flecs::entity_t id : candidates) {
         flecs::entity e(world, id);
         const auto* body = e.is_alive() ? e.try_get<PhysicsBody>() : nullptr;
-        if (!body || !e.has<PhysicsInactive>()) return true;
-
-        const ::JPH::AABox b = bi.GetTransformedShape(body->id).GetWorldSpaceBounds();
-        const float minX = b.mMin.GetX(), maxX = b.mMax.GetX();
-        const float minZ = b.mMin.GetZ(), maxZ = b.mMax.GetZ();
-
-        if (maxX < c.origin.x || minX > c.origin.x + s || maxZ < c.origin.z || minZ > c.origin.z + s) return false;
-
-        const int x0 = static_cast<int>(std::floor(minX / cs));
-        const int z0 = static_cast<int>(std::floor(minZ / cs));
-        const int x1 = std::max(x0, static_cast<int>(std::floor((maxX - eps) / cs)));
-        const int z1 = std::max(z0, static_cast<int>(std::floor((maxZ - eps) / cs)));
-        for (int x = x0; x <= x1; ++x) {
-            for (int z = z0; z <= z1; ++z) {
-                auto it = index.find(TerrainIndex::key(glm::ivec2(x, z)));
-                if (it == index.end()) return false;
-                flecs::entity ch(world, it->second);
-                if (!ch.is_alive() || !ch.has<PhysicsActive>()) return false;
-            }
+        if (!body || body->id.IsInvalid() || !e.has<PhysicsFrozenByTerrain>()) {
+            ctx.frozenRegistry.erase(id);
+            continue;
         }
-        activate(e);
-        return true;
-    }), frozen.end());
+
+        const ::JPH::AABox bounds = bi.GetTransformedShape(body->id).GetWorldSpaceBounds();
+        const Core::ChunkFootprint fp = Core::computeChunkFootprint(bounds, cfg);
+        if (!areFootprintChunksActive(world, ctx, cfg, fp)) {
+            ctx.frozenRegistry.insertOrUpdate(id, fp);
+            continue;
+        }
+
+        if (const auto* entry = ctx.frozenRegistry.findEntry(id); entry && entry->hasSavedVelocity) {
+            outVelocities.push_back({body->id, entry->linearVelocity, entry->angularVelocity});
+        }
+
+        ctx.frozenRegistry.erase(id);
+        e.remove<PhysicsFrozenByTerrain>();
+        e.remove<PhysicsInactive>();
+        e.add<PhysicsActive>();
+        e.remove<PhysicsActivationDirty>();
+        if (!ctx.physics->isInWorld(body->id)) {
+            outToActivate.push_back(body->id);
+        }
+    }
 }
 
 inline ::JPH::BodyID makeRigidBody(flecs::world world, PhysicsWorldContext& ctx,
@@ -174,6 +335,8 @@ inline ::JPH::BodyID makeRigidBody(flecs::world world, PhysicsWorldContext& ctx,
     s.mFriction = d.friction;
     s.mRestitution = d.restitution;
     s.mIsSensor = d.isSensor;
+    // Allow kinematic rigid bodies and sensors to generate contacts with static/kinematic bodies.
+    s.mCollideKinematicVsNonDynamic = (d.kind == BodyKind::Kinematic || d.isSensor);
     s.mLinearVelocity = Core::toJoltVec3(d.linearVelocity);
     s.mMotionQuality = toJoltMotionQuality(d.motionQuality);
     s.mAllowedDOFs = static_cast<::JPH::EAllowedDOFs>(d.allowedDOFs);
@@ -193,32 +356,99 @@ inline ::JPH::BodyID makeRigidBody(flecs::world world, PhysicsWorldContext& ctx,
 
 inline ::JPH::BodyID makeHeightfieldBody(Core::Physics& phys, const PhysicsLayerRegistry& reg,
                                          flecs::entity e, const TerrainChunk& c) {
-    ::JPH::HeightFieldShapeSettings hf(c.heights.data(), ::JPH::Vec3::sZero(),
-                                       ::JPH::Vec3(c.cellSize, c.heightScale, c.cellSize), c.sampleCount);
-    auto result = hf.Create();
-    if (result.HasError()) return ::JPH::BodyID();
-    const PhysicsLayer layer = resolveTerrainLayer(reg, c);
-    ::JPH::BodyCreationSettings s(result.Get(), ::JPH::RVec3(c.origin.x, c.origin.y, c.origin.z),
-                                  ::JPH::Quat::sIdentity(), ::JPH::EMotionType::Static,
-                                  static_cast<::JPH::ObjectLayer>(layer));
-    return phys.createBody(s, e.id());
+    return Core::buildHeightfieldBody(phys, reg, e, c);
 }
 
-inline void clearContactsForEntity(flecs::entity e) {
+inline ::JPH::BodyID makeSensorBody(flecs::world world, PhysicsWorldContext& ctx,
+                                    const PhysicsLayerRegistry& reg,
+                                    flecs::entity e, const PhysicsSensor& s,
+                                    const glm::vec3& pos, const glm::quat& rot) {
+    ::JPH::ShapeRefC shape = Core::buildOrGetShape(
+        world, ctx.shapeCache, s.shape, s.halfExtents,
+        s.localOffset, s.localRotation, glm::vec3(0.0f),
+        s.meshAsset, s.meshScale, s.convexPoints, s.subShapes);
+    if (!shape) return ::JPH::BodyID();
+
+    const BodyKind kind = static_cast<BodyKind>(s.motionKind);
+    const ::JPH::EMotionType motion = toJoltMotionType(kind);
+    const PhysicsLayer layer = s.layer.isValid() ? s.layer : reg.defaultSensorLayer();
+
+    ::JPH::BodyCreationSettings bcs(shape.GetPtr(), ::JPH::RVec3(pos.x, pos.y, pos.z),
+                                    Core::toJoltQuat(glm::normalize(rot)), motion,
+                                    static_cast<::JPH::ObjectLayer>(layer));
+    bcs.mIsSensor = true;
+    bcs.mCollideKinematicVsNonDynamic = true;
+    bcs.mGravityFactor = 0.0f;
+    if (kind == BodyKind::Dynamic) {
+        bcs.mOverrideMassProperties = ::JPH::EOverrideMassProperties::CalculateInertia;
+        bcs.mMassPropertiesOverride.mMass = 1.0f;
+    }
+    return ctx.physics->createBody(bcs, e.id());
+}
+
+inline bool passesSingleSensorFilter(flecs::world, Core::Physics& phys,
+                                     const PhysicsSensor& sensor, flecs::entity other) {
+    const auto& f = sensor.filter;
+    if (f.requiredTag != 0 && !other.has(f.requiredTag)) return false;
+
+    const bool otherIsChar = other.has<CharacterCapsule>();
+    const bool otherIsSensor = other.has<PhysicsSensor>() ||
+        (other.try_get<RigidBodyDesc>() && other.try_get<RigidBodyDesc>()->isSensor);
+
+    if (otherIsSensor && !f.detectOtherSensors) return false;
+
+    if (otherIsChar) {
+        if (!f.detectCharacters) return false;
+        const auto* cap = other.try_get<CharacterCapsule>();
+        if (cap && !f.targetLayerMask.contains(PhysicsLayer{cap->layer})) return false;
+        return true;
+    }
+
+    if (const auto* body = other.try_get<PhysicsBody>(); body && !body->id.IsInvalid()) {
+        auto& bi = phys.getBodyInterface();
+        const PhysicsLayer otherLayer{bi.GetObjectLayer(body->id)};
+        if (!f.targetLayerMask.contains(otherLayer)) return false;
+
+        if (!otherIsSensor) {
+            const auto mt = bi.GetMotionType(body->id);
+            if (mt == ::JPH::EMotionType::Dynamic   && !f.detectDynamic)   return false;
+            if (mt == ::JPH::EMotionType::Kinematic && !f.detectKinematic) return false;
+            if (mt == ::JPH::EMotionType::Static    && !f.detectStatic)    return false;
+        }
+    }
+    return true;
+}
+
+inline bool passesSensorPairFilters(flecs::world world, Core::Physics& phys,
+                                    flecs::entity a, flecs::entity b) {
+    if (const auto* sa = a.try_get<PhysicsSensor>()) {
+        if (!passesSingleSensorFilter(world, phys, *sa, b)) return false;
+    }
+    if (const auto* sb = b.try_get<PhysicsSensor>()) {
+        if (!passesSingleSensorFilter(world, phys, *sb, a)) return false;
+    }
+    return true;
+}
+
+inline void clearContactsForEntity(flecs::entity e, bool emitSensorExit = true) {
     if (!e.is_alive()) return;
     flecs::world world = e.world();
     if (ecs_is_fini(world.c_ptr())) return;
 
-    std::vector<flecs::entity_t> partners;
+    struct PartnerInfo { flecs::entity_t id; bool wasOverlap; };
+    std::vector<PartnerInfo> partners;
     e.each<ContactInfo>([&](flecs::entity other) {
-        partners.push_back(other.id());
+        partners.push_back({other.id(), e.has<Overlapping>(other)});
     });
-    for (flecs::entity_t pid : partners) {
-        flecs::entity other(world, pid);
+    for (const auto& p : partners) {
+        flecs::entity other(world, p.id);
         if (other.is_alive()) {
             other.remove<Touching>(e);
             other.remove<Overlapping>(e);
             other.remove<ContactInfo>(e);
+            if (emitSensorExit && p.wasOverlap) {
+                other.add<SensorExit>(e);
+            }
         }
         e.remove<Touching>(other);
         e.remove<Overlapping>(other);
@@ -238,6 +468,8 @@ inline void dispatchContacts(flecs::world world) {
         flecs::entity_t a{0};
         flecs::entity_t b{0};
         int delta{0};
+        bool hadBegin{false};
+        bool hadEnd{false};
         bool hasPoint{false};
         bool sensor{false};
         glm::vec3 point{0.f};
@@ -261,9 +493,9 @@ inline void dispatchContacts(flecs::world world) {
         r.a = a; r.b = b;
         r.sensor = ev.sensor;
         if (ev.type == T::Begin) {
-            r.delta = 1; r.hasPoint = true; r.point = ev.point; r.normal = n;
+            r.delta = 1; r.hadBegin = true; r.hasPoint = true; r.point = ev.point; r.normal = n;
         } else {
-            r.delta = -1;
+            r.delta = -1; r.hadEnd = true;
         }
         records.push_back(r);
     }
@@ -280,6 +512,8 @@ inline void dispatchContacts(flecs::world world) {
         ++idx;
         while (idx < records.size() && records[idx].a == agg.a && records[idx].b == agg.b) {
             agg.delta += records[idx].delta;
+            agg.hadBegin = agg.hadBegin || records[idx].hadBegin;
+            agg.hadEnd = agg.hadEnd || records[idx].hadEnd;
             if (records[idx].hasPoint) {
                 agg.hasPoint = true;
                 agg.point = records[idx].point;
@@ -292,28 +526,48 @@ inline void dispatchContacts(flecs::world world) {
         flecs::entity a(world, agg.a), b(world, agg.b);
         if (!a.is_alive() || !b.is_alive()) continue;
 
+        const bool isSensorPair = agg.sensor || a.has<PhysicsSensor>() || b.has<PhysicsSensor>();
         const auto* prevPtr = a.try_get<ContactInfo>(b);
         const bool had = (prevPtr != nullptr);
+
+        // Apply PhysicsSensor filters before establishing new overlaps or transient enter/exit
+        if (isSensorPair && !had && !passesSensorPairFilters(world, *ctx->physics, a, b)) {
+            continue;
+        }
+
         ContactInfo prev = had ? *prevPtr : ContactInfo{};
         const int now = (had ? prev.count : 0) + agg.delta;
 
         if (now > 0) {
             ContactInfo ia = prev;
             if (agg.hasPoint) { ia.point = agg.point; ia.normal = agg.normal; }
-            ia.sensor = had ? (prev.sensor || agg.sensor) : agg.sensor;
+            ia.sensor = had ? (prev.sensor || isSensorPair) : isSensorPair;
             ia.count = now;
             ContactInfo ib = ia; ib.normal = -ia.normal;
             a.set<ContactInfo>(b, ia);
             b.set<ContactInfo>(a, ib);
             if (!had) {
-                if (ia.sensor) { a.add<Overlapping>(b); b.add<Overlapping>(a); }
-                else           { a.add<Touching>(b);    b.add<Touching>(a); }
+                if (ia.sensor) {
+                    a.add<Overlapping>(b); b.add<Overlapping>(a);
+                    a.add<SensorEnter>(b); b.add<SensorEnter>(a);
+                } else {
+                    a.add<Touching>(b);    b.add<Touching>(a);
+                }
             }
         } else if (had) {
-            if (prev.sensor) { a.remove<Overlapping>(b); b.remove<Overlapping>(a); }
-            else             { a.remove<Touching>(b);    b.remove<Touching>(a); }
+            if (prev.sensor) {
+                a.remove<Overlapping>(b); b.remove<Overlapping>(a);
+                a.add<SensorExit>(b);     b.add<SensorExit>(a);
+            } else {
+                a.remove<Touching>(b);    b.remove<Touching>(a);
+            }
             a.remove<ContactInfo>(b);
             b.remove<ContactInfo>(a);
+        } else if (isSensorPair && agg.hadBegin && agg.hadEnd) {
+            // Fast projectile entered & exited a thin sensor within the same frame:
+            // still emit 1-frame SensorEnter + SensorExit so triggers are never missed!
+            a.add<SensorEnter>(b); b.add<SensorEnter>(a);
+            a.add<SensorExit>(b);  b.add<SensorExit>(a);
         }
     }
 }
@@ -331,7 +585,9 @@ inline flecs::entity spawnTerrainChunk(flecs::world& world, glm::ivec2 coord, st
     c.heights = std::move(heights);
     const float size = c.worldSize();
     GetStreamingConfig().chunkWorldSize = size;
-    c.origin = glm::vec3(coord.x * size, baseY, coord.y * size);
+    auto& streamCfg = world.ensure<PhysicsStreamingConfig>();
+    streamCfg.chunkWorldSize = size;
+    c.origin = glm::vec3(streamCfg.gridOriginXZ.x + coord.x * size, baseY, streamCfg.gridOriginXZ.y + coord.y * size);
 
     auto& ctx = world.ensure<PhysicsWorldContext>();
     const int64_t key = TerrainIndex::key(coord);
@@ -359,8 +615,17 @@ struct PhysicsModule {
 
         world.component<PhysicsLayerRegistry>();
         world.component<PhysicsSimulationConfig>();
+        world.component<PhysicsStreamingConfig>();
         world.component<PhysicsWorldContext>();
+        world.component<TerrainChunkDirtyRegion>();
+        world.component<PhysicsAlwaysActive>();
+        world.component<PhysicsFrozenByTerrain>();
         world.component<RigidBodyDesc>();
+        world.component<PhysicsSensor>();
+        world.component<SensorEnter>();
+        world.component<SensorExit>();
+        world.component<PhysicsOverlapQuery>();
+        world.component<PhysicsOverlapResult>();
         world.component<PhysicsBody>();
         world.component<PhysicsPose>();
         world.component<PhysicsForce>();
@@ -398,6 +663,7 @@ struct PhysicsModule {
 
         world.ensure<PhysicsLayerRegistry>();
         world.ensure<PhysicsSimulationConfig>();
+        world.ensure<PhysicsStreamingConfig>();
         auto& initCtx = world.ensure<PhysicsWorldContext>();
         if (!initCtx.physics) initCtx.physics = std::make_shared<Core::Physics>();
 
@@ -413,8 +679,9 @@ struct PhysicsModule {
         // ---- resource cleanup via hooks (also fires on entity destruct) ------
         world.component<PhysicsBody>().on_remove([](flecs::entity e, PhysicsBody& b) {
             flecs::world w = e.world();
-            if (auto* ctx = w.try_get_mut<PhysicsWorldContext>(); ctx && ctx->physics) {
-                ctx->physics->destroyBody(b.id);
+            if (auto* ctx = w.try_get_mut<PhysicsWorldContext>()) {
+                ctx->frozenRegistry.erase(e.id());
+                if (ctx->physics) ctx->physics->destroyBody(b.id);
             }
             b.id = ::JPH::BodyID();
             PhysicsDetail::clearContactsForEntity(e);
@@ -455,6 +722,21 @@ struct PhysicsModule {
 
         world.observer<const Lu::Component::Transform>("MarkRigidBodyDirtyOnTransform")
             .with<RigidBodyDesc>().filter()
+            .event(flecs::OnAdd)
+            .each([](flecs::entity e, const Lu::Component::Transform&) {
+                if (!e.has<PhysicsBody>()) e.add<PhysicsBodyDirty>();
+            });
+
+        world.observer<const PhysicsSensor>("MarkSensorDirtyOnDesc")
+            .with<Lu::Component::Transform>().filter()
+            .event(flecs::OnSet)
+            .each([](flecs::entity e, const PhysicsSensor&) {
+                if (!e.has<PhysicsBody>()) e.add<PhysicsBodyDirty>();
+                else                       e.add<PhysicsConfigDirty>();
+            });
+
+        world.observer<const Lu::Component::Transform>("MarkSensorDirtyOnTransform")
+            .with<PhysicsSensor>().filter()
             .event(flecs::OnAdd)
             .each([](flecs::entity e, const Lu::Component::Transform&) {
                 if (!e.has<PhysicsBody>()) e.add<PhysicsBodyDirty>();
@@ -501,13 +783,15 @@ struct PhysicsModule {
 
         // ---- PrePhysics 1: Batched immediate build, mutation & activation ----
         auto qDirtyRigid      = world.query<const RigidBodyDesc, const Lu::Component::Transform>();
+        auto qDirtySensor     = world.query<const PhysicsSensor, const Lu::Component::Transform>();
         auto qDirtyTerrain    = world.query<const TerrainChunk>();
         auto qDirtyConfig     = world.query<const RigidBodyDesc, const PhysicsBody>();
+        auto qDirtySensorCfg  = world.query<const PhysicsSensor, const PhysicsBody>();
         auto qDirtyActivation = world.query<const PhysicsBody>();
 
         world.system("PhysicsBuildAndSyncBodies")
             .kind(prePhysics).immediate()
-            .run([qDirtyRigid, qDirtyTerrain, qDirtyConfig, qDirtyActivation](flecs::iter& it) {
+            .run([qDirtyRigid, qDirtySensor, qDirtyTerrain, qDirtyConfig, qDirtySensorCfg, qDirtyActivation](flecs::iter& it) {
                 while (it.next()) {
                     flecs::world w = it.world();
                     auto* ctx = w.try_get_mut<PhysicsWorldContext>();
@@ -529,6 +813,19 @@ struct PhysicsModule {
                         }
                     });
 
+                    // 1A-2. Drain dirty PhysicsSensor + Transform entities
+                    struct PendingSensor {
+                        flecs::entity e;
+                        PhysicsSensor desc;
+                        Lu::Component::Transform tf;
+                    };
+                    std::vector<PendingSensor> pendingSensor;
+                    qDirtySensor.each([&](flecs::entity e, const PhysicsSensor& s, const Lu::Component::Transform& tf) {
+                        if (e.has<PhysicsBodyDirty>() && !e.has<PhysicsBody>()) {
+                            pendingSensor.push_back({e, s, tf});
+                        }
+                    });
+
                     // 1B. Drain dirty TerrainChunk entities
                     std::vector<flecs::entity> pendingTerrain;
                     qDirtyTerrain.each([&](flecs::entity e, const TerrainChunk&) {
@@ -541,6 +838,30 @@ struct PhysicsModule {
                     std::vector<::JPH::BodyID> batchAddAsleep;
                     batchAddAwake.reserve(pendingRigid.size() + pendingTerrain.size());
                     bool addedStaticOrTerrain = false;
+
+                    auto& streamCfg = w.ensure<PhysicsStreamingConfig>();
+
+                    // 1A-0. Build TerrainChunk bodies FIRST so spawn-on-inactive-chunk guard sees final chunk states
+                    for (flecs::entity e : pendingTerrain) {
+                        if (!e.is_alive()) continue;
+                        const auto* chunk = e.try_get<TerrainChunk>();
+                        e.remove<PhysicsBodyDirty>();
+                        if (!chunk) continue;
+
+                        ::JPH::BodyID id = PhysicsDetail::makeHeightfieldBody(phys, *reg, e, *chunk);
+                        if (id.IsInvalid()) continue;
+
+                        e.set<PhysicsBody>({id});
+                        addedStaticOrTerrain = true;
+                        if (e.has<PhysicsActive>()) {
+                            e.remove<PhysicsInactive>();
+                            batchAddAwake.push_back(id);
+                        } else {
+                            e.remove<PhysicsActive>();
+                            e.add<PhysicsInactive>();
+                        }
+                        e.remove<PhysicsActivationDirty>();
+                    }
 
                     for (const auto& item : pendingRigid) {
                         if (!item.e.is_alive()) continue;
@@ -562,13 +883,25 @@ struct PhysicsModule {
                             addedStaticOrTerrain = true;
                         }
 
-                        const bool wantsInactive = item.e.has<PhysicsInactive>() || item.e.has<Inactivate>();
+                        bool spawnFrozen = false;
+                        if (!ctx->terrainChunks.empty() && PhysicsDetail::isStreamableEntity(item.e)) {
+                            const ::JPH::AABox bounds = bi.GetTransformedShape(id).GetWorldSpaceBounds();
+                            const Core::ChunkFootprint fp = Core::computeChunkFootprint(bounds, streamCfg);
+                            if (!PhysicsDetail::areFootprintChunksActive(w, *ctx, streamCfg, fp)) {
+                                spawnFrozen = true;
+                                ctx->frozenRegistry.insertOrUpdate(item.e.id(), fp);
+                            }
+                        }
+
+                        const bool wantsInactive = spawnFrozen || item.e.has<PhysicsInactive>() || item.e.has<Inactivate>();
                         if (wantsInactive) {
                             item.e.remove<PhysicsActive>();
                             item.e.remove<Inactivate>();
                             item.e.add<PhysicsInactive>();
+                            if (spawnFrozen) item.e.add<PhysicsFrozenByTerrain>();
                         } else {
                             item.e.remove<PhysicsInactive>();
+                            item.e.remove<PhysicsFrozenByTerrain>();
                             item.e.add<PhysicsActive>();
                             if (item.desc.startAsleep && item.desc.kind == BodyKind::Dynamic) {
                                 batchAddAsleep.push_back(id);
@@ -581,25 +914,51 @@ struct PhysicsModule {
                         item.e.remove<PhysicsConfigDirty>();
                     }
 
-                    for (flecs::entity e : pendingTerrain) {
-                        if (!e.is_alive()) continue;
-                        const auto* chunk = e.try_get<TerrainChunk>();
-                        e.remove<PhysicsBodyDirty>();
-                        if (!chunk) continue;
-
-                        ::JPH::BodyID id = PhysicsDetail::makeHeightfieldBody(phys, *reg, e, *chunk);
+                    for (const auto& item : pendingSensor) {
+                        if (!item.e.is_alive()) continue;
+                        ::JPH::BodyID id = PhysicsDetail::makeSensorBody(
+                            w, *ctx, *reg, item.e, item.desc, item.tf.position, item.tf.rotation);
+                        item.e.remove<PhysicsBodyDirty>();
                         if (id.IsInvalid()) continue;
 
-                        e.set<PhysicsBody>({id});
-                        addedStaticOrTerrain = true;
-                        if (e.has<PhysicsActive>()) {
-                            e.remove<PhysicsInactive>();
-                            batchAddAwake.push_back(id);
+                        item.e.set<PhysicsBody>({id});
+                        const BodyKind kind = static_cast<BodyKind>(item.desc.motionKind);
+                        if (kind == BodyKind::Dynamic) {
+                            item.e.add<PhysicsDynamic>();
+                            item.e.set<PhysicsPose>({item.tf.position, item.tf.rotation,
+                                                     item.tf.position, item.tf.rotation, true});
+                        } else if (kind == BodyKind::Kinematic) {
+                            item.e.add<PhysicsKinematic>();
+                            item.e.set<PhysicsPose>({item.tf.position, item.tf.rotation,
+                                                     item.tf.position, item.tf.rotation, true});
                         } else {
-                            e.remove<PhysicsActive>();
-                            e.add<PhysicsInactive>();
+                            addedStaticOrTerrain = true;
                         }
-                        e.remove<PhysicsActivationDirty>();
+
+                        bool spawnFrozen = false;
+                        if (!ctx->terrainChunks.empty() && PhysicsDetail::isStreamableEntity(item.e)) {
+                            const ::JPH::AABox bounds = bi.GetTransformedShape(id).GetWorldSpaceBounds();
+                            const Core::ChunkFootprint fp = Core::computeChunkFootprint(bounds, streamCfg);
+                            if (!PhysicsDetail::areFootprintChunksActive(w, *ctx, streamCfg, fp)) {
+                                spawnFrozen = true;
+                                ctx->frozenRegistry.insertOrUpdate(item.e.id(), fp);
+                            }
+                        }
+
+                        const bool wantsInactive = spawnFrozen || item.e.has<PhysicsInactive>() || item.e.has<Inactivate>();
+                        if (wantsInactive) {
+                            item.e.remove<PhysicsActive>();
+                            item.e.remove<Inactivate>();
+                            item.e.add<PhysicsInactive>();
+                            if (spawnFrozen) item.e.add<PhysicsFrozenByTerrain>();
+                        } else {
+                            item.e.remove<PhysicsInactive>();
+                            item.e.remove<PhysicsFrozenByTerrain>();
+                            item.e.add<PhysicsActive>();
+                            batchAddAwake.push_back(id);
+                        }
+                        item.e.remove<PhysicsActivationDirty>();
+                        item.e.remove<PhysicsConfigDirty>();
                     }
 
                     if (!batchAddAwake.empty())  phys.addBodies(batchAddAwake, true);
@@ -672,6 +1031,33 @@ struct PhysicsModule {
                         }
                     }
 
+                    // 1C-2. Live property mutation for existing PhysicsSensor entities
+                    struct PendingSensorCfg {
+                        flecs::entity e;
+                        PhysicsSensor desc;
+                        ::JPH::BodyID id;
+                    };
+                    std::vector<PendingSensorCfg> pendingSensorCfg;
+                    qDirtySensorCfg.each([&](flecs::entity e, const PhysicsSensor& s, const PhysicsBody& b) {
+                        if (e.has<PhysicsConfigDirty>()) pendingSensorCfg.push_back({e, s, b.id});
+                    });
+                    for (const auto& item : pendingSensorCfg) {
+                        if (!item.e.is_alive()) continue;
+                        item.e.remove<PhysicsConfigDirty>();
+                        const auto& s = item.desc;
+                        const PhysicsLayer newLayer = s.layer.isValid() ? s.layer : reg->defaultSensorLayer();
+                        if (bi.GetObjectLayer(item.id) != static_cast<::JPH::ObjectLayer>(newLayer)) {
+                            bi.SetObjectLayer(item.id, static_cast<::JPH::ObjectLayer>(newLayer));
+                        }
+                        ::JPH::ShapeRefC newShape = Core::buildOrGetShape(
+                            w, ctx->shapeCache, s.shape, s.halfExtents,
+                            s.localOffset, s.localRotation, glm::vec3(0.0f),
+                            s.meshAsset, s.meshScale, s.convexPoints, s.subShapes);
+                        if (newShape && newShape.GetPtr() != bi.GetShape(item.id).GetPtr()) {
+                            bi.SetShape(item.id, newShape.GetPtr(), false, ::JPH::EActivation::Activate);
+                        }
+                    }
+
                     // 2. Drain activation transitions (Active / Inactive / Inactivate)
                     struct PendingAct {
                         flecs::entity e;
@@ -716,29 +1102,10 @@ struct PhysicsModule {
                         }
                     }
 
-                    for (flecs::entity chunk : deactivatedChunks) {
-                        if (const auto* tc = chunk.try_get<TerrainChunk>()) {
-                            PhysicsDetail::freezeBodiesOfChunk(chunk, *tc);
-                        }
-                    }
-
+                    // 2A. Freeze all streamable bodies & sensors overlapping ANY deactivating chunk
+                    // (before removing the chunks from the broadphase)
                     if (!deactivatedChunks.empty()) {
-                        std::vector<PendingAct> newlyFrozen;
-                        qDirtyActivation.each([&](flecs::entity e, const PhysicsBody& b) {
-                            if (e.has<Inactivate>() || e.has<PhysicsActivationDirty>()) {
-                                newlyFrozen.push_back({e, b.id});
-                            }
-                        });
-                        for (const auto& item : newlyFrozen) {
-                            if (!item.e.is_alive()) continue;
-                            if (item.e.has<Inactivate>()) {
-                                item.e.remove<Inactivate>();
-                                item.e.remove<PhysicsActive>();
-                                item.e.add<PhysicsInactive>();
-                                item.e.remove<PhysicsActivationDirty>();
-                                if (phys.isInWorld(item.id)) toDeactivate.push_back(item.id);
-                            }
-                        }
+                        PhysicsDetail::freezeBodiesOfChunks(w, *ctx, streamCfg, deactivatedChunks, toDeactivate);
                     }
 
                     if (!toDeactivate.empty()) {
@@ -746,14 +1113,23 @@ struct PhysicsModule {
                         if (!deactivatedChunks.empty()) phys.markBroadPhaseDirty();
                     }
 
+                    // 2B. Add activating chunks & bodies FIRST so ground is solid before thawing
                     if (!toActivate.empty()) {
                         phys.addBodies(toActivate, true);
                         if (!activatedChunks.empty()) phys.markBroadPhaseDirty();
                     }
 
-                    for (flecs::entity chunk : activatedChunks) {
-                        if (const auto* tc = chunk.try_get<TerrainChunk>()) {
-                            PhysicsDetail::thawBodiesAround(chunk, *tc);
+                    // 2C. Thaw frozen bodies/sensors whose FULL XZ chunk footprint is now active
+                    if (!activatedChunks.empty()) {
+                        std::vector<::JPH::BodyID> thawedIds;
+                        std::vector<PhysicsDetail::ThawedVelocityRestore> thawedVels;
+                        PhysicsDetail::thawBodiesForChunks(w, *ctx, streamCfg, activatedChunks, thawedIds, thawedVels);
+                        if (!thawedIds.empty()) {
+                            phys.addBodies(thawedIds, true);
+                        }
+                        for (const auto& rv : thawedVels) {
+                            bi.SetLinearAndAngularVelocity(
+                                rv.id, Core::toJoltVec3(rv.linearVel), Core::toJoltVec3(rv.angularVel));
                         }
                     }
 
@@ -852,6 +1228,21 @@ struct PhysicsModule {
                             pose->prevRotation = pose->currRotation = rot;
                             pose->initialized = true;
                         }
+                        // If teleported while frozen by terrain streaming, re-bucket and thaw if destination is active
+                        if (item.e.has<PhysicsFrozenByTerrain>()) {
+                            const auto& streamCfg = w.ensure<PhysicsStreamingConfig>();
+                            const ::JPH::AABox bounds = bi.GetTransformedShape(item.id).GetWorldSpaceBounds();
+                            const Core::ChunkFootprint fp = Core::computeChunkFootprint(bounds, streamCfg);
+                            if (PhysicsDetail::areFootprintChunksActive(w, *ctx, streamCfg, fp)) {
+                                ctx->frozenRegistry.erase(item.e.id());
+                                item.e.remove<PhysicsFrozenByTerrain>();
+                                item.e.remove<PhysicsInactive>();
+                                item.e.add<PhysicsActive>();
+                                ctx->physics->addBody(item.id, true);
+                            } else {
+                                ctx->frozenRegistry.insertOrUpdate(item.e.id(), fp);
+                            }
+                        }
                         item.e.remove<PhysicsTeleport>();
                     }
 
@@ -927,8 +1318,121 @@ struct PhysicsModule {
                 }
             });
 
-        // ---- PrePhysics 4: streaming -----------------------------------------
+        // ---- PrePhysics 4: Runtime Heightfield Deformation (Phase 4.4) -------
+        auto qDirtyHeightRegions = world.query<const TerrainChunk, const TerrainChunkDirtyRegion, const PhysicsBody>();
+        world.system("PhysicsDeformTerrain")
+            .kind(prePhysics).immediate()
+            .run([qDirtyHeightRegions](flecs::iter& it) {
+                while (it.next()) {
+                    flecs::world w = it.world();
+                    auto* ctx = w.try_get_mut<PhysicsWorldContext>();
+                    if (!ctx || !ctx->physics || !ctx->physics->isInitialized()) continue;
+                    auto& phys = *ctx->physics;
+                    auto& bi = phys.getBodyInterface();
+
+                    struct PendingDeform {
+                        flecs::entity e;
+                        TerrainChunkDirtyRegion region;
+                        ::JPH::BodyID id;
+                    };
+                    std::vector<PendingDeform> batch;
+                    qDirtyHeightRegions.each([&](flecs::entity e, const TerrainChunk&,
+                                                 const TerrainChunkDirtyRegion& r, const PhysicsBody& b) {
+                        batch.push_back({e, r, b.id});
+                    });
+
+                    for (const auto& item : batch) {
+                        if (!item.e.is_alive()) continue;
+                        const auto* tc = item.e.try_get<TerrainChunk>();
+                        item.e.remove<TerrainChunkDirtyRegion>();
+                        if (!tc || !tc->isValidForJolt()) continue;
+
+                        const ::JPH::ShapeRefC shape = bi.GetShape(item.id);
+                        if (!shape || shape->GetSubType() != ::JPH::EShapeSubType::HeightField) continue;
+                        auto* hf = const_cast<::JPH::HeightFieldShape*>(
+                            static_cast<const ::JPH::HeightFieldShape*>(shape.GetPtr()));
+
+                        const uint32_t bs = std::max(tc->blockSize, 2u);
+                        uint32_t sx = std::min(item.region.minSampleX, tc->sampleCount - 1);
+                        uint32_t sz = std::min(item.region.minSampleZ, tc->sampleCount - 1);
+                        uint32_t reqX = (item.region.countX == 0) ? (tc->sampleCount - sx) : item.region.countX;
+                        uint32_t reqZ = (item.region.countZ == 0) ? (tc->sampleCount - sz) : item.region.countZ;
+
+                        // Align to Jolt mBlockSize multiples
+                        const uint32_t endX = std::min(tc->sampleCount, sx + reqX);
+                        const uint32_t endZ = std::min(tc->sampleCount, sz + reqZ);
+                        sx = (sx / bs) * bs;
+                        sz = (sz / bs) * bs;
+                        uint32_t cx = ((endX - sx + bs - 1) / bs) * bs;
+                        uint32_t cz = ((endZ - sz + bs - 1) / bs) * bs;
+                        if (sx + cx > tc->sampleCount) cx = ((tc->sampleCount - sx) / bs) * bs;
+                        if (sz + cz > tc->sampleCount) cz = ((tc->sampleCount - sz) / bs) * bs;
+
+                        // Check if any modified height exceeds the quantized [min, max] range of the existing HeightFieldShape
+                        const float minEnc = hf->GetMinHeightValue();
+                        const float maxEnc = hf->GetMaxHeightValue();
+                        bool outOfRange = (cx == 0 || cz == 0);
+                        for (uint32_t z = sz; !outOfRange && z < sz + cz; ++z) {
+                            for (uint32_t x = sx; x < sx + cx; ++x) {
+                                const float h = tc->heights[z * tc->sampleCount + x];
+                                if (h == TerrainChunk::kHoleValue) continue;
+                                const float sh = h * tc->heightScale;
+                                if (sh < minEnc || sh > maxEnc) { outOfRange = true; break; }
+                            }
+                        }
+
+                        if (!outOfRange) {
+                            hf->SetHeights(
+                                sx, sz, cx, cz,
+                                tc->heights.data() + sz * tc->sampleCount + sx,
+                                static_cast<intptr_t>(tc->sampleCount),
+                                *phys.getTempAllocator(),
+                                tc->activeEdgeCosThresholdAngle);
+                        } else {
+                            // Rebuild HeightFieldShape when deformation exceeds initial min/max height bounds
+                            const uint32_t expectedCells = (tc->sampleCount - 1) * (tc->sampleCount - 1);
+                            const bool hasMaterials = !tc->materials.empty() && tc->materialIndices.size() == expectedCells;
+                            ::JPH::PhysicsMaterialList matList;
+                            if (hasMaterials) {
+                                matList.reserve(tc->materials.size());
+                                for (const auto& m : tc->materials) {
+                                    matList.push_back(new Core::TerrainPhysicsMaterial(m.name, m.surfaceId, m.friction, m.restitution));
+                                }
+                            }
+                            ::JPH::HeightFieldShapeSettings hfs(
+                                tc->heights.data(), ::JPH::Vec3::sZero(),
+                                ::JPH::Vec3(tc->cellSize, tc->heightScale, tc->cellSize),
+                                tc->sampleCount,
+                                hasMaterials ? tc->materialIndices.data() : nullptr,
+                                matList);
+                            hfs.mBlockSize = tc->blockSize;
+                            hfs.mBitsPerSample = tc->bitsPerSample;
+                            hfs.mActiveEdgeCosThresholdAngle = tc->activeEdgeCosThresholdAngle;
+                            if (auto res = hfs.Create(); !res.HasError()) {
+                                bi.SetShape(item.id, res.Get().GetPtr(), false, ::JPH::EActivation::DontActivate);
+                            }
+                        }
+
+                        // Wake sleeping bodies above the deformed region
+                        const glm::vec3 lo(
+                            tc->origin.x + sx * tc->cellSize - 1.0f,
+                            tc->origin.y - 20.0f,
+                            tc->origin.z + sz * tc->cellSize - 1.0f);
+                        const glm::vec3 hi(
+                            tc->origin.x + (sx + cx) * tc->cellSize + 1.0f,
+                            tc->origin.y + 50.0f,
+                            tc->origin.z + (sz + cz) * tc->cellSize + 1.0f);
+                        ::JPH::BroadPhaseLayerFilter bpAll;
+                        ::JPH::ObjectLayerFilter objAll;
+                        bi.ActivateBodiesInAABox(::JPH::AABox(Core::toJoltVec3(lo), Core::toJoltVec3(hi)), bpAll, objAll);
+                    }
+                }
+            });
+
+        // ---- PrePhysics 5: Budgeted Terrain Streaming with Hysteresis --------
         auto foci = std::make_shared<std::vector<glm::vec3>>();
+        auto streamTimer = std::make_shared<float>(0.0f);
+        auto qAllChunks = world.query<const TerrainChunk>();
 
         world.system("ClearStreamingFoci").kind(prePhysics)
             .run([foci](flecs::iter& it) { while (it.next()) foci->clear(); });
@@ -939,20 +1443,43 @@ struct PhysicsModule {
                 foci->push_back(transform.position);
             });
 
-        world.system<const TerrainChunk>("TerrainStreaming").kind(prePhysics)
-            .interval(GetStreamingConfig().updateInterval)
-            .each([foci](flecs::entity e, const TerrainChunk& c) {
-                if (foci->empty()) return;
-                const auto& cfg = GetStreamingConfig();
-                const glm::vec2 mn(c.origin.x, c.origin.z), mx = mn + glm::vec2(c.worldSize());
-                float best = FLT_MAX;
-                for (const auto& f : *foci) {
-                    glm::vec2 p(f.x, f.z);
-                    best = std::min(best, glm::length(p - glm::clamp(p, mn, mx)));
+        world.system("TerrainStreaming").kind(prePhysics)
+            .run([foci, streamTimer, qAllChunks](flecs::iter& it) {
+                while (it.next()) {
+                    if (foci->empty()) continue;
+                    flecs::world w = it.world();
+                    const auto& cfg = w.ensure<PhysicsStreamingConfig>();
+                    *streamTimer += it.delta_time();
+                    if (cfg.updateInterval > 0.0f && *streamTimer < cfg.updateInterval) continue;
+                    *streamTimer = 0.0f;
+
+                    struct Candidate { flecs::entity e; float dist; };
+                    std::vector<Candidate> toActivate;
+                    std::vector<Candidate> toDeactivate;
+
+                    qAllChunks.each([&](flecs::entity e, const TerrainChunk& c) {
+                        const glm::vec2 mn(c.origin.x, c.origin.z), mx = mn + glm::vec2(c.worldSize());
+                        float best = FLT_MAX;
+                        for (const auto& f : *foci) {
+                            glm::vec2 p(f.x, f.z);
+                            best = std::min(best, glm::length(p - glm::clamp(p, mn, mx)));
+                        }
+                        const bool active = e.has<PhysicsActive>();
+                        if (!active && best <= cfg.activateRadius)      toActivate.push_back({e, best});
+                        else if (active && best > cfg.deactivateRadius) toDeactivate.push_back({e, best});
+                    });
+
+                    // Activate closest chunks first, deactivate farthest chunks first (budgeted per frame)
+                    std::sort(toActivate.begin(), toActivate.end(),
+                              [](const Candidate& a, const Candidate& b) { return a.dist < b.dist; });
+                    std::sort(toDeactivate.begin(), toDeactivate.end(),
+                              [](const Candidate& a, const Candidate& b) { return a.dist > b.dist; });
+
+                    const size_t maxAct = std::min(toActivate.size(), static_cast<size_t>(cfg.maxChunkActivationsPerFrame));
+                    const size_t maxDeact = std::min(toDeactivate.size(), static_cast<size_t>(cfg.maxChunkDeactivationsPerFrame));
+                    for (size_t i = 0; i < maxAct; ++i)   PhysicsDetail::activate(toActivate[i].e);
+                    for (size_t i = 0; i < maxDeact; ++i) PhysicsDetail::deactivate(toDeactivate[i].e);
                 }
-                const bool active = e.has<PhysicsActive>();
-                if (!active && best <= cfg.activateRadius)      PhysicsDetail::activate(e);
-                else if (active && best > cfg.deactivateRadius) PhysicsDetail::deactivate(e);
             });
 
         // ---- PhysicsStep: Fixed-timestep substep loop ------------------------
@@ -1004,12 +1531,54 @@ struct PhysicsModule {
 
                             phys.stepSingle(cfg->fixedTimeStep);
 
+                            // Read latest Jolt pose into curr (+ CCD sweep against thin sensors for LinearCast bodies)
                             qDynamicPose.each([&](flecs::entity e, PhysicsPose& pose, const PhysicsBody& b) {
                                 if (!e.has<PhysicsDynamic>() || !e.has<PhysicsActive>()) return;
                                 if (!bi.IsActive(b.id)) return;
                                 ::JPH::RVec3 pos; ::JPH::Quat rot;
                                 bi.GetPositionAndRotation(b.id, pos, rot);
-                                pose.currPosition = Core::toGlmVec3(pos);
+                                const glm::vec3 newPos = Core::toGlmVec3(pos);
+                                const glm::vec3 stepDelta = newPos - pose.currPosition;
+
+                                // Jolt's LinearCast CCD intentionally skips sensors; sweep the substep
+                                // segment against sensor bodies so fast spells never tunnel thin triggers.
+                                if (pose.initialized && glm::dot(stepDelta, stepDelta) > 1e-4f) {
+                                    if (const auto* desc = e.try_get<RigidBodyDesc>();
+                                        desc && desc->motionQuality == MotionQuality::LinearCast && !desc->isSensor) {
+                                        struct SensorOnlyBodyFilter final : ::JPH::BodyFilter {
+                                            ::JPH::BodyID self;
+                                            explicit SensorOnlyBodyFilter(::JPH::BodyID s) : self(s) {}
+                                            bool ShouldCollide(const ::JPH::BodyID& id) const override { return id != self; }
+                                            bool ShouldCollideLocked(const ::JPH::Body& body) const override {
+                                                return body.GetID() != self && body.IsSensor();
+                                            }
+                                        };
+                                        const ::JPH::RRayCast seg(
+                                            ::JPH::RVec3(pose.currPosition.x, pose.currPosition.y, pose.currPosition.z),
+                                            Core::toJoltVec3(stepDelta));
+                                        ::JPH::RayCastSettings rcs;
+                                        rcs.mBackFaceModeTriangles = ::JPH::EBackFaceMode::CollideWithBackFaces;
+                                        rcs.mBackFaceModeConvex = ::JPH::EBackFaceMode::CollideWithBackFaces;
+                                        ::JPH::AllHitCollisionCollector<::JPH::CastRayCollector> col;
+                                        const ::JPH::ObjectLayer myLayer = bi.GetObjectLayer(b.id);
+                                        SensorOnlyBodyFilter sbf(b.id);
+                                        phys.getPhysicsSystem().GetNarrowPhaseQuery().CastRay(
+                                            seg, rcs, col,
+                                            phys.getPhysicsSystem().GetDefaultBroadPhaseLayerFilter(myLayer),
+                                            phys.getPhysicsSystem().GetDefaultLayerFilter(myLayer),
+                                            sbf);
+                                        for (const auto& h : col.mHits) {
+                                            const flecs::entity_t sensorEnt = phys.getBodyTable().get(h.mBodyID);
+                                            if (sensorEnt != 0 && sensorEnt != e.id()) {
+                                                const glm::vec3 hp = Core::toGlmVec3(seg.GetPointOnRay(h.mFraction));
+                                                phys.pushContactEvent({Core::CollisionEvent::Type::Begin, e.id(), sensorEnt, hp, glm::vec3(0.f), true});
+                                                phys.pushContactEvent({Core::CollisionEvent::Type::End,   e.id(), sensorEnt, hp, glm::vec3(0.f), true});
+                                            }
+                                        }
+                                    }
+                                }
+
+                                pose.currPosition = newPos;
                                 pose.currRotation = Core::toGlmQuat(rot);
                                 pose.initialized = true;
                             });
@@ -1051,7 +1620,7 @@ struct PhysicsModule {
                 }
             });
 
-        world.system("DispatchContacts").kind(postPhysics)
+        world.system("DispatchContacts").kind(postPhysics).immediate()
             .run([](flecs::iter& it) {
                 while (it.next()) PhysicsDetail::dispatchContacts(it.world());
             });
@@ -1267,9 +1836,79 @@ struct PhysicsModule {
                 }
             });
 
-        world.system("CleanupCharacterHits").kind(flecs::PostFrame).multi_threaded(false)
+        // ---- PostPhysics: One-Shot / On-Demand Overlap Volume Queries --------
+        world.system<const PhysicsOverlapQuery, PhysicsOverlapResult>("PhysicsOverlapQueries")
+            .kind(postPhysics)
+            .each([characterCapsules](flecs::iter& it, size_t row,
+                                      const PhysicsOverlapQuery& req, PhysicsOverlapResult& out) {
+                flecs::entity e = it.entity(row);
+                out.entities.clear();
+
+                auto* ctx = it.world().try_get_mut<PhysicsWorldContext>();
+                if (!ctx || !ctx->physics || !ctx->physics->isInitialized()) return;
+                auto& physics = *ctx->physics;
+
+                ::JPH::BodyID ignoreBodyId;
+                if (req.ignoreEntity != 0) {
+                    flecs::entity ig(it.world(), req.ignoreEntity);
+                    if (const auto* b = ig.is_alive() ? ig.try_get<PhysicsBody>() : nullptr) {
+                        ignoreBodyId = b->id;
+                    }
+                }
+
+                ::JPH::ShapeRefC shape = Core::buildOrGetShape(
+                    it.world(), ctx->shapeCache, req.shape, req.halfExtents);
+                if (!shape) return;
+
+                const ::JPH::RMat44 transform = ::JPH::RMat44::sRotationTranslation(
+                    Core::toJoltQuat(glm::normalize(req.rotation)),
+                    ::JPH::RVec3(req.position.x, req.position.y, req.position.z));
+
+                ::JPH::CollideShapeSettings settings;
+                ::JPH::AllHitCollisionCollector<::JPH::CollideShapeCollector> collector;
+                ::JPH::BroadPhaseLayerFilter bpFilter;
+                Core::LayerMaskObjectFilter objFilter(req.layerMask);
+                Core::QueryBodyFilter bodyFilter(ignoreBodyId, !req.includeSensors);
+
+                physics.getPhysicsSystem().GetNarrowPhaseQuery().CollideShape(
+                    shape.GetPtr(), ::JPH::Vec3::sReplicate(1.0f), transform,
+                    settings, ::JPH::RVec3::sZero(), collector, bpFilter, objFilter, bodyFilter);
+
+                for (const auto& h : collector.mHits) {
+                    const flecs::entity_t ent = physics.getBodyTable().get(h.mBodyID2);
+                    if (ent != 0 && std::find(out.entities.begin(), out.entities.end(), ent) == out.entities.end()) {
+                        out.entities.push_back(ent);
+                    }
+                }
+
+                // Also test CharacterVirtual capsules against the overlap shape
+                characterCapsules.each([&](flecs::entity charEnt, const CharacterCapsule& cap) {
+                    if (!cap.character) return;
+                    if (req.ignoreEntity != 0 && charEnt.id() == req.ignoreEntity) return;
+                    if (!req.layerMask.contains(PhysicsLayer{cap.layer})) return;
+                    ::JPH::AnyHitCollisionCollector<::JPH::CollideShapeCollector> charCol;
+                    cap.character->GetTransformedShape().CollideShape(
+                        shape.GetPtr(), ::JPH::Vec3::sReplicate(1.0f), transform,
+                        settings, ::JPH::RVec3::sZero(), charCol);
+                    if (charCol.HadHit() &&
+                        std::find(out.entities.begin(), out.entities.end(), charEnt.id()) == out.entities.end()) {
+                        out.entities.push_back(charEnt.id());
+                    }
+                });
+
+                if (req.oneShot) {
+                    e.remove<PhysicsOverlapQuery>();
+                }
+            });
+
+        world.system("CleanupFrameEvents").kind(flecs::PostFrame).immediate().multi_threaded(false)
             .run([](flecs::iter& it) {
-                while (it.next()) it.world().remove_all<CharacterHitInfo>(flecs::Wildcard);
+                while (it.next()) {
+                    flecs::world w = it.world();
+                    w.remove_all<CharacterHitInfo>(flecs::Wildcard);
+                    w.remove_all<SensorEnter>(flecs::Wildcard);
+                    w.remove_all<SensorExit>(flecs::Wildcard);
+                }
             });
     }
 };

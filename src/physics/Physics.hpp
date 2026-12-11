@@ -166,7 +166,8 @@ private:
     CollisionQueue& queue_;
 };
 
-// CharacterVirtual contacts are reported as CharacterContact records.
+// CharacterVirtual contacts are reported as CharacterContact records, and sensor
+// overlaps are ALSO bridged into the unified Begin/End sensor event pipeline.
 class FlecsCharacterContactListener final : public ::JPH::CharacterContactListener {
 public:
     FlecsCharacterContactListener(const BodyEntityTable& table, CollisionQueue& queue)
@@ -178,9 +179,23 @@ public:
         const auto e1 = static_cast<flecs::entity_t>(character->GetUserData());
         const auto e2 = table_.get(contact.mBodyB);
         if (!e1 || !e2) return;
-        queue_.push({CollisionEvent::Type::CharacterHit, e1, e2,
-                     toGlmVec3(contact.mPosition), toGlmVec3(contact.mContactNormal),
-                     contact.mIsSensorB});
+        const glm::vec3 pt = toGlmVec3(contact.mPosition);
+        const glm::vec3 nm = toGlmVec3(contact.mContactNormal);
+        queue_.push({CollisionEvent::Type::CharacterHit, e1, e2, pt, nm, contact.mIsSensorB});
+        if (contact.mIsSensorB) {
+            queue_.push({CollisionEvent::Type::Begin, e1, e2, pt, nm, true});
+        }
+    }
+
+    void OnContactRemoved(const ::JPH::CharacterVirtual* character,
+                          const ::JPH::BodyID& inBodyID2,
+                          const ::JPH::SubShapeID&) override {
+        const auto e1 = static_cast<flecs::entity_t>(character->GetUserData());
+        const auto e2 = table_.get(inBodyID2);
+        if (!e1 || !e2) return;
+        if (table_.isSensor(inBodyID2)) {
+            queue_.push({CollisionEvent::Type::End, e1, e2, glm::vec3(0.f), glm::vec3(0.f), true});
+        }
     }
 private:
     const BodyEntityTable& table_;
@@ -235,6 +250,7 @@ public:
     glm::vec3 getGravity() const;
 
     void resetAccumulator() { accumulator = 0.0f; }
+    void pushContactEvent(const CollisionEvent& ev) { contactQueue.push(ev); }
     void drainContacts(std::vector<CollisionEvent>& out) { contactQueue.drain(out); }
     void pruneDeadContacts(const flecs::world& world) { contactQueue.pruneDead(world); }
 

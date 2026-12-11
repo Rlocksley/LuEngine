@@ -4,6 +4,8 @@
 #include "PhysicsLayers.hpp"
 #include "Physics.hpp"
 #include "PhysicsShapes.hpp"
+#include "PhysicsSensors.hpp"
+#include "PhysicsTerrain.hpp"
 #include "PhysicsConstraints.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -29,7 +31,7 @@ struct PhysicsSimulationConfig {
 struct PhysicsWorldContext {
     std::shared_ptr<Core::Physics> physics{std::make_shared<Core::Physics>()};
     Core::PhysicsShapeCache shapeCache;
-    std::vector<flecs::entity_t> frozenEntities;
+    Core::FrozenChunkRegistry frozenRegistry;
     std::unordered_map<int64_t, flecs::entity_t> terrainChunks;
     std::vector<Core::CollisionEvent> scratchEvents;
     glm::vec3 appliedGravity{0.0f, -9.81f, 0.0f};
@@ -210,20 +212,6 @@ struct PhysicsPointQueryResult {
     std::vector<flecs::entity_t> entities;
 };
 
-// ---- terrain ----------------------------------------------------------------
-struct TerrainChunk {
-    glm::ivec2   coord{0};
-    glm::vec3    origin{0.f};
-    uint32_t     sampleCount{0};
-    float        cellSize{1.f};
-    float        heightScale{1.f};
-    PhysicsLayer layer{PhysicsLayer::kInvalid};
-    std::vector<float> heights;
-    float worldSize() const { return (float)(sampleCount - 1) * cellSize; }
-};
-
-struct Inactivate { flecs::entity_t chunk{0}; };
-
 // ---- contacts (relations, persistent while touching) ------------------------
 struct Touching {};
 struct Overlapping {};
@@ -235,26 +223,6 @@ struct ContactInfo {
 };
 
 struct CharacterHitInfo { glm::vec3 point{0.f}; glm::vec3 normal{0.f}; };
-
-// ---- streaming config & legacy global accessors -----------------------------
-struct PhysicsStreamingConfig {
-    float chunkWorldSize{128.f};
-    float activateRadius{192.f};
-    float deactivateRadius{256.f};
-    float updateInterval{0.1f};
-    float freezeAboveTerrain{500.f};
-    float freezeBelowTerrain{100.f};
-};
-inline PhysicsStreamingConfig& GetStreamingConfig() { static PhysicsStreamingConfig c; return c; }
-
-struct TerrainIndex {
-    std::unordered_map<int64_t, flecs::entity_t> chunks;
-    static int64_t key(glm::ivec2 c) { return ((int64_t)c.x << 32) ^ (int64_t)(uint32_t)c.y; }
-};
-inline TerrainIndex& GetTerrainIndex() { static TerrainIndex i; return i; }
-
-struct FrozenRegistry { std::vector<flecs::entity_t> entities; };
-inline FrozenRegistry& GetFrozenRegistry() { static FrozenRegistry r; return r; }
 
 } // namespace Lu::Component
 
@@ -271,12 +239,7 @@ inline Core::Physics* tryGetPhysics(const flecs::world& world) {
 
 inline void pruneDeadState(const flecs::world& world, bool optimizeBroadPhaseAfter = true) {
     if (auto* ctx = tryGetContext(world)) {
-        auto& frozen = ctx->frozenEntities;
-        frozen.erase(
-            std::remove_if(frozen.begin(), frozen.end(), [&](flecs::entity_t id) {
-                return !world.is_alive(id);
-            }),
-            frozen.end());
+        ctx->frozenRegistry.pruneDead(world);
 
         auto& chunks = ctx->terrainChunks;
         for (auto it = chunks.begin(); it != chunks.end(); ) {
