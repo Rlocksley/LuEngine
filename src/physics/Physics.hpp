@@ -227,6 +227,12 @@ public:
     const ::JPH::BodyInterface& getBodyInterface() const { return physicsSystem->GetBodyInterface(); }
     const BodyEntityTable& getBodyMap() const { return bodyTable; }
     const BodyEntityTable& getBodyTable() const { return bodyTable; }
+    void registerExternalBody(::JPH::BodyID id, flecs::entity_t owner, bool isSensor = false) {
+        if (!id.IsInvalid()) bodyTable.set(id, owner, isSensor);
+    }
+    void unregisterExternalBody(::JPH::BodyID id) {
+        if (!id.IsInvalid()) bodyTable.erase(id);
+    }
     ::JPH::CharacterContactListener* getCharacterListener() { return characterContactListener.get(); }
 
     // Creates the body WITHOUT adding it to the world (it keeps all its state

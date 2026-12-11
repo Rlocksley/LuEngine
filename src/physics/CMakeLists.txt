@@ -7,6 +7,7 @@ PhysicsLayers.hpp
 PhysicsShapes.hpp
 PhysicsSensors.hpp
 PhysicsTerrain.hpp
+PhysicsCharacters.hpp
 PhysicsConstraints.hpp
 Physics.hpp
 Physics.cpp

@@ -130,7 +130,7 @@ inline bool isStreamableEntity(flecs::entity e) {
     if (const auto* rb = e.try_get<RigidBodyDesc>()) {
         return rb->kind != BodyKind::Static || rb->isSensor;
     }
-    if (e.has<CharacterCapsule>()) {
+    if (e.has<CharacterCapsule>() || e.has<CharacterRigidBody>() || e.has<CharacterVirtual>()) {
         return true;
     }
     return false;
@@ -391,7 +391,7 @@ inline bool passesSingleSensorFilter(flecs::world, Core::Physics& phys,
     const auto& f = sensor.filter;
     if (f.requiredTag != 0 && !other.has(f.requiredTag)) return false;
 
-    const bool otherIsChar = other.has<CharacterCapsule>();
+    const bool otherIsChar = other.has<CharacterCapsule>() || other.has<CharacterRigidBody>() || other.has<CharacterVirtual>();
     const bool otherIsSensor = other.has<PhysicsSensor>() ||
         (other.try_get<RigidBodyDesc>() && other.try_get<RigidBodyDesc>()->isSensor);
 
@@ -399,8 +399,23 @@ inline bool passesSingleSensorFilter(flecs::world, Core::Physics& phys,
 
     if (otherIsChar) {
         if (!f.detectCharacters) return false;
-        const auto* cap = other.try_get<CharacterCapsule>();
-        if (cap && !f.targetLayerMask.contains(PhysicsLayer{cap->layer})) return false;
+        if (const auto* cap = other.try_get<CharacterCapsule>()) {
+            if (!f.targetLayerMask.contains(PhysicsLayer{cap->layer})) return false;
+            return true;
+        }
+        if (const auto* crb = other.try_get<CharacterRigidBody>(); crb && crb->character) {
+            const PhysicsLayer layer{phys.getBodyInterface().GetObjectLayer(crb->character->GetBodyID())};
+            return f.targetLayerMask.contains(layer);
+        }
+        if (const auto* cv = other.try_get<CharacterVirtual>(); cv && cv->character) {
+            if (!cv->innerBodyId.IsInvalid()) {
+                const PhysicsLayer layer{phys.getBodyInterface().GetObjectLayer(cv->innerBodyId)};
+                return f.targetLayerMask.contains(layer);
+            }
+            if (const auto* d = other.try_get<CharacterVirtualDesc>(); d && d->layer.isValid()) {
+                return f.targetLayerMask.contains(d->layer);
+            }
+        }
         return true;
     }
 
@@ -638,6 +653,14 @@ struct PhysicsModule {
         world.component<PhysicsConstraint>();
         world.component<PhysicsConstraintHandle>();
         world.component<PhysicsConstraintDirty>();
+        world.component<CharacterInput>();
+        world.component<CharacterTuning>();
+        world.component<CharacterState>();
+        world.component<CharacterRigidBodyDesc>();
+        world.component<CharacterRigidBody>();
+        world.component<CharacterVirtualDesc>();
+        world.component<CharacterVirtual>();
+        world.component<CharacterDirty>();
         world.component<PhysicsBodyDirty>();
         world.component<PhysicsActivationDirty>();
         world.component<PhysicsConfigDirty>();
@@ -697,6 +720,37 @@ struct PhysicsModule {
             h.constraint = nullptr;
         });
 
+        world.component<CharacterRigidBody>().on_remove([](flecs::entity e, CharacterRigidBody& c) {
+            if (!c.character) return;
+            flecs::world w = e.world();
+            if (auto* ctx = w.try_get_mut<PhysicsWorldContext>();
+                ctx && ctx->physics && ctx->physics->isInitialized()) {
+                const ::JPH::BodyID id = c.character->GetBodyID();
+                if (ctx->physics->isInWorld(id)) {
+                    c.character->RemoveFromPhysicsSystem();
+                }
+                ctx->physics->unregisterExternalBody(id);
+                ctx->frozenRegistry.erase(e.id());
+            }
+            c.character = nullptr;
+            PhysicsDetail::clearContactsForEntity(e);
+        });
+
+        world.component<CharacterVirtual>().on_remove([](flecs::entity e, CharacterVirtual& c) {
+            if (!c.character) return;
+            flecs::world w = e.world();
+            if (auto* ctx = w.try_get_mut<PhysicsWorldContext>()) {
+                if (ctx->charVsChar) ctx->charVsChar->Remove(c.character.GetPtr());
+                if (ctx->physics && !c.innerBodyId.IsInvalid()) {
+                    ctx->physics->unregisterExternalBody(c.innerBodyId);
+                }
+                ctx->frozenRegistry.erase(e.id());
+            }
+            c.character = nullptr;
+            c.innerBodyId = ::JPH::BodyID();
+            PhysicsDetail::clearContactsForEntity(e);
+        });
+
         world.component<TerrainChunk>().on_remove([](flecs::entity e, TerrainChunk& c) {
             flecs::world w = e.world();
             const int64_t key = TerrainIndex::key(c.coord);
@@ -752,6 +806,34 @@ struct PhysicsModule {
             .event(flecs::OnSet)
             .each([](flecs::entity e, const PhysicsConstraint&) {
                 e.add<PhysicsConstraintDirty>();
+            });
+
+        world.observer<const CharacterRigidBodyDesc>("MarkCharRBDirtyOnDesc")
+            .with<Lu::Component::Transform>().filter()
+            .event(flecs::OnSet)
+            .each([](flecs::entity e, const CharacterRigidBodyDesc&) {
+                if (!e.has<CharacterRigidBody>()) e.add<CharacterDirty>();
+            });
+
+        world.observer<const Lu::Component::Transform>("MarkCharRBDirtyOnTransform")
+            .with<CharacterRigidBodyDesc>().filter()
+            .event(flecs::OnAdd)
+            .each([](flecs::entity e, const Lu::Component::Transform&) {
+                if (!e.has<CharacterRigidBody>()) e.add<CharacterDirty>();
+            });
+
+        world.observer<const CharacterVirtualDesc>("MarkCharVirtDirtyOnDesc")
+            .with<Lu::Component::Transform>().filter()
+            .event(flecs::OnSet)
+            .each([](flecs::entity e, const CharacterVirtualDesc&) {
+                if (!e.has<CharacterVirtual>()) e.add<CharacterDirty>();
+            });
+
+        world.observer<const Lu::Component::Transform>("MarkCharVirtDirtyOnTransform")
+            .with<CharacterVirtualDesc>().filter()
+            .event(flecs::OnAdd)
+            .each([](flecs::entity e, const Lu::Component::Transform&) {
+                if (!e.has<CharacterVirtual>()) e.add<CharacterDirty>();
             });
 
         world.observer<>("MarkActivationDirtyOnActive")
@@ -1137,6 +1219,133 @@ struct PhysicsModule {
                 }
             });
 
+        // ---- PrePhysics 1B: Build CharacterRigidBody & CharacterVirtual ------
+        auto qDirtyCharRB   = world.query<const CharacterRigidBodyDesc, const Lu::Component::Transform>();
+        auto qDirtyCharVirt = world.query<const CharacterVirtualDesc, const Lu::Component::Transform>();
+
+        world.system("PhysicsBuildCharacters")
+            .kind(prePhysics).immediate()
+            .run([qDirtyCharRB, qDirtyCharVirt](flecs::iter& it) {
+                while (it.next()) {
+                    flecs::world w = it.world();
+                    auto* ctx = w.try_get_mut<PhysicsWorldContext>();
+                    const auto* reg = w.try_get<PhysicsLayerRegistry>();
+                    if (!ctx || !ctx->physics || !ctx->physics->isInitialized() || !reg) continue;
+                    auto& phys = *ctx->physics;
+
+                    struct PendingRB { flecs::entity e; CharacterRigidBodyDesc d; Lu::Component::Transform tf; };
+                    std::vector<PendingRB> batchRB;
+                    qDirtyCharRB.each([&](flecs::entity e, const CharacterRigidBodyDesc& d, const Lu::Component::Transform& tf) {
+                        if (e.has<CharacterDirty>() && !e.has<CharacterRigidBody>()) batchRB.push_back({e, d, tf});
+                    });
+
+                    for (const auto& item : batchRB) {
+                        if (!item.e.is_alive()) continue;
+                        item.e.remove<CharacterDirty>();
+                        auto standing = Core::makeFeetOriginCapsule(item.d.standingRadius, item.d.standingHalfHeight);
+                        auto crouching = Core::makeFeetOriginCapsule(item.d.standingRadius, item.d.crouchingHalfHeight);
+                        if (!standing) continue;
+
+                        const PhysicsLayer layer = item.d.layer.isValid() ? item.d.layer : reg->defaultDynamicLayer();
+                        ::JPH::Ref<::JPH::CharacterSettings> settings = new ::JPH::CharacterSettings();
+                        settings->mShape = standing;
+                        settings->mUp = ::JPH::Vec3::sAxisY();
+                        settings->mMaxSlopeAngle = ::JPH::DegreesToRadians(item.d.maxSlopeDegrees);
+                        settings->mLayer = static_cast<::JPH::ObjectLayer>(layer);
+                        settings->mMass = item.d.mass;
+                        settings->mFriction = item.d.friction;
+                        settings->mGravityFactor = item.d.gravityFactor;
+                        settings->mSupportingVolume = ::JPH::Plane(::JPH::Vec3::sAxisY(), -item.d.standingRadius);
+
+                        float initYaw = 0.0f;
+                        if (const auto* inp = item.e.try_get<CharacterInput>()) initYaw = inp->yaw;
+                        const glm::quat initRot = glm::angleAxis(initYaw, glm::vec3(0.0f, 1.0f, 0.0f));
+
+                        ::JPH::Ref<::JPH::Character> ch = new ::JPH::Character(
+                            settings,
+                            ::JPH::RVec3(item.tf.position.x, item.tf.position.y, item.tf.position.z),
+                            Core::toJoltQuat(initRot),
+                            static_cast<::JPH::uint64>(item.e.id()),
+                            &phys.getPhysicsSystem());
+
+                        const bool wantsInactive = item.e.has<PhysicsInactive>() || item.e.has<Inactivate>();
+                        if (!wantsInactive) {
+                            ch->AddToPhysicsSystem(::JPH::EActivation::Activate);
+                            item.e.remove<PhysicsInactive>();
+                            item.e.add<PhysicsActive>();
+                        } else {
+                            item.e.remove<PhysicsActive>();
+                            item.e.add<PhysicsInactive>();
+                        }
+
+                        phys.registerExternalBody(ch->GetBodyID(), item.e.id(), false);
+
+                        if (!item.e.has<CharacterInput>())  item.e.set<CharacterInput>({});
+                        if (!item.e.has<CharacterTuning>()) item.e.set<CharacterTuning>({.maxSlopeDegrees = item.d.maxSlopeDegrees});
+                        item.e.set<CharacterState>({.yaw = initYaw});
+                        item.e.set<PhysicsPose>({item.tf.position, initRot, item.tf.position, initRot, true});
+                        item.e.set<CharacterRigidBody>({std::move(ch), std::move(standing), std::move(crouching), false});
+                    }
+
+                    struct PendingVirt { flecs::entity e; CharacterVirtualDesc d; Lu::Component::Transform tf; };
+                    std::vector<PendingVirt> batchVirt;
+                    qDirtyCharVirt.each([&](flecs::entity e, const CharacterVirtualDesc& d, const Lu::Component::Transform& tf) {
+                        if (e.has<CharacterDirty>() && !e.has<CharacterVirtual>()) batchVirt.push_back({e, d, tf});
+                    });
+
+                    for (const auto& item : batchVirt) {
+                        if (!item.e.is_alive()) continue;
+                        item.e.remove<CharacterDirty>();
+                        auto standing = Core::makeFeetOriginCapsule(item.d.standingRadius, item.d.standingHalfHeight);
+                        auto crouching = Core::makeFeetOriginCapsule(item.d.standingRadius, item.d.crouchingHalfHeight);
+                        if (!standing) continue;
+
+                        const PhysicsLayer layer = item.d.layer.isValid() ? item.d.layer : reg->defaultDynamicLayer();
+                        ::JPH::CharacterVirtualSettings settings;
+                        settings.mShape = standing;
+                        settings.mUp = ::JPH::Vec3::sAxisY();
+                        settings.mMaxSlopeAngle = ::JPH::DegreesToRadians(item.d.maxSlopeDegrees);
+                        settings.mMass = item.d.mass;
+                        settings.mMaxStrength = item.d.maxStrength;
+                        settings.mPredictiveContactDistance = item.d.predictiveContactDistance;
+                        settings.mSupportingVolume = ::JPH::Plane(::JPH::Vec3::sAxisY(), -item.d.standingRadius);
+                        if (item.d.enableInnerBody) {
+                            settings.mInnerBodyShape = standing;
+                            settings.mInnerBodyLayer = static_cast<::JPH::ObjectLayer>(layer);
+                        }
+
+                        float initYaw = 0.0f;
+                        if (const auto* inp = item.e.try_get<CharacterInput>()) initYaw = inp->yaw;
+                        const glm::quat initRot = glm::angleAxis(initYaw, glm::vec3(0.0f, 1.0f, 0.0f));
+
+                        ::JPH::Ref<::JPH::CharacterVirtual> ch = new ::JPH::CharacterVirtual(
+                            &settings,
+                            ::JPH::RVec3(item.tf.position.x, item.tf.position.y, item.tf.position.z),
+                            Core::toJoltQuat(initRot),
+                            static_cast<::JPH::uint64>(item.e.id()),
+                            &phys.getPhysicsSystem());
+                        ch->SetListener(phys.getCharacterListener());
+                        if (ctx->charVsChar) {
+                            ch->SetCharacterVsCharacterCollision(ctx->charVsChar.get());
+                            ctx->charVsChar->Add(ch.GetPtr());
+                        }
+
+                        const ::JPH::BodyID innerId = ch->GetInnerBodyID();
+                        if (!innerId.IsInvalid()) {
+                            phys.getBodyInterface().SetUserData(innerId, static_cast<::JPH::uint64>(item.e.id()));
+                            phys.registerExternalBody(innerId, item.e.id(), false);
+                        }
+
+                        if (!item.e.has<PhysicsInactive>()) item.e.add<PhysicsActive>();
+                        if (!item.e.has<CharacterInput>())  item.e.set<CharacterInput>({});
+                        if (!item.e.has<CharacterTuning>()) item.e.set<CharacterTuning>({.maxSlopeDegrees = item.d.maxSlopeDegrees});
+                        item.e.set<CharacterState>({.yaw = initYaw});
+                        item.e.set<PhysicsPose>({item.tf.position, initRot, item.tf.position, initRot, true});
+                        item.e.set<CharacterVirtual>({std::move(ch), std::move(standing), std::move(crouching), innerId, false});
+                    }
+                }
+            });
+
         // ---- PrePhysics 2: Build / rebuild PhysicsConstraints (Phase 2.4) ----
         auto qDirtyConstraints = world.query<const PhysicsConstraint>();
 
@@ -1485,9 +1694,11 @@ struct PhysicsModule {
         // ---- PhysicsStep: Fixed-timestep substep loop ------------------------
         auto qDynamicPose     = world.query<PhysicsPose, const PhysicsBody>();
         auto qKinematicBodies = world.query<const Lu::Component::Transform, const PhysicsBody>();
+        auto qCharRB          = world.query<CharacterRigidBody, const CharacterRigidBodyDesc, CharacterInput, CharacterState, PhysicsPose>();
+        auto qCharVirt        = world.query<CharacterVirtual, const CharacterVirtualDesc, CharacterInput, CharacterState, PhysicsPose>();
 
         world.system("PhysicsUpdate").kind(physicsStep)
-            .run([qDynamicPose, qKinematicBodies](flecs::iter& it) {
+            .run([qDynamicPose, qKinematicBodies, qCharRB, qCharVirt](flecs::iter& it) {
                 while (it.next()) {
                     flecs::world w = it.world();
                     auto* ctx = w.try_get_mut<PhysicsWorldContext>();
@@ -1509,6 +1720,10 @@ struct PhysicsModule {
 
                     if (steps > 0) {
                         auto& bi = phys.getBodyInterface();
+                        auto& ps = phys.getPhysicsSystem();
+                        const auto* reg = w.try_get<PhysicsLayerRegistry>();
+                        const glm::vec3 gravity = phys.getGravity();
+
                         for (int s = 0; s < steps; ++s) {
                             qDynamicPose.each([&](flecs::entity e, PhysicsPose& pose, const PhysicsBody&) {
                                 if (!e.has<PhysicsDynamic>() || !e.has<PhysicsActive>()) return;
@@ -1529,7 +1744,146 @@ struct PhysicsModule {
                                 }
                             });
 
+                            // Pre-step CharacterRigidBody (JPH::Character)
+                            qCharRB.each([&](flecs::entity e, CharacterRigidBody& c, const CharacterRigidBodyDesc& d,
+                                             CharacterInput& in, CharacterState& st, PhysicsPose& pose) {
+                                if (!c.character || !e.has<PhysicsActive>()) return;
+                                pose.prevPosition = pose.currPosition;
+                                pose.prevRotation = pose.currRotation;
+
+                                if (in.hasTeleport) {
+                                    c.character->SetPositionAndRotation(
+                                        ::JPH::RVec3(in.teleportTarget.x, in.teleportTarget.y, in.teleportTarget.z),
+                                        Core::toJoltQuat(glm::angleAxis(in.yaw, glm::vec3(0.0f, 1.0f, 0.0f))));
+                                    c.character->SetLinearVelocity(::JPH::Vec3::sZero());
+                                    st.verticalSpeed = 0.0f;
+                                    pose.prevPosition = pose.currPosition = in.teleportTarget;
+                                    in.hasTeleport = false;
+                                }
+
+                                // Stance switch (standing <-> crouching with headroom collision check)
+                                if (in.wantsCrouch != c.isCrouching) {
+                                    const auto& targetShape = in.wantsCrouch ? c.crouchingShape : c.standingShape;
+                                    if (targetShape && c.character->SetShape(targetShape.GetPtr(), 0.05f)) {
+                                        c.isCrouching = in.wantsCrouch;
+                                    }
+                                }
+                                st.isCrouching = c.isCrouching;
+
+                                const auto* tuningPtr = e.try_get<CharacterTuning>();
+                                const CharacterTuning defaultTuning{};
+                                const CharacterTuning& tuning = tuningPtr ? *tuningPtr : defaultTuning;
+
+                                const bool grounded = c.character->GetGroundState() == ::JPH::CharacterBase::EGroundState::OnGround;
+                                const auto gv = c.character->GetGroundVelocity();
+                                const glm::vec3 vel = Core::computeCharacterSubstepVelocity(
+                                    in, tuning, st, grounded,
+                                    glm::vec3(gv.GetX(), gv.GetY(), gv.GetZ()),
+                                    gravity * d.gravityFactor, cfg->fixedTimeStep);
+
+                                c.character->SetLinearVelocity(Core::toJoltVec3(vel));
+                                c.character->SetRotation(Core::toJoltQuat(glm::angleAxis(in.yaw, glm::vec3(0.0f, 1.0f, 0.0f))));
+                            });
+
                             phys.stepSingle(cfg->fixedTimeStep);
+
+                            // Post-step CharacterRigidBody: mandatory PostSimulation + readback
+                            qCharRB.each([&](flecs::entity e, CharacterRigidBody& c, const CharacterRigidBodyDesc& d,
+                                             CharacterInput& in, CharacterState& st, PhysicsPose& pose) {
+                                if (!c.character || !e.has<PhysicsActive>()) return;
+                                c.character->PostSimulation(d.maxSeparationDistance);
+                                const auto gs = c.character->GetGroundState();
+                                st.groundState = Core::toCharacterGroundState(gs);
+                                st.onGround = (gs == ::JPH::CharacterBase::EGroundState::OnGround);
+                                const auto gn = c.character->GetGroundNormal();
+                                st.groundNormal = glm::vec3(gn.GetX(), gn.GetY(), gn.GetZ());
+                                const auto gv = c.character->GetGroundVelocity();
+                                st.groundVelocity = glm::vec3(gv.GetX(), gv.GetY(), gv.GetZ());
+                                st.groundEntity = phys.getBodyTable().get(c.character->GetGroundBodyID());
+                                const auto av = c.character->GetLinearVelocity();
+                                st.velocity = glm::vec3(av.GetX(), av.GetY(), av.GetZ());
+                                st.verticalSpeed = av.GetY();
+
+                                pose.currPosition = Core::toGlmVec3(c.character->GetPosition());
+                                pose.currRotation = glm::angleAxis(in.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+                                pose.initialized = true;
+                            });
+
+                            // Fixed-step CharacterVirtual (JPH::CharacterVirtual::ExtendedUpdate)
+                            qCharVirt.each([&](flecs::entity e, CharacterVirtual& c, const CharacterVirtualDesc& d,
+                                               CharacterInput& in, CharacterState& st, PhysicsPose& pose) {
+                                if (!c.character || !e.has<PhysicsActive>()) return;
+                                pose.prevPosition = pose.currPosition;
+                                pose.prevRotation = pose.currRotation;
+
+                                if (in.hasTeleport) {
+                                    c.character->SetPosition(::JPH::RVec3(in.teleportTarget.x, in.teleportTarget.y, in.teleportTarget.z));
+                                    c.character->SetLinearVelocity(::JPH::Vec3::sZero());
+                                    st.verticalSpeed = 0.0f;
+                                    pose.prevPosition = pose.currPosition = in.teleportTarget;
+                                    in.hasTeleport = false;
+                                }
+
+                                const ::JPH::ObjectLayer objLayer = static_cast<::JPH::ObjectLayer>(
+                                    d.layer.isValid() ? d.layer : (reg ? reg->defaultDynamicLayer() : PhysicsLayer{0}));
+                                const auto bpFilter = ps.GetDefaultBroadPhaseLayerFilter(objLayer);
+                                const auto objFilter = ps.GetDefaultLayerFilter(objLayer);
+                                ::JPH::IgnoreSingleBodyFilter ignoreInner(c.innerBodyId);
+
+                                // Stance switch (standing <-> crouching with ceiling collision check)
+                                if (in.wantsCrouch != c.isCrouching) {
+                                    const auto& targetShape = in.wantsCrouch ? c.crouchingShape : c.standingShape;
+                                    if (targetShape && c.character->SetShape(
+                                            targetShape.GetPtr(), 0.05f, bpFilter, objFilter, ignoreInner, {}, *phys.getTempAllocator())) {
+                                        c.isCrouching = in.wantsCrouch;
+                                        if (d.enableInnerBody) {
+                                            c.character->SetInnerBodyShape(targetShape.GetPtr());
+                                        }
+                                    }
+                                }
+                                st.isCrouching = c.isCrouching;
+
+                                const auto* tuningPtr = e.try_get<CharacterTuning>();
+                                const CharacterTuning defaultTuning{};
+                                const CharacterTuning& tuning = tuningPtr ? *tuningPtr : defaultTuning;
+
+                                const bool grounded = c.character->GetGroundState() == ::JPH::CharacterBase::EGroundState::OnGround;
+                                const auto gv = c.character->GetGroundVelocity();
+                                const glm::vec3 vel = Core::computeCharacterSubstepVelocity(
+                                    in, tuning, st, grounded,
+                                    glm::vec3(gv.GetX(), gv.GetY(), gv.GetZ()),
+                                    gravity, cfg->fixedTimeStep);
+
+                                c.character->SetLinearVelocity(Core::toJoltVec3(vel));
+                                c.character->SetRotation(Core::toJoltQuat(glm::angleAxis(in.yaw, glm::vec3(0.0f, 1.0f, 0.0f))));
+
+                                ::JPH::CharacterVirtual::ExtendedUpdateSettings ext;
+                                ext.mStickToFloorStepDown = ::JPH::Vec3(0.0f, -d.stickToFloorDistance, 0.0f);
+                                ext.mWalkStairsStepUp = ::JPH::Vec3(0.0f, d.stepUpHeight, 0.0f);
+
+                                c.character->ExtendedUpdate(
+                                    cfg->fixedTimeStep,
+                                    Core::toJoltVec3(gravity),
+                                    ext,
+                                    bpFilter, objFilter, ignoreInner, {},
+                                    *phys.getTempAllocator());
+
+                                const auto gs = c.character->GetGroundState();
+                                st.groundState = Core::toCharacterGroundState(gs);
+                                st.onGround = (gs == ::JPH::CharacterBase::EGroundState::OnGround);
+                                const auto gn = c.character->GetGroundNormal();
+                                st.groundNormal = glm::vec3(gn.GetX(), gn.GetY(), gn.GetZ());
+                                const auto gvAfter = c.character->GetGroundVelocity();
+                                st.groundVelocity = glm::vec3(gvAfter.GetX(), gvAfter.GetY(), gvAfter.GetZ());
+                                st.groundEntity = phys.getBodyTable().get(c.character->GetGroundBodyID());
+                                const auto av = c.character->GetLinearVelocity();
+                                st.velocity = glm::vec3(av.GetX(), av.GetY(), av.GetZ());
+                                st.verticalSpeed = av.GetY();
+
+                                pose.currPosition = Core::toGlmVec3(c.character->GetPosition());
+                                pose.currRotation = glm::angleAxis(in.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+                                pose.initialized = true;
+                            });
 
                             // Read latest Jolt pose into curr (+ CCD sweep against thin sensors for LinearCast bodies)
                             qDynamicPose.each([&](flecs::entity e, PhysicsPose& pose, const PhysicsBody& b) {
@@ -1618,6 +1972,27 @@ struct PhysicsModule {
                         vel->angular = glm::vec3(av.GetX(), av.GetY(), av.GetZ());
                     }
                 }
+            });
+
+        // ---- PostPhysics: Interpolate Characters -> Transform ----------------
+        world.system<Lu::Component::Transform, const PhysicsPose>("PullCharacterRigidBodies")
+            .with<CharacterRigidBody>().with<PhysicsActive>().kind(postPhysics)
+            .each([](flecs::iter& it, size_t, Lu::Component::Transform& transform, const PhysicsPose& pose) {
+                if (!pose.initialized) return;
+                const auto* ctx = it.world().try_get<PhysicsWorldContext>();
+                const float alpha = ctx ? ctx->interpolationAlpha : 1.0f;
+                transform.position = glm::mix(pose.prevPosition, pose.currPosition, alpha);
+                transform.rotation = glm::normalize(glm::slerp(pose.prevRotation, pose.currRotation, alpha));
+            });
+
+        world.system<Lu::Component::Transform, const PhysicsPose>("PullCharacterVirtuals")
+            .with<CharacterVirtual>().with<PhysicsActive>().kind(postPhysics)
+            .each([](flecs::iter& it, size_t, Lu::Component::Transform& transform, const PhysicsPose& pose) {
+                if (!pose.initialized) return;
+                const auto* ctx = it.world().try_get<PhysicsWorldContext>();
+                const float alpha = ctx ? ctx->interpolationAlpha : 1.0f;
+                transform.position = glm::mix(pose.prevPosition, pose.currPosition, alpha);
+                transform.rotation = glm::normalize(glm::slerp(pose.prevRotation, pose.currRotation, alpha));
             });
 
         world.system("DispatchContacts").kind(postPhysics).immediate()

@@ -38,6 +38,7 @@ struct PhysicsDebugConfig {
     glm::vec4 sensorColor{0.95f, 0.30f, 1.00f, 1.0f};
     glm::vec4 sensorActiveColor{1.00f, 0.70f, 1.00f, 1.0f};
     glm::vec4 characterColor{1.00f, 0.50f, 0.15f, 1.0f};
+    glm::vec4 characterRigidBodyColor{1.00f, 0.80f, 0.20f, 1.0f};
     glm::vec4 constraintColor{1.00f, 0.92f, 0.25f, 1.0f};
     glm::vec4 terrainActiveColor{0.25f, 0.85f, 0.45f, 1.0f};
     glm::vec4 terrainInactiveColor{0.35f, 0.38f, 0.42f, 1.0f};
@@ -387,15 +388,19 @@ inline void spawnSensor(flecs::entity e, const Assets& assets, const Lu::Compone
     spawnParts(e, assets, specs, color);
 }
 
-inline void spawnCharacter(flecs::entity e, const Assets& assets, const Lu::Component::CharacterCapsule& c) {
-    const float lift = c.halfHeight + c.radius;
+inline void spawnFeetCapsule(flecs::entity e, const Assets& assets, float radius, float halfHeight, const glm::vec4& color) {
+    const float lift = halfHeight + radius;
     const glm::quat id(1.0f, 0.0f, 0.0f, 0.0f);
     std::vector<PartSpec> parts = {
-        {assets.cylinder,       glm::vec3(0.0f, lift, 0.0f),                id, glm::vec3(c.radius, c.halfHeight, c.radius)},
-        {assets.hemisphereUp,   glm::vec3(0.0f, lift + c.halfHeight, 0.0f), id, glm::vec3(c.radius)},
-        {assets.hemisphereDown, glm::vec3(0.0f, lift - c.halfHeight, 0.0f), id, glm::vec3(c.radius)},
+        {assets.cylinder,       glm::vec3(0.0f, lift, 0.0f),              id, glm::vec3(radius, halfHeight, radius)},
+        {assets.hemisphereUp,   glm::vec3(0.0f, lift + halfHeight, 0.0f), id, glm::vec3(radius)},
+        {assets.hemisphereDown, glm::vec3(0.0f, lift - halfHeight, 0.0f), id, glm::vec3(radius)},
     };
-    spawnParts(e, assets, parts, GetPhysicsDebugConfig().characterColor);
+    spawnParts(e, assets, parts, color);
+}
+
+inline void spawnCharacter(flecs::entity e, const Assets& assets, const Lu::Component::CharacterCapsule& c) {
+    spawnFeetCapsule(e, assets, c.radius, c.halfHeight, GetPhysicsDebugConfig().characterColor);
 }
 
 inline void spawnConstraintLine(flecs::entity e, const Assets& assets) {
@@ -480,6 +485,18 @@ struct PhysicsDebug {
                 spawnCharacter(e, *assets, c);
             });
 
+        world.observer<const CharacterRigidBodyDesc, const Lu::Component::Transform>("PhysicsDebugCreateCharRB")
+            .event(flecs::OnAdd).with<CharacterRigidBody>()
+            .each([assets](flecs::entity e, const CharacterRigidBodyDesc& d, const Lu::Component::Transform&) {
+                spawnFeetCapsule(e, *assets, d.standingRadius, d.standingHalfHeight, GetPhysicsDebugConfig().characterRigidBodyColor);
+            });
+
+        world.observer<const CharacterVirtualDesc, const Lu::Component::Transform>("PhysicsDebugCreateCharVirt")
+            .event(flecs::OnAdd).with<CharacterVirtual>()
+            .each([assets](flecs::entity e, const CharacterVirtualDesc& d, const Lu::Component::Transform&) {
+                spawnFeetCapsule(e, *assets, d.standingRadius, d.standingHalfHeight, GetPhysicsDebugConfig().characterColor);
+            });
+
         world.observer<const PhysicsConstraint>("PhysicsDebugCreateConstraint")
             .event(flecs::OnAdd).with<PhysicsConstraintHandle>()
             .each([assets](flecs::entity e, const PhysicsConstraint&) {
@@ -493,6 +510,16 @@ struct PhysicsDebug {
 
         world.observer<>("PhysicsDebugDestroyCharacter")
             .with<CharacterCapsule>()
+            .event(flecs::OnRemove)
+            .each([](flecs::entity e) { e.remove<PhysicsDebugHandle>(); });
+
+        world.observer<>("PhysicsDebugDestroyCharRB")
+            .with<CharacterRigidBody>()
+            .event(flecs::OnRemove)
+            .each([](flecs::entity e) { e.remove<PhysicsDebugHandle>(); });
+
+        world.observer<>("PhysicsDebugDestroyCharVirt")
+            .with<CharacterVirtual>()
             .event(flecs::OnRemove)
             .each([](flecs::entity e) { e.remove<PhysicsDebugHandle>(); });
 
@@ -539,6 +566,34 @@ struct PhysicsDebug {
                             part.meshEntity.set<Lu::Component::Material>(makeDebugMaterial(desired));
                         }
                     }
+                }
+            });
+
+        // Dynamically resize character debug capsules on crouch/stand transitions
+        world.system<const CharacterState, const PhysicsDebugHandle>("PhysicsDebugUpdateCharacterStance")
+            .kind(postPhysics)
+            .each([](flecs::entity e, const CharacterState& st, const PhysicsDebugHandle& h) {
+                if (h.parts.size() != 3) return;
+                float r = 0.0f, hh = 0.0f;
+                if (const auto* d = e.try_get<CharacterRigidBodyDesc>()) {
+                    r = d->standingRadius;
+                    hh = st.isCrouching ? d->crouchingHalfHeight : d->standingHalfHeight;
+                } else if (const auto* d = e.try_get<CharacterVirtualDesc>()) {
+                    r = d->standingRadius;
+                    hh = st.isCrouching ? d->crouchingHalfHeight : d->standingHalfHeight;
+                } else {
+                    return;
+                }
+                const float lift = hh + r;
+                if (auto* p0 = h.parts[0].is_alive() ? h.parts[0].try_get_mut<PhysicsDebugPart>() : nullptr) {
+                    p0->offset = glm::vec3(0.0f, lift, 0.0f);
+                    p0->scale  = glm::vec3(r, hh, r);
+                }
+                if (auto* p1 = h.parts[1].is_alive() ? h.parts[1].try_get_mut<PhysicsDebugPart>() : nullptr) {
+                    p1->offset = glm::vec3(0.0f, lift + hh, 0.0f);
+                }
+                if (auto* p2 = h.parts[2].is_alive() ? h.parts[2].try_get_mut<PhysicsDebugPart>() : nullptr) {
+                    p2->offset = glm::vec3(0.0f, lift - hh, 0.0f);
                 }
             });
 

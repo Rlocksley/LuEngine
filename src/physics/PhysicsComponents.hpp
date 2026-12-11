@@ -6,6 +6,7 @@
 #include "PhysicsShapes.hpp"
 #include "PhysicsSensors.hpp"
 #include "PhysicsTerrain.hpp"
+#include "PhysicsCharacters.hpp"
 #include "PhysicsConstraints.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -32,6 +33,8 @@ struct PhysicsWorldContext {
     std::shared_ptr<Core::Physics> physics{std::make_shared<Core::Physics>()};
     Core::PhysicsShapeCache shapeCache;
     Core::FrozenChunkRegistry frozenRegistry;
+    std::shared_ptr<::JPH::CharacterVsCharacterCollisionSimple> charVsChar{
+        std::make_shared<::JPH::CharacterVsCharacterCollisionSimple>()};
     std::unordered_map<int64_t, flecs::entity_t> terrainChunks;
     std::vector<Core::CollisionEvent> scratchEvents;
     glm::vec3 appliedGravity{0.0f, -9.81f, 0.0f};
