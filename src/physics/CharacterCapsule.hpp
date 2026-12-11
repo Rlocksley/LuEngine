@@ -102,35 +102,38 @@ struct CharacterCapsuleModule {
         using namespace Component;
         world.component<CharacterCapsule>();
 
+        auto createCharacter = [](flecs::entity e, CharacterCapsule& c, const Lu::Component::Transform& transform) {
+            if (c.character) return;
+            auto* phys = Lu::Physics::tryGetPhysics(e.world());
+            if (!phys || !phys->isInitialized()) return;
+
+            const float lift = c.halfHeight + c.radius;
+            ::JPH::RefConst<::JPH::Shape> capsule = new ::JPH::CapsuleShape(c.halfHeight, c.radius);
+            ::JPH::RefConst<::JPH::Shape> shape = ::JPH::RotatedTranslatedShapeSettings(
+                ::JPH::Vec3(0.0f, lift, 0.0f), ::JPH::Quat::sIdentity(), capsule).Create().Get();
+
+            ::JPH::CharacterVirtualSettings settings;
+            settings.mShape = shape;
+            settings.mUp = ::JPH::Vec3::sAxisY();
+            settings.mMaxSlopeAngle = ::JPH::DegreesToRadians(c.maxSlopeDegrees);
+            settings.mMass = c.mass;
+            settings.mMaxStrength = c.maxStrength;
+            settings.mSupportingVolume = ::JPH::Plane(::JPH::Vec3::sAxisY(), -c.radius);
+
+            c.character = new ::JPH::CharacterVirtual(
+                &settings,
+                ::JPH::RVec3(transform.position.x, transform.position.y, transform.position.z),
+                Core::toJoltQuat(glm::angleAxis(c.yaw, glm::vec3(0.0f, 1.0f, 0.0f))),
+                (::JPH::uint64)e.id(),
+                &phys->getPhysicsSystem());
+            c.character->SetListener(phys->getCharacterListener());
+        };
+
         // ---- create the Jolt character when Transform + CharacterCapsule are present ------
         world.observer<CharacterCapsule, const Lu::Component::Transform>("CreateCharacterCapsules")
             .event(flecs::OnSet)
-            .each([](flecs::entity e, CharacterCapsule& c, const Lu::Component::Transform& transform) {
-                if (c.character) return;
-                auto& phys = Core::GetPhysics();
-                if (!phys.isInitialized()) return;
-
-                // the capsule is lifted by its half extent so the character origin is at the feet
-                const float lift = c.halfHeight + c.radius;
-                ::JPH::RefConst<::JPH::Shape> capsule = new ::JPH::CapsuleShape(c.halfHeight, c.radius);
-                ::JPH::RefConst<::JPH::Shape> shape = ::JPH::RotatedTranslatedShapeSettings(
-                    ::JPH::Vec3(0.0f, lift, 0.0f), ::JPH::Quat::sIdentity(), capsule).Create().Get();
-
-                ::JPH::CharacterVirtualSettings settings;
-                settings.mShape = shape;
-                settings.mUp = ::JPH::Vec3::sAxisY();
-                settings.mMaxSlopeAngle = ::JPH::DegreesToRadians(c.maxSlopeDegrees);
-                settings.mMass = c.mass;
-                settings.mMaxStrength = c.maxStrength;
-                settings.mSupportingVolume = ::JPH::Plane(::JPH::Vec3::sAxisY(), -c.radius);
-
-                c.character = new ::JPH::CharacterVirtual(
-                    &settings,
-                    ::JPH::RVec3(transform.position.x, transform.position.y, transform.position.z),
-                    Core::toJoltQuat(glm::angleAxis(c.yaw, glm::vec3(0.0f, 1.0f, 0.0f))),
-                    (::JPH::uint64)e.id(),
-                    &phys.getPhysicsSystem());
-                c.character->SetListener(phys.getCharacterListener());
+            .each([createCharacter](flecs::entity e, CharacterCapsule& c, const Lu::Component::Transform& transform) {
+                createCharacter(e, c, transform);
             });
 
         // ---- simulate after the rigid body step ---------------------------------------------------------
@@ -140,10 +143,15 @@ struct CharacterCapsuleModule {
 
         world.system<CharacterCapsule, Lu::Component::Transform>("CharacterCapsuleUpdate")
             .kind(physicsStep)
-            .each([](flecs::iter& it, size_t, CharacterCapsule& c, Lu::Component::Transform& transform) {
-                if (!c.character) return;
-                auto& phys = Core::GetPhysics();
-                auto& system = phys.getPhysicsSystem();
+            .each([createCharacter](flecs::iter& it, size_t row, CharacterCapsule& c, Lu::Component::Transform& transform) {
+                flecs::entity e = it.entity(row);
+                auto* phys = Lu::Physics::tryGetPhysics(it.world());
+                if (!phys || !phys->isInitialized()) return;
+                if (!c.character) {
+                    createCharacter(e, c, transform);
+                    if (!c.character) return;
+                }
+                auto& system = phys->getPhysicsSystem();
                 const float dt = std::min(it.delta_time(), 0.1f);
                 if (dt <= 0.0f) return;
 
@@ -201,7 +209,7 @@ struct CharacterCapsuleModule {
                     system.GetDefaultBroadPhaseLayerFilter(c.layer),
                     system.GetDefaultLayerFilter(c.layer),
                     {}, {},
-                    *phys.getTempAllocator());
+                    *phys->getTempAllocator());
 
                 // ---- Jolt -> ECS -----------------------------------------------------------------------------------
                 c.onGround = c.character->GetGroundState() == ::JPH::CharacterBase::EGroundState::OnGround;

@@ -223,7 +223,9 @@ inline void spawnParts(flecs::entity owner, const Assets& assets, const PartSpec
     if (owner.has<PhysicsDebugHandle>()) return;   // already has a debug visual
 
     flecs::world world = owner.world();
-    const Transform& ownerTransform = ref(owner.get<Transform>());
+    const auto* ownerTransformPtr = owner.try_get<Transform>();
+    if (!ownerTransformPtr) return;
+    const Transform& ownerTransform = *ownerTransformPtr;
 
     Lu::Component::Material material{};
     material.albedo = color;
@@ -373,8 +375,10 @@ struct PhysicsDebug {
         world.system<Lu::Component::Transform, const PhysicsDebugPart>("PhysicsDebugFollowShape")
             .kind(postPhysics)
             .each([](Lu::Component::Transform& t, const PhysicsDebugPart& part) {
-                if (!part.owner.is_alive() || !part.owner.has<Lu::Component::Transform>()) return;
-                const auto& owner = ref(part.owner.get<Lu::Component::Transform>());
+                if (!part.owner.is_alive()) return;
+                const auto* ownerPtr = part.owner.try_get<Lu::Component::Transform>();
+                if (!ownerPtr) return;
+                const auto& owner = *ownerPtr;
                 t.position = owner.position + owner.rotation * part.offset;
                 t.rotation = owner.rotation;
                 t.scale = part.scale;

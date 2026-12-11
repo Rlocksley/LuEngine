@@ -1,6 +1,7 @@
 #pragma once
 #include "Global.hpp"
 #include "flecs.h"
+#include "PhysicsLayers.hpp"
 #include <Jolt/Jolt.h>
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
@@ -9,114 +10,14 @@
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <algorithm>
-#include <array>
+#include <cstdint>
 #include <memory>
 #include <mutex>
-#include <unordered_map>
+#include <span>
 #include <vector>
 
 namespace Lu {
-
-namespace Layers {
-    static constexpr ::JPH::ObjectLayer STATIC_ENVIRONMENT  = 0;
-    static constexpr ::JPH::ObjectLayer DYNAMIC_ENVIRONMENT = 1;
-    static constexpr ::JPH::ObjectLayer PLAYER_BODY         = 2;
-    static constexpr ::JPH::ObjectLayer ENEMY_BODY          = 3;
-    static constexpr ::JPH::ObjectLayer PLAYER_SPELL        = 4;
-    static constexpr ::JPH::ObjectLayer ENEMY_SPELL         = 5;
-    static constexpr ::JPH::ObjectLayer DESTRUCTIBLE        = 6;
-    static constexpr ::JPH::ObjectLayer LOOT_PICKUP         = 7;
-    static constexpr ::JPH::ObjectLayer NUM_OBJECT_LAYERS   = 8;
-}
-
-namespace BroadPhaseLayers {
-    static constexpr ::JPH::BroadPhaseLayer NON_MOVING(0);
-    static constexpr ::JPH::BroadPhaseLayer MOVING(1);
-    static constexpr ::JPH::uint NUM_BROAD_PHASE_LAYERS = 2;
-}
-
 namespace Core {
-
-// -----------------------------------------------------------------------------
-// Collision matrix. Every rule is written ONCE and symmetrised at compile time,
-// so ShouldCollide(a,b) == ShouldCollide(b,a) always holds (Jolt requires this).
-// -----------------------------------------------------------------------------
-namespace detail {
-constexpr std::array<::JPH::uint32, Layers::NUM_OBJECT_LAYERS> makeCollisionMatrix() {
-    using namespace Layers;
-    std::array<::JPH::uint32, NUM_OBJECT_LAYERS> m{};
-    auto link = [&m](::JPH::ObjectLayer a, ::JPH::ObjectLayer b) {
-        m[a] |= (1u << b);
-        m[b] |= (1u << a);
-    };
-    // environment
-    link(STATIC_ENVIRONMENT, DYNAMIC_ENVIRONMENT);
-    link(STATIC_ENVIRONMENT, PLAYER_BODY);
-    link(STATIC_ENVIRONMENT, ENEMY_BODY);
-    link(STATIC_ENVIRONMENT, PLAYER_SPELL);
-    link(STATIC_ENVIRONMENT, ENEMY_SPELL);
-    link(STATIC_ENVIRONMENT, DESTRUCTIBLE);
-    link(DYNAMIC_ENVIRONMENT, DYNAMIC_ENVIRONMENT);
-    link(DYNAMIC_ENVIRONMENT, PLAYER_BODY);
-    link(DYNAMIC_ENVIRONMENT, ENEMY_BODY);
-    link(DYNAMIC_ENVIRONMENT, PLAYER_SPELL);
-    link(DYNAMIC_ENVIRONMENT, ENEMY_SPELL);
-    link(DYNAMIC_ENVIRONMENT, DESTRUCTIBLE);
-    // player
-    link(PLAYER_BODY, ENEMY_BODY);
-    link(PLAYER_BODY, ENEMY_SPELL);
-    link(PLAYER_BODY, DESTRUCTIBLE);
-    link(PLAYER_BODY, LOOT_PICKUP);
-    // enemies (NO enemy<->enemy, NO enemy<->enemy spell)
-    link(ENEMY_BODY, PLAYER_SPELL);
-    link(ENEMY_BODY, DESTRUCTIBLE);
-    // spells
-    link(PLAYER_SPELL, DESTRUCTIBLE);
-    link(ENEMY_SPELL, DESTRUCTIBLE);
-    return m;
-}
-inline constexpr auto kCollisionMatrix = makeCollisionMatrix();
-} // namespace detail
-
-class BPLayerInterfaceImpl final : public ::JPH::BroadPhaseLayerInterface {
-public:
-    BPLayerInterfaceImpl() {
-        for (auto& l : mObjectToBroadPhase) l = BroadPhaseLayers::MOVING;
-        mObjectToBroadPhase[Layers::STATIC_ENVIRONMENT] = BroadPhaseLayers::NON_MOVING;
-    }
-    ::JPH::uint GetNumBroadPhaseLayers() const override { return BroadPhaseLayers::NUM_BROAD_PHASE_LAYERS; }
-    ::JPH::BroadPhaseLayer GetBroadPhaseLayer(::JPH::ObjectLayer inLayer) const override {
-        JPH_ASSERT(inLayer < Layers::NUM_OBJECT_LAYERS);
-        return mObjectToBroadPhase[inLayer];
-    }
-#if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
-    const char* GetBroadPhaseLayerName(::JPH::BroadPhaseLayer inLayer) const override {
-        switch ((::JPH::BroadPhaseLayer::Type)inLayer) {
-        case (::JPH::BroadPhaseLayer::Type)BroadPhaseLayers::NON_MOVING: return "NON_MOVING";
-        case (::JPH::BroadPhaseLayer::Type)BroadPhaseLayers::MOVING:     return "MOVING";
-        default: JPH_ASSERT(false); return "INVALID";
-        }
-    }
-#endif
-private:
-    ::JPH::BroadPhaseLayer mObjectToBroadPhase[Layers::NUM_OBJECT_LAYERS];
-};
-
-class ObjectVsBroadPhaseLayerFilterImpl final : public ::JPH::ObjectVsBroadPhaseLayerFilter {
-public:
-    bool ShouldCollide(::JPH::ObjectLayer inLayer1, ::JPH::BroadPhaseLayer inLayer2) const override {
-        if (inLayer1 == Layers::STATIC_ENVIRONMENT) return inLayer2 == BroadPhaseLayers::MOVING;
-        return true;
-    }
-};
-
-class ObjectLayerPairFilterImpl final : public ::JPH::ObjectLayerPairFilter {
-public:
-    bool ShouldCollide(::JPH::ObjectLayer a, ::JPH::ObjectLayer b) const override {
-        JPH_ASSERT(a < Layers::NUM_OBJECT_LAYERS && b < Layers::NUM_OBJECT_LAYERS);
-        return (detail::kCollisionMatrix[a] >> b) & 1u;
-    }
-};
 
 // -----------------------------------------------------------------------------
 // glm <-> Jolt helpers
@@ -141,7 +42,10 @@ struct CollisionEvent {
 
 class CollisionQueue {
 public:
-    void push(const CollisionEvent& e) { std::lock_guard<std::mutex> l(mutex); queue.push_back(e); }
+    void push(const CollisionEvent& e) {
+        std::lock_guard<std::mutex> l(mutex);
+        queue.push_back(e);
+    }
     void drain(std::vector<CollisionEvent>& out) {
         out.clear();
         std::lock_guard<std::mutex> l(mutex);
@@ -163,70 +67,128 @@ private:
     std::mutex mutex;
     std::vector<CollisionEvent> queue;
 };
-inline CollisionQueue collisionQueue;
 
-// BodyID -> entity. Written ONLY on the main thread while the simulation is not
-// running, read from Jolt worker threads during Update => no locking needed.
-class BodyEntityMap {
+// -----------------------------------------------------------------------------
+// Flat O(1) BodyID -> entity table indexed by BodyID::GetIndex() with sequence
+// number validation. Pre-sized at Physics::init() so worker-thread reads during
+// Update() never race with reallocation and require zero locking.
+// -----------------------------------------------------------------------------
+class BodyEntityTable {
 public:
-    void set(::JPH::BodyID id, flecs::entity_t e) { map[id.GetIndexAndSequenceNumber()] = e; }
-    void erase(::JPH::BodyID id) { map.erase(id.GetIndexAndSequenceNumber()); }
-    void clear() { map.clear(); }
-    flecs::entity_t get(::JPH::BodyID id) const {
-        auto it = map.find(id.GetIndexAndSequenceNumber());
-        return it == map.end() ? 0 : it->second;
+    struct Entry {
+        flecs::entity_t entity{0};
+        uint8_t sequence{0};
+        bool isSensor{false};
+    };
+
+    void init(size_t maxBodies) {
+        entries_.assign(maxBodies, Entry{});
+        activeCount_ = 0;
     }
+
+    void set(::JPH::BodyID id, flecs::entity_t e, bool isSensor = false) {
+        if (id.IsInvalid()) return;
+        const uint32_t idx = id.GetIndex();
+        if (idx >= entries_.size()) return;
+        if (entries_[idx].entity == 0 && e != 0) ++activeCount_;
+        else if (entries_[idx].entity != 0 && e == 0 && activeCount_ > 0) --activeCount_;
+        entries_[idx] = Entry{e, id.GetSequenceNumber(), isSensor};
+    }
+
+    void erase(::JPH::BodyID id) {
+        if (id.IsInvalid()) return;
+        const uint32_t idx = id.GetIndex();
+        if (idx >= entries_.size()) return;
+        if (entries_[idx].entity != 0 && entries_[idx].sequence == id.GetSequenceNumber()) {
+            entries_[idx].entity = 0;
+            entries_[idx].isSensor = false;
+            if (activeCount_ > 0) --activeCount_;
+        }
+    }
+
+    void clear() {
+        std::fill(entries_.begin(), entries_.end(), Entry{});
+        activeCount_ = 0;
+    }
+
+    flecs::entity_t get(::JPH::BodyID id) const {
+        if (id.IsInvalid()) return 0;
+        const uint32_t idx = id.GetIndex();
+        if (idx >= entries_.size()) return 0;
+        const Entry& e = entries_[idx];
+        return (e.entity != 0 && e.sequence == id.GetSequenceNumber()) ? e.entity : 0;
+    }
+
+    bool isSensor(::JPH::BodyID id) const {
+        if (id.IsInvalid()) return false;
+        const uint32_t idx = id.GetIndex();
+        if (idx >= entries_.size()) return false;
+        const Entry& e = entries_[idx];
+        return (e.entity != 0 && e.sequence == id.GetSequenceNumber()) ? e.isSensor : false;
+    }
+
+    size_t activeCount() const { return activeCount_; }
+
 private:
-    std::unordered_map<::JPH::uint32, flecs::entity_t> map;
+    std::vector<Entry> entries_;
+    size_t activeCount_{0};
 };
+
+// Backward-compatible alias
+using BodyEntityMap = BodyEntityTable;
 
 class FlecsContactListener final : public ::JPH::ContactListener {
 public:
-    explicit FlecsContactListener(const BodyEntityMap& m) : map(m) {}
+    FlecsContactListener(const BodyEntityTable& table, CollisionQueue& queue)
+        : table_(table), queue_(queue) {}
 
     void OnContactAdded(const ::JPH::Body& b1, const ::JPH::Body& b2,
                         const ::JPH::ContactManifold& m, ::JPH::ContactSettings&) override {
-        auto e1 = (flecs::entity_t)b1.GetUserData();
-        auto e2 = (flecs::entity_t)b2.GetUserData();
+        const auto e1 = static_cast<flecs::entity_t>(b1.GetUserData());
+        const auto e2 = static_cast<flecs::entity_t>(b2.GetUserData());
         if (!e1 || !e2) return;
-        collisionQueue.push({CollisionEvent::Type::Begin, e1, e2,
-                             toGlmVec3(m.GetWorldSpaceContactPointOn2(0)),
-                             toGlmVec3(m.mWorldSpaceNormal),
-                             b1.IsSensor() || b2.IsSensor()});
+        queue_.push({CollisionEvent::Type::Begin, e1, e2,
+                     toGlmVec3(m.GetWorldSpaceContactPointOn2(0)),
+                     toGlmVec3(m.mWorldSpaceNormal),
+                     b1.IsSensor() || b2.IsSensor()});
     }
 
-    // Jolt gives no Body pointers here (they may already be removed) -> use the map.
+    // Jolt gives no Body pointers here (they may already be removed) -> use the flat table.
     void OnContactRemoved(const ::JPH::SubShapeIDPair& p) override {
-        auto e1 = map.get(p.GetBody1ID());
-        auto e2 = map.get(p.GetBody2ID());
+        const auto e1 = table_.get(p.GetBody1ID());
+        const auto e2 = table_.get(p.GetBody2ID());
         if (!e1 || !e2) return;
-        collisionQueue.push({CollisionEvent::Type::End, e1, e2, glm::vec3(0.f), glm::vec3(0.f), false});
+        const bool sensor = table_.isSensor(p.GetBody1ID()) || table_.isSensor(p.GetBody2ID());
+        queue_.push({CollisionEvent::Type::End, e1, e2, glm::vec3(0.f), glm::vec3(0.f), sensor});
     }
 private:
-    const BodyEntityMap& map;
+    const BodyEntityTable& table_;
+    CollisionQueue& queue_;
 };
 
 // CharacterVirtual contacts are reported as CharacterContact records.
 class FlecsCharacterContactListener final : public ::JPH::CharacterContactListener {
 public:
-    explicit FlecsCharacterContactListener(const BodyEntityMap& m) : map(m) {}
+    FlecsCharacterContactListener(const BodyEntityTable& table, CollisionQueue& queue)
+        : table_(table), queue_(queue) {}
 
     void OnContactAdded(const ::JPH::CharacterVirtual* character,
                         const ::JPH::CharacterContact& contact,
                         ::JPH::CharacterContactSettings&) override {
-        const auto e1 = (flecs::entity_t)character->GetUserData();
-        const auto e2 = map.get(contact.mBodyB);
+        const auto e1 = static_cast<flecs::entity_t>(character->GetUserData());
+        const auto e2 = table_.get(contact.mBodyB);
         if (!e1 || !e2) return;
-        collisionQueue.push({CollisionEvent::Type::CharacterHit, e1, e2,
-                             toGlmVec3(contact.mPosition), toGlmVec3(contact.mContactNormal),
-                             contact.mIsSensorB});
+        queue_.push({CollisionEvent::Type::CharacterHit, e1, e2,
+                     toGlmVec3(contact.mPosition), toGlmVec3(contact.mContactNormal),
+                     contact.mIsSensorB});
     }
 private:
-    const BodyEntityMap& map;
+    const BodyEntityTable& table_;
+    CollisionQueue& queue_;
 };
 
 // -----------------------------------------------------------------------------
-// Physics manager
+// World-scoped Physics manager (owned by Component::PhysicsWorldContext)
 // -----------------------------------------------------------------------------
 class Physics {
 public:
@@ -235,30 +197,55 @@ public:
     Physics(const Physics&) = delete;
     Physics& operator=(const Physics&) = delete;
 
+    // Initializes Jolt using a finalized world-scoped PhysicsLayerRegistry.
+    void init(const Component::PhysicsLayerRegistry& layerRegistry);
+    // Legacy overload: initializes with default legacy 8-layer preset.
     void init();
     void shutdown();
     bool isInitialized() const { return physicsSystem != nullptr; }
 
     ::JPH::PhysicsSystem& getPhysicsSystem() { return *physicsSystem; }
+    const ::JPH::PhysicsSystem& getPhysicsSystem() const { return *physicsSystem; }
     ::JPH::JobSystemThreadPool& getJobSystem() { return *jobSystemThreadPool; }
     ::JPH::TempAllocator* getTempAllocator() { return tempAllocator.get(); }
     ::JPH::BodyInterface& getBodyInterface() { return physicsSystem->GetBodyInterface(); }
-    const BodyEntityMap& getBodyMap() const { return bodyMap; }
-    // usage: characterVirtual->SetListener(Core::GetPhysics().getCharacterListener());
+    const ::JPH::BodyInterface& getBodyInterface() const { return physicsSystem->GetBodyInterface(); }
+    const BodyEntityTable& getBodyMap() const { return bodyTable; }
+    const BodyEntityTable& getBodyTable() const { return bodyTable; }
     ::JPH::CharacterContactListener* getCharacterListener() { return characterContactListener.get(); }
 
     // Creates the body WITHOUT adding it to the world (it keeps all its state
     // while it is outside the world). Returns an invalid ID on failure.
     ::JPH::BodyID createBody(const ::JPH::BodyCreationSettings& settings, flecs::entity_t owner);
-    void addBody(::JPH::BodyID id, bool activate = true);   // no-op if already in world
-    void removeBody(::JPH::BodyID id);                      // no-op if not in world, body is NOT destroyed
-    void destroyBody(::JPH::BodyID id);                     // remove + destroy + unmap
+    void addBody(::JPH::BodyID id, bool activate = true);
+    void addBodies(std::span<::JPH::BodyID> ids, bool activate = true);
+    void removeBody(::JPH::BodyID id);
+    void removeBodies(std::span<::JPH::BodyID> ids);
+    void destroyBody(::JPH::BodyID id);
+    void destroyBodies(std::span<::JPH::BodyID> ids);
     bool isInWorld(::JPH::BodyID id) const;
-    void optimizeBroadPhase();                              // call after adding many static bodies
-    void resetAccumulator() { accumulator = 0.0f; }
-    void pruneDeadContacts(const flecs::world& world) { collisionQueue.pruneDead(world); }
 
-    // Fixed timestep with accumulator. Returns number of simulated sub-steps.
+    void markBroadPhaseDirty() { broadPhaseDirty_ = true; }
+    bool isBroadPhaseDirty() const { return broadPhaseDirty_; }
+    void flushBroadPhaseOptimization();
+    void optimizeBroadPhase();
+    uint64_t broadPhaseOptimizeCount() const { return broadPhaseOptimizeCount_; }
+
+    void setGravity(const glm::vec3& g);
+    glm::vec3 getGravity() const;
+
+    void resetAccumulator() { accumulator = 0.0f; }
+    void drainContacts(std::vector<CollisionEvent>& out) { contactQueue.drain(out); }
+    void pruneDeadContacts(const flecs::world& world) { contactQueue.pruneDead(world); }
+
+    // Fixed-timestep substep helpers.
+    int consumeSubSteps(float dt, float fixedDt, int maxSteps, float timeScale = 1.0f);
+    void stepSingle(float fixedDt);
+    float interpolationAlpha(float fixedDt) const {
+        return (fixedDt > 0.0f) ? std::clamp(accumulator / fixedDt, 0.0f, 1.0f) : 1.0f;
+    }
+
+    // Legacy convenience fixed-timestep step. Returns number of simulated sub-steps.
     int step(float deltaTime);
 
     float fixedTimeStep{1.0f / 60.0f};
@@ -271,11 +258,16 @@ private:
     unsigned int numBodyMutexes{0};
     unsigned int tempAllocatorSize{64u * 1024u * 1024u};
     float accumulator{0.f};
+    bool broadPhaseDirty_{false};
+    uint64_t broadPhaseOptimizeCount_{0};
+    bool runtimeAcquired_{false};
 
-    BodyEntityMap bodyMap;
-    std::unique_ptr<BPLayerInterfaceImpl> broadPhaseLayerInterface;
-    std::unique_ptr<ObjectVsBroadPhaseLayerFilterImpl> objectVsBroadPhaseLayerFilter;
-    std::unique_ptr<ObjectLayerPairFilterImpl> objectLayerPairFilter;
+    Component::PhysicsLayerRegistry ownedFallbackLayers;
+    BodyEntityTable bodyTable;
+    CollisionQueue contactQueue;
+    std::unique_ptr<DynamicBPLayerInterface> broadPhaseLayerInterface;
+    std::unique_ptr<DynamicObjectVsBPLayerFilter> objectVsBroadPhaseLayerFilter;
+    std::unique_ptr<DynamicObjectLayerPairFilter> objectLayerPairFilter;
     std::unique_ptr<::JPH::PhysicsSystem> physicsSystem;
     std::unique_ptr<::JPH::JobSystemThreadPool> jobSystemThreadPool;
     std::unique_ptr<::JPH::TempAllocator> tempAllocator;
@@ -283,9 +275,26 @@ private:
     std::unique_ptr<FlecsCharacterContactListener> characterContactListener;
 };
 
-inline Physics& GetPhysics() {
+// Active-world pointer for backward compatibility with legacy callers that invoke
+// Core::GetPhysics() without a flecs::world handle (e.g. AIPerception, old examples).
+namespace detail {
+inline Physics*& activePhysicsSlot() {
+    static Physics* ptr = nullptr;
+    return ptr;
+}
+inline Physics& fallbackPhysicsInstance() {
     static Physics instance;
     return instance;
+}
+} // namespace detail
+
+inline void SetActivePhysics(Physics* ptr) {
+    detail::activePhysicsSlot() = ptr;
+}
+
+inline Physics& GetPhysics() {
+    if (Physics* active = detail::activePhysicsSlot()) return *active;
+    return detail::fallbackPhysicsInstance();
 }
 
 } // namespace Core

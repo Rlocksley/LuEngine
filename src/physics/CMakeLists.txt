@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.16.3)
 project(LCA)
 
 add_library(lu_physics STATIC
+PhysicsLayers.hpp
 Physics.hpp
 Physics.cpp
 PhysicsComponents.hpp
