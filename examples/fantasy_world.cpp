@@ -9,6 +9,7 @@
 #include "fantasy/FantasyWorldConfig.hpp"
 #include "fantasy/FantasyTerrainGen.hpp"
 #include "fantasy/FantasyTerrainStreaming.hpp"
+#include "fantasy/FantasyGrassStreaming.hpp"
 #include "component/AnimationStateMachine.hpp"
 #include "component/InputState.hpp"
 #include "component/Light.hpp"
@@ -89,6 +90,7 @@ namespace {
             world.import<Lu::Module::Grass>();
             world.import<Lu::Module::FireVfx>();
             world.import<Fantasy::TerrainStreamingModule>();
+            world.import<Fantasy::GrassStreamingModule>();
 
             const flecs::entity propPipe = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
                 .name = "MeshPipe::FantasyPropBasic",
@@ -101,11 +103,12 @@ namespace {
                 world, "Mesh::FantasyCampLogCube",
                 Lu::Shape::Cube{.halfSize = glm::vec3(0.5f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)});
 
-            // ---- Prewarm initial physics & visual terrain chunks around spawn ----
+            // ---- Prewarm initial physics, visual terrain & grass chunks around spawn ----
             const auto& gen = world.get<Fantasy::TerrainStreamingState>().generator;
             const float spawnY = gen.sampleHeight(0.0f, 4.5f);
             const glm::vec3 heroSpawn(0.0f, spawnY + 0.20f, 4.5f);
             Fantasy::TerrainStreamingModule::prewarmAround(world, heroSpawn, /*initialVisualRadius=*/3);
+            Fantasy::GrassStreamingModule::prewarmAround(world, heroSpawn, /*initialRadius=*/2);
 
             // ---- Adventurer Animation Graph & Playable Character ----
             auto& library = Lu::Core::GetAnimationLibrary(world);
@@ -249,14 +252,15 @@ namespace {
                     *logTimer = 0.0f;
 
                     const auto& st = it.world().get<Fantasy::TerrainStreamingState>();
+                    const auto& gs = it.world().get<Fantasy::GrassStreamingState>();
                     const auto biome = st.generator.sampleBiome(tr.position.x, tr.position.z);
                     std::cout << "[FantasyWorld] pos=(" << tr.position.x << ", " << tr.position.y << ", " << tr.position.z
                               << ") chunk=(" << st.lastFocusChunk.x << ", " << st.lastFocusChunk.y
                               << ") biome=" << Fantasy::biomeName(biome.dominant)
-                              << " visualChunks=" << st.visualChunks.size()
-                              << " physicsChunks=" << st.physicsChunks.size()
-                              << " (created V:" << st.totalVisualCreated << "/P:" << st.totalPhysicsCreated
-                              << " evicted V:" << st.totalVisualEvicted << "/P:" << st.totalPhysicsEvicted << ")\n";
+                              << " chunks[V:" << st.visualChunks.size()
+                              << " P:" << st.physicsChunks.size()
+                              << " G:" << gs.grassChunks.size()
+                              << "] blades=" << gs.activeBladeCount << "\n";
                 });
         }
     };
@@ -276,11 +280,16 @@ namespace {
         flecs::world world;
         world.import<Lu::Module::PhysicsModule>();
 
-        // Disable visual GPU mesh registration in headless mode (no Vulkan renderer attached).
+        // Disable visual GPU mesh & MultiMesh registration in headless mode (no Vulkan renderer attached).
         Fantasy::TerrainStreamingState initState{};
         initState.enableVisuals = false;
         world.set<Fantasy::TerrainStreamingState>(std::move(initState));
         world.import<Fantasy::TerrainStreamingModule>();
+
+        Fantasy::GrassStreamingState initGrass{};
+        initGrass.enableMultiMesh = false;
+        world.set<Fantasy::GrassStreamingState>(std::move(initGrass));
+        world.import<Fantasy::GrassStreamingModule>();
 
         const auto& gen = world.get<Fantasy::TerrainStreamingState>().generator;
         const float startY = gen.sampleHeight(0.0f, 0.0f);
@@ -290,6 +299,7 @@ namespace {
             .set<Lu::Component::Transform>({{0.0f, startY + 1.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}});
 
         Fantasy::TerrainStreamingModule::prewarmAround(world, glm::vec3(0.0f, startY, 0.0f), 0);
+        Fantasy::GrassStreamingModule::prewarmAround(world, glm::vec3(0.0f, startY, 0.0f), 2);
         world.progress(1.0f / 60.0f);
 
         // 1. Validate exact heightfield seam continuity across adjacent chunks (+X and +Z)
@@ -348,7 +358,23 @@ namespace {
         F1_CHECK(physCtx.terrainChunks.size() == st.physicsChunks.size(),
                  "PhysicsWorldContext::terrainChunks must stay in sync with TerrainStreamingState");
 
-        std::cout << "[PASS] Fantasy World Phase 1 headless verification succeeded!\n";
+        // Verify Phase 2 grass chunk streaming & eviction bounds
+        const auto& gs = world.get<Fantasy::GrassStreamingState>();
+        const size_t expectedMaxGrass = static_cast<size_t>((2 * gen.config().grassEvictRadiusChunks + 1) *
+                                                            (2 * gen.config().grassEvictRadiusChunks + 1));
+        std::cout << "  [GrassStream] finalGrassChunk=(" << gs.lastFocusGrassChunk.x << ", " << gs.lastFocusGrassChunk.y
+                  << ") activeGrassChunks=" << gs.grassChunks.size()
+                  << " activeBlades=" << gs.activeBladeCount
+                  << " totalCreated=" << gs.totalGrassChunksCreated
+                  << " totalEvicted=" << gs.totalGrassChunksEvicted << "\n";
+        F1_CHECK(gs.totalGrassChunksCreated > 150, "Long traversal must dynamically create many grass chunks");
+        F1_CHECK(gs.totalGrassChunksEvicted > 100, "Long traversal must evict distant grass chunks");
+        F1_CHECK(gs.grassChunks.size() <= expectedMaxGrass,
+                 "Active grass chunk count must remain bounded by eviction radius");
+        F1_CHECK(gs.activeBladeCount > 50000,
+                 "Active grass blanket around player must maintain dense Foliage48 blade count");
+
+        std::cout << "[PASS] Fantasy World Phase 1 & 2 headless verification succeeded!\n";
         return 0;
     }
 
@@ -361,7 +387,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    Lu::App("LuEngine Fantasy Open World — Phase 1 (HeightField & Terrain Streaming)", false, 1600, 1000)
+    Lu::App("LuEngine Fantasy Open World — Phase 2 (Terrain + HeightField + Streamed Foliage48 Grass)", false, 1600, 1000)
         .registerSkeletonPipe(Lu::GraphicsPipelineConfig{
             .name = "SkeletonPipe::Simple",
             .capacity = 4096,

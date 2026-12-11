@@ -59,7 +59,7 @@ Keep the open-world simulation cleanly modularized as Flecs modules, launched fr
 
 ---
 
-### Phase 2: Flecs-Streamed Grass `MultiMesh` (`Foliage48`) & Biome Meadow Layer
+### Phase 2: Flecs-Streamed Grass `MultiMesh` (`Foliage48`) & Biome Meadow Layer `[DONE]`
 **Goal:** Replace `grass_demo.cpp`'s fixed 40m × 40m `GrassField` with a Flecs-driven streaming grass system that dynamically generates, thins, animates, and evicts `Foliage48` `MultiMesh` chunks around the Adventurer across the entire open world.
 
 - **Key Deliverables:**

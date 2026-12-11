@@ -29,6 +29,21 @@ namespace Fantasy {
         uint32_t maxPhysicsChunksCreatedPerFrame{4u};
         uint32_t maxPhysicsChunksEvictedPerFrame{6u};
 
+        // Phase 2: Flecs-streamed Foliage48 grass MultiMesh settings.
+        float grassChunkSize{16.0f};
+        uint32_t grassBladesPerChunk{3200u};
+        int grassLoadRadiusChunks{4};         // 9x9 chunks (144m x 144m grass blanket)
+        int grassEvictRadiusChunks{5};        // Hysteresis eviction beyond 5 chunks
+        uint32_t maxGrassChunksCreatedPerFrame{3u};
+        uint32_t maxGrassChunksEvictedPerFrame{6u};
+        float grassThinStartDist{16.0f};
+        float grassMaxDrawDist{72.0f};
+        float grassMinDensity{0.18f};
+        uint32_t grassMinChunkBlades{256u};
+        float grassWindStrength{0.55f};
+        float grassWindSpeed{1.65f};
+        float grassMaxSlope{0.26f};
+
         // Spawn clearing radius around (0, 0) where terrain flattens gently for the campfire.
         float spawnClearingRadius{6.0f};
         float spawnClearingBlend{8.0f};
