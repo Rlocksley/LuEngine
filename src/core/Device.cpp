@@ -25,10 +25,11 @@ namespace Lu
             dgcFeatures.deviceGeneratedCommands = VK_TRUE;
             dgcFeatures.pNext = &maintenance5Features;
 
-            VkPhysicalDeviceDynamicRenderingFeatures dynamicRenderingFeatures{};
-            dynamicRenderingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
-            dynamicRenderingFeatures.dynamicRendering = VK_TRUE;
-            dynamicRenderingFeatures.pNext = &dgcFeatures;
+            VkPhysicalDeviceVulkan13Features vulkan13Features{};
+            vulkan13Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+            vulkan13Features.dynamicRendering = VK_TRUE;
+            vulkan13Features.shaderDemoteToHelperInvocation = VK_TRUE;
+            vulkan13Features.pNext = &dgcFeatures;
 
             VkPhysicalDeviceVulkan12Features vulkan12Features{};
             vulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
@@ -37,7 +38,7 @@ namespace Lu
             vulkan12Features.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
             vulkan12Features.drawIndirectCount = VK_TRUE;
             vulkan12Features.bufferDeviceAddress = VK_TRUE;
-            vulkan12Features.pNext = &dynamicRenderingFeatures;
+            vulkan12Features.pNext = &vulkan13Features;
             
             // Enable Vulkan 1.1 features (multiview is a promoted feature, so enable it here)
             VkPhysicalDeviceVulkan11Features vulkan11Features{};
