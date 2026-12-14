@@ -27,6 +27,10 @@ namespace FoliageCards {
         float attachArcT{1.0f};
         uint8_t hierarchyDepth{2};
         float macroWind{0.75f};
+        // Phase 2.3: Multi-atlas UV tile selection & sun-tracking orientation
+        glm::ivec2 atlasTiles{1, 1};
+        int tileIndex{0};
+        float sunTrackingTilt{0.25f};  // Outer cards gently tilt upward toward sky light
     };
 
     // Appends a single curved, V-folded botanical foliage card rooted at `origin`,
@@ -92,7 +96,17 @@ namespace FoliageCards {
                     if (flip) col *= 0.90f;
 
                     // Botanical texture has stem at v = 1.0 and tip at v = 0.0
-                    const glm::vec2 uv(tu, 1.0f - tv);
+                    // Supports optional multi-atlas UV sub-rects (default 1x1 preserves full [0,1] UV)
+                    const int txCount = std::max(params.atlasTiles.x, 1);
+                    const int tyCount = std::max(params.atlasTiles.y, 1);
+                    const int tileCount = txCount * tyCount;
+                    const int tIdx = (tileCount > 1) ? ((params.tileIndex % tileCount + tileCount) % tileCount) : 0;
+                    const int tx = tIdx % txCount;
+                    const int ty = tIdx / txCount;
+                    const glm::vec2 uv(
+                        (static_cast<float>(tx) + tu) / static_cast<float>(txCount),
+                        (static_cast<float>(ty) + (1.0f - tv)) / static_cast<float>(tyCount)
+                    );
 
                     outMesh.vertices.push_back(Lu::Vertex::Mesh{
                         pos, finalN, glm::vec4(col, 1.0f), uv
@@ -164,11 +178,47 @@ namespace FoliageCards {
             const float sizeJitter = rng.range(0.84f, 1.18f);
             cp.width  *= sizeJitter;
             cp.length *= sizeJitter;
+            const int totalTiles = std::max(cp.atlasTiles.x, 1) * std::max(cp.atlasTiles.y, 1);
+            if (totalTiles > 1) {
+                cp.tileIndex = rng.rangeInt(0, totalTiles - 1);
+            }
+
+            // Phase 2.3: Phototropic sun-tracking tilt (outer crown cards catch sky light)
+            glm::vec3 orientedFwd = cardFwd;
+            if (cp.sunTrackingTilt > 0.001f) {
+                const glm::vec3 toOuter = attachPos - cp.crownCenter;
+                const float outerFrac = std::clamp(glm::length(toOuter) / std::max(cp.crownRadius, 0.5f), 0.0f, 1.0f);
+                orientedFwd = glm::normalize(cardFwd + glm::vec3(0.0f, 1.0f, 0.0f) * (cp.sunTrackingTilt * outerFrac * 0.45f));
+            }
 
             // Slight offset so card stems tuck naturally around the twig
-            const glm::vec3 offset = -cardFwd * (cp.length * 0.14f);
-            appendCurvedCard(outMesh, outSkinHints, attachPos + offset, cardFwd, cardUp, cp);
+            const glm::vec3 offset = -orientedFwd * (cp.length * 0.14f);
+            appendCurvedCard(outMesh, outSkinHints, attachPos + offset, orientedFwd, cardUp, cp);
         }
+    }
+
+    // Phase 2.3: Appends a hanging moss / lichen drapery curtain suspended downward from a bough
+    inline void appendHangingDrapeCard(MeshData& outMesh,
+                                       std::vector<VertexSkinHint>* outSkinHints,
+                                       const glm::vec3& attachPos,
+                                       float width,
+                                       float length,
+                                       const CardParams& baseParams,
+                                       Math::Rng& rng) {
+        const float yaw = rng.range(0.0f, kTwoPi);
+        CardParams cp = baseParams;
+        cp.width      = width;
+        cp.length     = length;
+        cp.archBend   = 0.05f;
+        cp.vFoldDepth = 0.04f;
+        cp.subdivU    = 1;
+        cp.subdivV    = 2;
+        cp.normalBlendToCrown = 0.25f;
+        cp.sunTrackingTilt    = 0.0f;
+        cp.macroWind  = std::min(1.0f, baseParams.macroWind + 0.15f);
+        const glm::vec3 downFwd = glm::normalize(glm::vec3(std::cos(yaw) * 0.08f, -1.0f, std::sin(yaw) * 0.08f));
+        const glm::vec3 sideUp  = glm::vec3(std::cos(yaw), 0.0f, std::sin(yaw));
+        appendCurvedCard(outMesh, outSkinHints, attachPos, downFwd, sideUp, cp);
     }
 
 } // namespace FoliageCards

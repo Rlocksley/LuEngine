@@ -84,6 +84,12 @@ namespace Species {
         d.barkTipColor    = glm::vec4(0.96f, 0.92f, 0.88f, 1.0f);
         d.foliageInnerAo  = glm::vec3(0.42f, 0.48f, 0.44f);
         d.foliageOuterSun = glm::vec3(1.02f, 1.06f, 0.98f);
+        d.groundSkirtDepth   = 0.50f;
+        d.deadLowerStubCount = 4;
+        d.crossSectionOvality = 0.08f;
+        d.helicalTwistRad    = 0.25f;
+        d.knotCount          = 3;
+        d.knotAmp            = 0.08f;
         return d;
     }
 
@@ -169,6 +175,17 @@ namespace Species {
         d.barkTipColor    = glm::vec4(0.95f, 0.94f, 0.90f, 1.0f);
         d.foliageInnerAo  = glm::vec3(0.45f, 0.50f, 0.42f);
         d.foliageOuterSun = glm::vec3(1.04f, 1.05f, 0.96f);
+        d.groundSkirtDepth   = 0.55f;
+        d.forkProbability    = 0.48f;
+        d.forkMinT           = 0.48f;
+        d.forkMaxT           = 0.76f;
+        d.forkSpreadDeg      = 32.0f;
+        d.pipeModelExponent  = 2.25f;
+        d.crossSectionOvality = 0.16f;
+        d.helicalTwistRad    = 0.45f;
+        d.knotCount          = 3;
+        d.knotAmp            = 0.12f;
+        d.deadLowerStubCount = 2;
         return d;
     }
 
@@ -234,6 +251,12 @@ namespace Species {
         d.barkTipColor    = glm::vec4(1.00f, 1.00f, 0.98f, 1.0f);
         d.foliageInnerAo  = glm::vec3(0.56f, 0.60f, 0.48f);
         d.foliageOuterSun = glm::vec3(1.06f, 1.06f, 0.94f);
+        d.groundSkirtDepth = 0.45f;
+        d.forkProbability  = 0.35f;
+        d.forkSpreadDeg    = 24.0f;
+        d.helicalTwistRad  = 0.20f;
+        d.knotCount        = 2;
+        d.knotAmp          = 0.06f;
         return d;
     }
 
@@ -299,6 +322,165 @@ namespace Species {
         d.barkTipColor    = glm::vec4(0.92f, 0.90f, 0.86f, 1.0f);
         d.foliageInnerAo  = glm::vec3(0.42f, 0.52f, 0.44f);
         d.foliageOuterSun = glm::vec3(0.98f, 1.06f, 0.92f);
+        d.groundSkirtDepth    = 0.58f;
+        d.forkProbability     = 0.52f;
+        d.forkSpreadDeg       = 34.0f;
+        d.crossSectionOvality = 0.18f;
+        d.helicalTwistRad     = 0.55f;
+        d.knotCount           = 4;
+        d.knotAmp             = 0.13f;
+        d.hangingMossCount    = 8;
+        return d;
+    }
+
+    // ---- Phase 2.4: 6 New AAA Tree Archetypes ----
+
+    // 5. Alpine Snow-Spruce: Steep conical spire, dead lower stub whorls, heavily drooping boughs
+    inline TreeSpeciesDesc alpineSpruceDesc() {
+        TreeSpeciesDesc d = pineTreeDesc();
+        d.trunkHeight       = 11.4f;
+        d.trunkBaseRadius   = 0.36f;
+        d.trunkTipRadius    = 0.025f;
+        d.trunkLean         = 0.03f;
+        d.trunkCurveAmp     = 0.08f;
+        d.envelope          = CrownEnvelope::Conical;
+        d.levels[1].childCountMin  = 20;
+        d.levels[1].childCountMax  = 24;
+        d.levels[1].attachStartT   = 0.22f;
+        d.levels[1].pitchDegMin    = 82.0f;
+        d.levels[1].pitchDegMax    = 108.0f;
+        d.levels[1].gravitropism   = -0.45f; // Snow-laden drooping boughs
+        d.levels[1].whorlCount     = 8;
+        d.deadLowerStubCount       = 6;
+        d.foliageInnerAo    = glm::vec3(0.34f, 0.42f, 0.42f);
+        d.foliageOuterSun   = glm::vec3(0.90f, 0.98f, 0.96f);
+        return d;
+    }
+
+    // 6. Wind-Swept Coastal Pine (Scots / Monterey): Bare gnarled trunk, asymmetric wind-flagged flat crown
+    inline TreeSpeciesDesc coastalPineDesc() {
+        TreeSpeciesDesc d = pineTreeDesc();
+        d.trunkHeight       = 7.8f;
+        d.trunkBaseRadius   = 0.32f;
+        d.trunkTipRadius    = 0.08f;
+        d.trunkLean         = 0.24f;
+        d.trunkCurveAmp     = 0.34f;
+        d.exposedRootCount  = 4;
+        d.envelope          = CrownEnvelope::FlatUmbrella;
+        d.windFlagDir       = glm::vec2(0.88f, 0.47f);
+        d.windFlagStrength  = 0.65f;
+        d.forkProbability   = 0.42f;
+        d.forkMinT          = 0.58f;
+        d.forkMaxT          = 0.84f;
+        d.forkSpreadDeg     = 36.0f;
+        d.levels[1].useWhorls      = false;
+        d.levels[1].childCountMin  = 6;
+        d.levels[1].childCountMax  = 9;
+        d.levels[1].attachStartT   = 0.56f;
+        d.levels[1].attachEndT     = 0.96f;
+        d.levels[1].lengthRatioMin = 0.42f;
+        d.levels[1].lengthRatioMax = 0.58f;
+        d.levels[1].pitchDegMin    = 46.0f;
+        d.levels[1].pitchDegMax    = 74.0f;
+        d.levels[1].gravitropism   = 0.14f;
+        d.levels[1].curlStrength   = 0.26f;
+        d.deadLowerStubCount       = 5;
+        d.barkBaseColor     = glm::vec4(0.68f, 0.52f, 0.42f, 1.0f);
+        d.barkTipColor      = glm::vec4(0.90f, 0.72f, 0.56f, 1.0f);
+        return d;
+    }
+
+    // 7. Ancient Redwood / Sequoia: Massive deeply fluted buttressed column, high canopy start
+    inline TreeSpeciesDesc ancientRedwoodDesc() {
+        TreeSpeciesDesc d = pineTreeDesc();
+        d.trunkHeight       = 19.5f;
+        d.trunkBaseRadius   = 1.05f;
+        d.trunkTipRadius    = 0.12f;
+        d.trunkLean         = 0.02f;
+        d.trunkCurveAmp     = 0.06f;
+        d.rootFlareAmp      = 0.85f;
+        d.rootButtressCount = 8;
+        d.rootButtressAmp   = 0.32f;
+        d.exposedRootCount  = 6;
+        d.barkNoiseAmp      = 0.11f;
+        d.trunkSegments     = 14;
+        d.trunkRadialSides  = 14;
+        d.groundSkirtDepth  = 0.95f;
+        d.envelope          = CrownEnvelope::ColumnarSpire;
+        d.levels[1].childCountMin  = 18;
+        d.levels[1].childCountMax  = 22;
+        d.levels[1].attachStartT   = 0.52f; // Towering bare lower cathedral trunk
+        d.levels[1].attachEndT     = 0.97f;
+        d.levels[1].lengthRatioMin = 0.18f;
+        d.levels[1].lengthRatioMax = 0.26f;
+        d.levels[1].radiusRatio    = 0.26f;
+        d.levels[1].gravitropism   = -0.18f;
+        d.deadLowerStubCount       = 6;
+        d.cardWidth         = 1.45f;
+        d.cardLength        = 1.65f;
+        d.barkBaseColor     = glm::vec4(0.58f, 0.34f, 0.26f, 1.0f);
+        d.barkTipColor      = glm::vec4(0.76f, 0.48f, 0.36f, 1.0f);
+        return d;
+    }
+
+    // 8. Multi-Stem Silver Birch Clump: 3 diverging curved white-bark trunks sharing a root mound
+    inline TreeSpeciesDesc multiStemBirchDesc() {
+        TreeSpeciesDesc d = birchTreeDesc();
+        d.multiStemCount    = 3;
+        d.trunkHeight       = 7.2f;
+        d.trunkBaseRadius   = 0.17f;
+        d.trunkLean         = 0.22f;
+        d.trunkCurveAmp     = 0.26f;
+        d.levels[1].childCountMin = 5;
+        d.levels[1].childCountMax = 7;
+        d.forkProbability   = 0.32f;
+        return d;
+    }
+
+    // 9. Autumn Maple / Cherry Blossom: Sympodial vase-like forking with tiered cloud-like pads
+    inline TreeSpeciesDesc autumnMapleDesc() {
+        TreeSpeciesDesc d = oakTreeDesc();
+        d.trunkHeight       = 5.4f;
+        d.trunkBaseRadius   = 0.34f;
+        d.trunkTipRadius    = 0.10f;
+        d.rootFlareAmp      = 0.58f;
+        d.exposedRootCount  = 4;
+        d.envelope          = CrownEnvelope::SlenderVase;
+        d.forkProbability   = 0.62f;
+        d.forkMinT          = 0.38f;
+        d.forkMaxT          = 0.72f;
+        d.forkSpreadDeg     = 34.0f;
+        d.levels[1].childCountMin  = 4;
+        d.levels[1].childCountMax  = 6;
+        d.levels[1].attachStartT   = 0.38f;
+        d.levels[1].gravitropism   = 0.20f;
+        d.levels[1].phototropism   = 0.32f;
+        d.foliageInnerAo    = glm::vec3(0.52f, 0.20f, 0.12f); // Warm crimson/amber shadow
+        d.foliageOuterSun   = glm::vec3(1.06f, 0.56f, 0.18f); // Sunlit autumn gold-red
+        return d;
+    }
+
+    // 10. Dead Snag / Lightning-Struck Ancient Tree: Bare gnarled skeleton, zero foliage
+    inline TreeSpeciesDesc deadSnagDesc() {
+        TreeSpeciesDesc d = oakTreeDesc();
+        d.trunkHeight       = 6.2f;
+        d.trunkBaseRadius   = 0.44f;
+        d.trunkTipRadius    = 0.16f;
+        d.trunkCurveAmp     = 0.30f;
+        d.maxDepth          = 2;
+        d.forkProbability   = 0.55f;
+        d.forkSpreadDeg     = 38.0f;
+        d.levels[1].childCountMin  = 3;
+        d.levels[1].childCountMax  = 5;
+        d.levels[1].lengthRatioMin = 0.32f;
+        d.levels[1].lengthRatioMax = 0.48f;
+        d.levels[1].tipRadiusRatio = 0.32f; // Blunt broken limb tips
+        d.levels[2].childCountMin  = 1;
+        d.levels[2].childCountMax  = 3;
+        d.deadLowerStubCount       = 5;
+        d.emitFoliage              = false;
+        d.barkBaseColor     = glm::vec4(0.52f, 0.50f, 0.47f, 1.0f);
+        d.barkTipColor      = glm::vec4(0.76f, 0.74f, 0.70f, 1.0f);
         return d;
     }
 
@@ -313,6 +495,24 @@ namespace Species {
     }
     inline FloraBuildResult buildElderWillow(uint32_t seed = 4009u, LodLevel lod = LodLevel::LOD0) {
         return TreeGrammar::buildTree(elderWillowDesc(), seed, lod);
+    }
+    inline FloraBuildResult buildAlpineSpruce(uint32_t seed = 4101u, LodLevel lod = LodLevel::LOD0) {
+        return TreeGrammar::buildTree(alpineSpruceDesc(), seed, lod);
+    }
+    inline FloraBuildResult buildCoastalPine(uint32_t seed = 4201u, LodLevel lod = LodLevel::LOD0) {
+        return TreeGrammar::buildTree(coastalPineDesc(), seed, lod);
+    }
+    inline FloraBuildResult buildAncientRedwood(uint32_t seed = 4301u, LodLevel lod = LodLevel::LOD0) {
+        return TreeGrammar::buildTree(ancientRedwoodDesc(), seed, lod);
+    }
+    inline FloraBuildResult buildMultiStemBirch(uint32_t seed = 4401u, LodLevel lod = LodLevel::LOD0) {
+        return TreeGrammar::buildTree(multiStemBirchDesc(), seed, lod);
+    }
+    inline FloraBuildResult buildAutumnMaple(uint32_t seed = 4501u, LodLevel lod = LodLevel::LOD0) {
+        return TreeGrammar::buildTree(autumnMapleDesc(), seed, lod);
+    }
+    inline FloraBuildResult buildDeadSnag(uint32_t seed = 4601u, LodLevel lod = LodLevel::LOD0) {
+        return TreeGrammar::buildTree(deadSnagDesc(), seed, lod);
     }
 
     // =========================================================================

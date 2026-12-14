@@ -24,6 +24,17 @@ namespace Flora {
         LOD2 = 2  // Distant horizon (95 - 220 m)
     };
 
+    enum class CollarMode : uint8_t {
+        None = 0,             // Legacy tuck + base cap
+        ProjectedSkirt,       // Parent-inscribed clamp + conformal elliptical collar + normal blend
+        ProjectedSkirtWelded  // Conformal projected skirt + deep core anchor + seamless normal transfer
+    };
+
+    enum class GrowthSolver : uint8_t {
+        RecursiveGrammar = 0,      // Multi-order recursive branching with fBm splines & forking
+        HybridSpaceColonization    // Guided by crown attraction points & sibling self-avoidance
+    };
+
     struct MeshData {
         std::vector<Lu::Vertex::Mesh> vertices{};
         std::vector<uint32_t> indices{};
@@ -203,6 +214,28 @@ namespace Flora {
                 amp *= 0.5f;
             }
             return sum / std::max(norm, 1e-6f);
+        }
+
+        // Smooth 3D vector fBm in [-1, 1]^3 for multi-octave organic branch curvature
+        inline glm::vec3 fbm3Vec(const glm::vec3& p, int octaves, uint32_t seed) {
+            return glm::vec3(
+                fbm3(p, octaves, seed + 13u),
+                fbm3(p + glm::vec3(17.3f, -9.1f, 5.7f), octaves, seed + 157u),
+                fbm3(p + glm::vec3(-11.4f, 23.8f, -14.2f), octaves, seed + 313u)
+            );
+        }
+
+        // Centripetal-like Catmull-Rom interpolation for smooth branch spine refinement
+        inline glm::vec3 catmullRom(const glm::vec3& p0, const glm::vec3& p1,
+                                    const glm::vec3& p2, const glm::vec3& p3, float t) {
+            const float t2 = t * t;
+            const float t3 = t2 * t;
+            return 0.5f * (
+                (2.0f * p1) +
+                (-p0 + p2) * t +
+                (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 +
+                (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3
+            );
         }
 
         // Strict LuEngine VK_FRONT_FACE_CLOCKWISE triangle append:

@@ -1,8 +1,12 @@
 #include "Flora.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <iostream>
+#include <map>
 #include <string>
+#include <tuple>
+#include <unordered_map>
 
 #define FL_CHECK(cond, msg)                                                                  \
     do {                                                                                     \
@@ -66,6 +70,56 @@ namespace {
         return true;
     }
 
+    // Section I Phase 1 topological watertightness audit:
+    // Welds UV-seam vertices by quantized 3D position and verifies 0 open boundary edges
+    // (guarantees zero open holes at branch collars, twig tips, roots, or trunk bases).
+    size_t countOpenBoundaryEdges(const Lu::Flora::MeshData& m) {
+        using PosKey = std::tuple<int64_t, int64_t, int64_t>;
+        std::map<PosKey, uint32_t> posToId;
+        std::vector<uint32_t> remap(m.vertices.size(), 0u);
+        uint32_t nextId = 0u;
+        for (size_t i = 0; i < m.vertices.size(); ++i) {
+            const auto& p = m.vertices[i].position;
+            const PosKey key{
+                static_cast<int64_t>(std::llround(p.x * 10000.0f)),
+                static_cast<int64_t>(std::llround(p.y * 10000.0f)),
+                static_cast<int64_t>(std::llround(p.z * 10000.0f))
+            };
+            auto it = posToId.find(key);
+            if (it == posToId.end()) {
+                posToId.emplace(key, nextId);
+                remap[i] = nextId++;
+            } else {
+                remap[i] = it->second;
+            }
+        }
+
+        std::unordered_map<uint64_t, uint32_t> edgeCounts;
+        edgeCounts.reserve(m.indices.size());
+        auto addEdge = [&](uint32_t a, uint32_t b) {
+            if (a == b) return;
+            const uint32_t lo = std::min(a, b);
+            const uint32_t hi = std::max(a, b);
+            const uint64_t ek = (static_cast<uint64_t>(lo) << 32) | static_cast<uint64_t>(hi);
+            ++edgeCounts[ek];
+        };
+
+        for (size_t i = 0; i + 2 < m.indices.size(); i += 3) {
+            const uint32_t a = remap[m.indices[i]];
+            const uint32_t b = remap[m.indices[i + 1]];
+            const uint32_t c = remap[m.indices[i + 2]];
+            addEdge(a, b);
+            addEdge(b, c);
+            addEdge(c, a);
+        }
+
+        size_t openEdges = 0;
+        for (const auto& kv : edgeCounts) {
+            if (kv.second < 2u) ++openEdges;
+        }
+        return openEdges;
+    }
+
     bool validateFloraBuild(const std::string& label, const Lu::Flora::FloraBuildResult& res,
                             bool expectWood, bool expectFoliage, bool expectBranches) {
         if (!validateMesh(label + "::Wood", res.woodMesh, !expectWood)) return false;
@@ -104,21 +158,30 @@ int main() {
     std::cout << std::unitbuf;
     std::cout << "=== LuEngine Phase 2: Lu::Flora Verification ===\n";
 
-    // 1. Verify all 4 tree species across LOD0 -> LOD1 -> LOD2
-    struct TreeCase { const char* name; TreeSpeciesDesc desc; uint32_t seed; };
+    // 1. Verify all 10 AAA tree species (Section I Phases 1 & 2) across LOD0 -> LOD1 -> LOD2
+    struct TreeCase { const char* name; TreeSpeciesDesc desc; uint32_t seed; bool expectFoliage; };
     const TreeCase treeCases[] = {
-        {"PineTree",    Species::pineTreeDesc(),    1001u},
-        {"OakTree",     Species::oakTreeDesc(),     2003u},
-        {"BirchTree",   Species::birchTreeDesc(),   3007u},
-        {"ElderWillow", Species::elderWillowDesc(), 4009u}
+        {"PineTree",       Species::pineTreeDesc(),       1001u, true},
+        {"OakTree",        Species::oakTreeDesc(),        2003u, true},
+        {"BirchTree",      Species::birchTreeDesc(),      3007u, true},
+        {"ElderWillow",    Species::elderWillowDesc(),    4009u, true},
+        {"AlpineSpruce",   Species::alpineSpruceDesc(),   4101u, true},
+        {"CoastalPine",    Species::coastalPineDesc(),    4201u, true},
+        {"AncientRedwood", Species::ancientRedwoodDesc(), 4301u, true},
+        {"MultiStemBirch", Species::multiStemBirchDesc(), 4401u, true},
+        {"AutumnMaple",    Species::autumnMapleDesc(),    4501u, true},
+        {"DeadSnag",       Species::deadSnagDesc(),       4601u, false}
     };
 
     for (const auto& tc : treeCases) {
         const FloraLodChain chain = buildTreeLodChain(tc.desc, tc.seed);
         for (int l = 0; l < 3; ++l) {
             FL_CHECK(validateFloraBuild(std::string(tc.name) + "_LOD" + std::to_string(l),
-                                        chain.lods[l], /*expectWood=*/true, /*expectFoliage=*/true, /*expectBranches=*/true),
+                                        chain.lods[l], /*expectWood=*/true, /*expectFoliage=*/tc.expectFoliage, /*expectBranches=*/true),
                      std::string("Tree validation failed for ") + tc.name);
+            const size_t openEdges = countOpenBoundaryEdges(chain.lods[l].woodMesh);
+            FL_CHECK(openEdges == 0u,
+                     std::string("Wood mesh has ") + std::to_string(openEdges) + " open boundary hole edges for " + tc.name + "_LOD" + std::to_string(l));
         }
         const uint32_t t0 = chain.lods[0].totalTriangles();
         const uint32_t t1 = chain.lods[1].totalTriangles();
@@ -126,9 +189,22 @@ int main() {
         std::cout << "  [Tree] " << tc.name
                   << " branches(LOD0)=" << chain.lods[0].branches.size()
                   << " tris[LOD0=" << t0 << ", LOD1=" << t1 << ", LOD2=" << t2 << "]"
+                  << " openWoodEdges=0"
                   << " radius=" << chain.lods[0].bounds.radius << "m\n";
         FL_CHECK(t0 > t1 && t1 > t2 && t2 > 20u,
                  std::string("Non-monotonic LOD triangle reduction for ") + tc.name);
+    }
+
+    // 1b. Verify slope-conforming exposed roots & 2x2 multi-atlas foliage UVs
+    {
+        TreeSpeciesDesc slopedOak = Species::oakTreeDesc();
+        slopedOak.foliageAtlasTiles = glm::ivec2(2, 2);
+        slopedOak.terrainHeightSampler = [](float x, float z) { return 0.45f * x - 0.15f * z; };
+        const auto built = TreeGrammar::buildTree(slopedOak, 2049u, LodLevel::LOD0);
+        FL_CHECK(validateFloraBuild("SlopedOak", built, true, true, true), "SlopedOak invalid");
+        FL_CHECK(countOpenBoundaryEdges(built.woodMesh) == 0u, "SlopedOak wood mesh must be watertight");
+        std::cout << "  [SlopedOak] tris=" << built.totalTriangles()
+                  << " branches=" << built.branches.size() << " openWoodEdges=0\n";
     }
 
     // 2. Verify realistic understory plants
