@@ -17,6 +17,7 @@
 #include "Time.hpp"
 #include "TransformPackage.hpp"
 #include "TripleBuffers.hpp"
+#include "VirtualShadowPackage.hpp"
 #include "instance/MaterialInstance.hpp"
 #include "instance/TransformInstance.hpp"
 #include "component/MultiMesh.hpp"
@@ -171,7 +172,8 @@ namespace Lu{
             MultiMeshPackage(const CameraPackage& camera, const LightPackage& lights,
                              const TransformPackage& transforms, const TexturePackage& textures,
                              const GeometryPackage<Vertex::Mesh>& geometry,
-                             const Noise3DPackage& noise3D) :
+                             const Noise3DPackage& noise3D,
+                             const VirtualShadowPackage& vsm) :
                             instanceBuffer(MAX_ECS_REQUESTS_PROCESSED_PER_FRAME*MAX_FRAMES_IN_FLIGHT,
                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
                             stagingBuffers(makeStagingBuffers(std::make_index_sequence<MAX_FRAMES_IN_FLIGHT>{})),
@@ -258,8 +260,17 @@ namespace Lu{
                         10, noise3D.getSampler(), noise3D.getViews(),
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .addUniformBuffer(11, vsm.getConfigBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .addStorageBuffer(12, vsm.getProjectionBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .addStorageBuffer(13, vsm.getPageTableBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .addSampledImage(14, vsm.getNearestSampler(), vsm.getStaticAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .addSampledImage(15, vsm.getNearestSampler(), vsm.getDynamicAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
                     .build();
             }
+
+            const SlotBuffer<MultiMesh>& getMultiMeshBuffer() const { return multiMeshBuffer; }
+            const SlotBuffer<MultiMeshParams>& getMultiMeshParamsBuffer() const { return multiMeshParamsBuffer; }
+            uint32_t getMultiMeshBufferSize() const { return multiMeshBuffer.size(); }
 
             ~MultiMeshPackage(){
                 for(VkIndirectCommandsLayoutEXT layout : indirectCommandsLayouts){
@@ -373,6 +384,11 @@ namespace Lu{
                 const MultiMeshPipeId pipeId = allocateMultiMeshPipelineSlot(entity, PipePass::Volumetric);
                 hasVolumetricPipes = true;
                 meshPipes[pipeId].createVolumetric(meshDescrSet.getVkPipelineLayout(), config);
+            }
+
+            uint32_t tryGetGraphicsPipeId(const MultiMeshPipeEntity entity) const {
+                const auto it = entityToMeshPipeId.find(entity);
+                return (it != entityToMeshPipeId.end()) ? it->second : 0xFFFFFFFFu;
             }
 
             bool destroyGraphicsPipeline(MultiMeshPipeEntity entity, uint32_t frameIndex, DeferredDeletionQueue& deletionQueue) {

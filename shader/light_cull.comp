@@ -103,10 +103,16 @@ void main() {
     barrier();
 
     if (threadIndex == 0u) {
-        float depth0 = clipToViewZ(uintBitsToFloat(s_MinDepthUint));
-        float depth1 = clipToViewZ(uintBitsToFloat(s_MaxDepthUint));
-        s_MinDepthView = min(depth0, depth1);
-        s_MaxDepthView = max(depth0, depth1);
+        // Extend the tile's near depth bound to the camera near plane while keeping the
+        // farthest opaque depth bound. Because WBOIT transparents share tileLightIndices
+        // and do not write to the opaque depthMap, culling lights in front of the nearest
+        // opaque surface would drop local lights on foreground transparents wherever the
+        // background depth is far away, projecting 16x16 blocky silhouettes of background
+        // opaque objects onto transparent surfaces.
+        float nearViewZ = clipToViewZ(0.0);
+        float farOpaqueViewZ = clipToViewZ(uintBitsToFloat(s_MaxDepthUint));
+        s_MinDepthView = min(nearViewZ, farOpaqueViewZ);
+        s_MaxDepthView = max(nearViewZ, farOpaqueViewZ);
 
         vec2 tileId = vec2(gl_WorkGroupID.xy);
         vec2 tileSize = vec2(gl_WorkGroupSize.xy);

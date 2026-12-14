@@ -1,0 +1,273 @@
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "vsm_common.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct Transform {
+    mat4 model;
+    mat4 normal;
+    vec4 scale;
+    vec4 rotation;
+    vec4 position;
+};
+
+struct MeshInfo {
+    uint indexCount;
+    uint firstIndex;
+    uint vertexCount;
+    int  vertexOffset;
+    vec4 boundingSphere;
+};
+
+struct MultiMesh {
+    uint transformId;
+    uint computePipeId;
+    uint pipelineId;
+    uint meshInfoId;
+    uint size;
+    uint valid;
+    uint mode;   // 0 = Static, 1 = CpuDynamic, 2 = GpuCompute
+    uint format; // 0 = Full256, 1 = Particle64, 2 = Foliage48
+    uint64_t meshInstanceBufferAddress[2];
+    vec4 cullSphere;
+};
+
+struct DrawIndexedIndirectCommand {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int  vertexOffset;
+    uint firstInstance;
+};
+
+layout(push_constant) uniform PushConstants {
+    uint multiMeshCount;
+} pc;
+
+layout(set = 0, binding = 0) uniform VsmConfigBuffer {
+    VsmConfigGpu vsmConfig;
+};
+
+layout(set = 0, binding = 1) readonly buffer VsmProjectionBuffer {
+    VsmProjectionData projections[];
+};
+
+layout(set = 0, binding = 2) buffer VsmPageTableBuffer {
+    uvec2 pageTable[];
+};
+
+layout(set = 0, binding = 3) readonly buffer VsmPageHzbBuffer {
+    uint pageHzb[];
+};
+
+layout(set = 0, binding = 4) readonly buffer TransformBuffer {
+    Transform transforms[];
+};
+
+layout(set = 0, binding = 5) readonly buffer MeshInfoBuffer {
+    MeshInfo meshInfos[];
+};
+
+layout(set = 0, binding = 6) readonly buffer MultiMeshBuffer {
+    MultiMesh multiMeshes[];
+};
+
+layout(set = 0, binding = 7) writeonly buffer MultiMeshStaticIndirectBuffer {
+    DrawIndexedIndirectCommand mmStaticIndirect[];
+};
+
+layout(set = 0, binding = 8) writeonly buffer MultiMeshStaticDrawDataBuffer {
+    VsmDrawInstanceData mmStaticDrawData[];
+};
+
+layout(set = 0, binding = 9) writeonly buffer MultiMeshDynamicIndirectBuffer {
+    DrawIndexedIndirectCommand mmDynamicIndirect[];
+};
+
+layout(set = 0, binding = 10) writeonly buffer MultiMeshDynamicDrawDataBuffer {
+    VsmDrawInstanceData mmDynamicDrawData[];
+};
+
+layout(set = 0, binding = 11) writeonly buffer DynamicCopyListBuffer {
+    uvec2 dynamicCopyList[];
+};
+
+layout(set = 0, binding = 12) buffer VsmCountersBuffer {
+    VsmCountersGpu counters;
+};
+
+layout(set = 0, binding = 13) readonly buffer MultiMeshVsmPipeMapBuffer {
+    uint pipeToVsmSlot[];
+};
+
+bool sphereInFrustum(vec4 sphere, VsmProjectionData proj) {
+    int planeCount = (proj.meta.y == 2u) ? 5 : 6;
+    for (int i = 0; i < planeCount; ++i) {
+        if (dot(proj.frustumPlanes[i], vec4(sphere.xyz, 1.0)) < -sphere.w) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool hzbAnyFlag(uint hzbBase, uvec2 minP, uvec2 maxP, uint requiredFlag) {
+    if ((pageHzb[hzbBase + VSM_HZB_ROOT_OFFSET] & requiredFlag) == 0u) return false;
+
+    uvec2 span = maxP - minP + uvec2(1u);
+    uint maxSpan = max(span.x, span.y);
+
+    uint mip = 1u;
+    uint mipOffset = 0u;
+    uint mipDim = 8u;
+    if (maxSpan <= 2u)       { mip = 1u; mipOffset = 0u;  mipDim = 8u; }
+    else if (maxSpan <= 4u)  { mip = 2u; mipOffset = 64u; mipDim = 4u; }
+    else if (maxSpan <= 8u)  { mip = 3u; mipOffset = 80u; mipDim = 2u; }
+    else                     { return true; }
+
+    uvec2 cMin = minP >> mip;
+    uvec2 cMax = min(maxP >> mip, uvec2(mipDim - 1u));
+    uint flags = 0u;
+    for (uint y = cMin.y; y <= cMax.y; ++y) {
+        for (uint x = cMin.x; x <= cMax.x; ++x) {
+            flags |= pageHzb[hzbBase + mipOffset + y * mipDim + x];
+        }
+    }
+    return (flags & requiredFlag) != 0u;
+}
+
+void main() {
+    uint mmId = gl_GlobalInvocationID.x;
+    if (mmId >= pc.multiMeshCount) return;
+
+    MultiMesh mm = multiMeshes[mmId];
+    // Skip invalid, empty, or Particle64 (fire/sparks) chunks
+    if (mm.valid == 0u || mm.size == 0u || mm.format == 1u) return;
+
+    MeshInfo info = meshInfos[mm.meshInfoId];
+    if (info.indexCount == 0u) return;
+
+    Transform parentT = transforms[mm.transformId];
+    vec3 localCenter = (mm.cullSphere.w > 0.0) ? mm.cullSphere.xyz : info.boundingSphere.xyz;
+    float localRadius = (mm.cullSphere.w > 0.0) ? mm.cullSphere.w : info.boundingSphere.w;
+
+    vec3 worldCenter = (parentT.model * vec4(localCenter, 1.0)).xyz;
+    float sx = length(parentT.model[0].xyz);
+    float sy = length(parentT.model[1].xyz);
+    float sz = length(parentT.model[2].xyz);
+    float worldRadius = localRadius * max(sx, max(sy, sz));
+    vec4 worldSphere = vec4(worldCenter, worldRadius);
+
+    // Static Full256 props route to Static Pool; animated Foliage48 & CpuDynamic/GpuCompute route to Dynamic Pool
+    bool isStatic = (mm.mode == 0u && mm.format == 0u);
+    uint requiredFlag = isStatic ? VSM_FLAG_STATIC_DIRTY : VSM_FLAG_REQUESTED;
+    uint vsmSlot = min(pipeToVsmSlot[mm.pipelineId], VSM_MAX_PIPE_SLOTS - 1u);
+    uint slotBase = vsmSlot * VSM_MAX_MULTIMESH_DRAWS_PER_SLOT;
+    uint dim = vsmConfig.virtualPagesDim;
+    uint totalDynamicPages = vsmConfig.dynamicPoolPagesX * vsmConfig.dynamicPoolPagesY;
+
+    for (uint vsmId = 0u; vsmId < vsmConfig.activeVsmCount; ++vsmId) {
+        VsmProjectionData proj = projections[vsmId];
+        if ((pageHzb[proj.meta.w + VSM_HZB_ROOT_OFFSET] & requiredFlag) == 0u) continue;
+        // Grass blades (Foliage48) cast shadows in Directional Clipmap Levels 0 & 1 (up to 24m)
+        // so meadow grass shadows remain visible at mid-range without rasterizing millions of distant triangles.
+        if (mm.format == 2u && !(proj.meta.y == 2u && proj.scrollDelta.z <= 1)) continue;
+        if (!sphereInFrustum(worldSphere, proj)) continue;
+
+        vec2 uvMin = vec2(1e9);
+        vec2 uvMax = vec2(-1e9);
+        bool anyValid = false;
+        for (int cz = -1; cz <= 1; cz += 2) {
+            for (int cy = -1; cy <= 1; cy += 2) {
+                for (int cx = -1; cx <= 1; cx += 2) {
+                    vec3 corner = worldCenter + vec3(float(cx), float(cy), float(cz)) * worldRadius;
+                    vec4 clip = proj.viewProj * vec4(corner, 1.0);
+                    if (clip.w <= 1e-4) {
+                        uvMin = vec2(0.0);
+                        uvMax = vec2(1.0);
+                        anyValid = true;
+                    } else {
+                        vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
+                        uvMin = min(uvMin, uv);
+                        uvMax = max(uvMax, uv);
+                        anyValid = true;
+                    }
+                }
+            }
+        }
+        if (!anyValid) continue;
+        if (uvMax.x < 0.0 || uvMin.x > 1.0 || uvMax.y < 0.0 || uvMin.y > 1.0) continue;
+
+        uvMin = clamp(uvMin, vec2(0.0), vec2(1.0));
+        uvMax = clamp(uvMax, vec2(0.0), vec2(1.0));
+
+        uvec2 minP = min(uvec2(floor(uvMin * float(dim))), uvec2(dim - 1u));
+        uvec2 maxP = min(uvec2(floor(uvMax * float(dim))), uvec2(dim - 1u));
+
+        if (!hzbAnyFlag(proj.meta.w, minP, maxP, requiredFlag)) continue;
+
+        for (uint py = minP.y; py <= maxP.y; ++py) {
+            for (uint px = minP.x; px <= maxP.x; ++px) {
+                uvec2 tPage = vsmToroidalPage(uvec2(px, py), proj.pageOffsetFlags.xy, dim);
+                uint pageIdx = proj.meta.z + tPage.y * dim + tPage.x;
+                uint ptX = pageTable[pageIdx].x;
+                if ((ptX & requiredFlag) == 0u) continue;
+
+                if (isStatic) {
+                    uint localSlot = atomicAdd(counters.mmStaticDrawCount[vsmSlot], 1u);
+                    if (localSlot >= VSM_MAX_MULTIMESH_DRAWS_PER_SLOT) continue;
+                    atomicMax(counters.mmStaticCompactCmd[vsmSlot].x, localSlot + 1u);
+                    uint drawSlot = slotBase + localSlot;
+
+                    DrawIndexedIndirectCommand cmd;
+                    cmd.indexCount = info.indexCount;
+                    cmd.instanceCount = 0u; // Populated by vsm_compact_multimesh.comp
+                    cmd.firstIndex = info.firstIndex;
+                    cmd.vertexOffset = info.vertexOffset;
+                    cmd.firstInstance = 0u;
+                    mmStaticIndirect[drawSlot] = cmd;
+
+                    VsmDrawInstanceData dd;
+                    dd.objectId = mmId;
+                    dd.vsmId = vsmId;
+                    dd.virtualPageXY = (py << 16) | px;
+                    dd.physicalPageXY = 0u;
+                    mmStaticDrawData[drawSlot] = dd;
+                } else {
+                    uint prevFlags = atomicOr(pageTable[pageIdx].x, VSM_FLAG_HAS_DYNAMIC);
+                    if ((prevFlags & VSM_FLAG_HAS_DYNAMIC) == 0u) {
+                        uint dynPhys = atomicAdd(counters.dynamicAllocCount, 1u);
+                        if (dynPhys < totalDynamicPages) {
+                            pageTable[pageIdx].y = dynPhys;
+                            uint copySlot = atomicAdd(counters.copyTileCmd.instanceCount, 1u);
+                            if (copySlot < totalDynamicPages) {
+                                uint staticPhys = prevFlags & 0xFFFFu;
+                                dynamicCopyList[copySlot] = uvec2(dynPhys, staticPhys);
+                            }
+                        }
+                    }
+
+                    uint localSlot = atomicAdd(counters.mmDynamicDrawCount[vsmSlot], 1u);
+                    if (localSlot >= VSM_MAX_MULTIMESH_DRAWS_PER_SLOT) continue;
+                    atomicMax(counters.mmDynamicCompactCmd[vsmSlot].x, localSlot + 1u);
+                    uint drawSlot = slotBase + localSlot;
+
+                    DrawIndexedIndirectCommand cmd;
+                    cmd.indexCount = info.indexCount;
+                    cmd.instanceCount = 0u; // Populated by vsm_compact_multimesh.comp
+                    cmd.firstIndex = info.firstIndex;
+                    cmd.vertexOffset = info.vertexOffset;
+                    cmd.firstInstance = 0u;
+                    mmDynamicIndirect[drawSlot] = cmd;
+
+                    VsmDrawInstanceData dd;
+                    dd.objectId = mmId;
+                    dd.vsmId = vsmId;
+                    dd.virtualPageXY = (py << 16) | px;
+                    dd.physicalPageXY = 0u;
+                    mmDynamicDrawData[drawSlot] = dd;
+                }
+            }
+        }
+    }
+}

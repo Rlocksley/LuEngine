@@ -3,7 +3,7 @@
 
 #include "vsm_common.glsl"
 
-// 16-tap Poisson disk offsets in [-1, 1]^2 for smooth, anti-aliased PCF shadow edges
+// 16-tap Poisson disk offsets in [-1, 1]^2 for smooth, anti-aliased PCF & SMRT/PCSS filtering
 const vec2 VSM_POISSON_16[16] = vec2[](
     vec2(-0.94201624, -0.39906216),
     vec2( 0.94558609, -0.76890725),
@@ -23,12 +23,17 @@ const vec2 VSM_POISSON_16[16] = vec2[](
     vec2( 0.14383161, -0.14100790)
 );
 
+const vec2 VSM_POISSON_4[4] = vec2[](
+    vec2(-0.68, -0.32),
+    vec2( 0.74, -0.45),
+    vec2(-0.25,  0.82),
+    vec2( 0.52,  0.65)
+);
+
 float vsmInterleavedGradientNoise(vec2 fragCoord) {
     return fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
 }
 
-// Projects a normal-offset world position into VSM UV + Reverse-Z NDC depth.
-// Returns false if outside the virtual map frustum.
 bool projectToVsm(
     vec3 worldPos,
     vec3 worldNormal,
@@ -58,11 +63,10 @@ bool projectToVsm(
     return true;
 }
 
-// Single-tap physical atlas depth comparison (1.0 = lit, 0.0 = shadowed).
-float sampleVsmTap(
+// Fetches raw Reverse-Z depth from the physical atlas for a resolved page table entry.
+// Returns -1.0 if the page is not resident.
+float fetchVsmPhysicalDepth(
     vec2 uv,
-    float ndcZ,
-    float bias,
     VsmConfigGpu cfg,
     uvec2 ptEntry,
     sampler2D staticAtlas,
@@ -74,22 +78,33 @@ float sampleVsmTap(
     bool useDynamic = ((ptEntry.x & VSM_FLAG_HAS_DYNAMIC) != 0u) && ((ptEntry.y & 0xFFFFu) != VSM_INVALID_PHYS_PAGE);
     uint physIdx = useDynamic ? (ptEntry.y & 0xFFFFu) : (ptEntry.x & 0xFFFFu);
     if (physIdx == VSM_INVALID_PHYS_PAGE) {
-        return 1.0;
+        return -1.0;
     }
 
-    float sampledDepth = 0.0;
     if (useDynamic) {
         uint px = physIdx % cfg.dynamicPoolPagesX;
         uint py = physIdx / cfg.dynamicPoolPagesX;
         vec2 atlasUV = (vec2(float(px), float(py)) + localUV) / vec2(float(cfg.dynamicPoolPagesX), float(cfg.dynamicPoolPagesY));
-        sampledDepth = texture(dynamicAtlas, atlasUV).r;
+        return texture(dynamicAtlas, atlasUV).r;
     } else {
         uint px = physIdx % cfg.staticPoolPagesX;
         uint py = physIdx / cfg.staticPoolPagesX;
         vec2 atlasUV = (vec2(float(px), float(py)) + localUV) / vec2(float(cfg.staticPoolPagesX), float(cfg.staticPoolPagesY));
-        sampledDepth = texture(staticAtlas, atlasUV).r;
+        return texture(staticAtlas, atlasUV).r;
     }
+}
 
+float sampleVsmTap(
+    vec2 uv,
+    float ndcZ,
+    float bias,
+    VsmConfigGpu cfg,
+    uvec2 ptEntry,
+    sampler2D staticAtlas,
+    sampler2D dynamicAtlas
+) {
+    float sampledDepth = fetchVsmPhysicalDepth(uv, cfg, ptEntry, staticAtlas, dynamicAtlas);
+    if (sampledDepth < 0.0) return 1.0;
     // Reverse-Z: 1.0 = near, 0.0 = far
     return (ndcZ + bias >= sampledDepth) ? 1.0 : 0.0;
 }

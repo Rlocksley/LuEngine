@@ -79,6 +79,11 @@ namespace Lu{
         const uint32_t VSM_MAX_SHADOW_LIGHTS = 64;
         const uint32_t VSM_MAX_VIRTUAL_MAPS = 128;
         const uint32_t VSM_MAX_INVALIDATION_BOUNDS = 1024;
-        const uint32_t VSM_MAX_DRAWS_PER_PASS = 65536;
+        const uint32_t VSM_MAX_PIPE_SLOTS = 8;                 // Slot 0 = standard, slots 1..7 = custom VSM shaders per domain
+        const uint32_t VSM_MAX_MESH_DRAWS_PER_SLOT = 16384;
+        const uint32_t VSM_MAX_SKELETON_DRAWS_PER_SLOT = 8192;
+        const uint32_t VSM_MAX_MULTIMESH_DRAWS_PER_SLOT = 4096;
+        const uint32_t VSM_MAX_MULTIMESH_VISIBLE_INSTANCES = 524288;
+        const uint32_t VSM_MAX_DRAWS_PER_PASS = VSM_MAX_MESH_DRAWS_PER_SLOT;
     }
 }

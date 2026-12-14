@@ -117,6 +117,11 @@ namespace Lu{
             return it->second;
         }
 
+        uint32_t tryGetMeshPipeId(const MeshPipeEntity entity) const {
+            auto it = entityToPipeId.find(entity);
+            return (it != entityToPipeId.end()) ? it->second : 0xFFFFFFFFu;
+        }
+
 
         void createTransferPipe() {
             transferDescrSet

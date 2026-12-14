@@ -18,12 +18,63 @@
 #include "flecs.h"
 
 #include <array>
+#include <atomic>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace Lu {
     namespace Core {
+
+        constexpr uint32_t VSM_MAX_MULTIMESH_DRAWS = 16384u;
+
+        enum class VsmDebugMode : uint32_t {
+            Off = 0,
+            ClipmapHeatmap = 1,
+            CacheStatus = 2,
+            PageGrid = 3,
+            AtlasInspector = 4
+        };
+
+        struct VsmStats {
+            uint32_t activeVsmCount{0};
+            uint32_t staticPagesCapacity{0};
+            uint32_t staticPagesFree{0};
+            uint32_t staticPagesCleared{0};
+            uint32_t dynamicPagesCapacity{0};
+            uint32_t dynamicPagesUsed{0};
+            uint32_t staticDraws{0};
+            uint32_t dynamicDraws{0};
+            uint32_t skeletonDraws{0};
+            uint32_t multiMeshStaticDraws{0};
+            uint32_t multiMeshDynamicDraws{0};
+        };
+
+        // Runtime controls & zero-stall frame-delayed GPU telemetry accessors
+        inline std::atomic<uint32_t>& VsmDebugModeState() {
+            static std::atomic<uint32_t> mode{0u};
+            return mode;
+        }
+        inline void SetVsmDebugMode(VsmDebugMode mode) {
+            VsmDebugModeState().store(static_cast<uint32_t>(mode), std::memory_order_relaxed);
+        }
+        inline VsmDebugMode GetVsmDebugMode() {
+            return static_cast<VsmDebugMode>(VsmDebugModeState().load(std::memory_order_relaxed));
+        }
+
+        // -1 = use preset default, 0 = 1-tap, 1 = 16-tap PCF, 2 = SMRT/PCSS
+        inline std::atomic<int32_t>& VsmFilterModeOverride() {
+            static std::atomic<int32_t> mode{-1};
+            return mode;
+        }
+        inline void SetVsmFilterMode(int32_t mode) {
+            VsmFilterModeOverride().store(mode, std::memory_order_relaxed);
+        }
+        inline int32_t GetVsmFilterModeOverride() {
+            return VsmFilterModeOverride().load(std::memory_order_relaxed);
+        }
+
+        VsmStats GetLatestVsmStats();
 
         // Bit flags in VsmPageTableEntry.x (high 16 bits; low 16 bits = staticPhysIdx, 0xFFFF = none)
         constexpr uint32_t VSM_INVALID_PHYS_PAGE = 0xFFFFu;
@@ -45,8 +96,8 @@ namespace Lu {
             uint32_t dynamicPoolPagesY{1};
             uint32_t frameNumber{0};
             uint32_t invalidationCount{0};
-            uint32_t filterMode{0};
-            uint32_t _pad0{0};
+            uint32_t filterMode{2}; // 0 = 1-tap, 1 = 16-tap PCF, 2 = SMRT/PCSS
+            float time{0.0f};
         };
 
         // Per-virtual-shadow-map projection and metadata (1 per spot, 6 per directional clipmap, 6 per point cubemap).
@@ -70,9 +121,9 @@ namespace Lu {
             uint32_t state{0};                 // 0 = FREE, 1 = STATIC_CACHED
         };
 
-        // Per-draw metadata consumed by vsm_mesh.vert & vsm_skeleton.vert via gl_InstanceIndex (= firstInstance).
+        // Per-draw metadata consumed by vsm_mesh_standard.vert, vsm_skeleton_standard.vert, and vsm_multimesh_*.vert.
         struct VsmDrawInstanceData {
-            uint32_t objectId{0};       // MeshId or SkeletonMeshId
+            uint32_t objectId{0};       // MeshId, SkeletonMeshId, or MultiMeshId
             uint32_t vsmId{0};          // Index in VsmProjectionData[]
             uint32_t virtualPageXY{0};  // packed (pageY << 16) | pageX (virtual page coords)
             uint32_t physicalPageXY{0}; // unused (resolved lock-free from pageTable in vertex shader)
@@ -85,10 +136,18 @@ namespace Lu {
             uint32_t freeStaticCount{0};
             uint32_t freeStaticHead{0};
             uint32_t dynamicAllocCount{0};
-            uint32_t staticDrawCount{0};
-            uint32_t dynamicDrawCount{0};
-            uint32_t skeletonDrawCount{0};
-            uint32_t _pad[2]{0, 0};
+            uint32_t mmVisibleInstanceCount{0};
+            uint32_t staticDrawCount[VSM_MAX_PIPE_SLOTS]{};
+            uint32_t dynamicDrawCount[VSM_MAX_PIPE_SLOTS]{};
+            uint32_t skeletonDrawCount[VSM_MAX_PIPE_SLOTS]{};
+            uint32_t mmStaticDrawCount[VSM_MAX_PIPE_SLOTS]{};
+            uint32_t mmDynamicDrawCount[VSM_MAX_PIPE_SLOTS]{};
+            VkDispatchIndirectCommand mmStaticCompactCmd[VSM_MAX_PIPE_SLOTS]{
+                {0,1,1},{0,1,1},{0,1,1},{0,1,1},{0,1,1},{0,1,1},{0,1,1},{0,1,1}
+            };
+            VkDispatchIndirectCommand mmDynamicCompactCmd[VSM_MAX_PIPE_SLOTS]{
+                {0,1,1},{0,1,1},{0,1,1},{0,1,1},{0,1,1},{0,1,1},{0,1,1},{0,1,1}
+            };
         };
 
         // World-space bounding sphere of a mutated static entity (triggers localized static page invalidation).
@@ -134,6 +193,29 @@ namespace Lu {
                 const IBufferResource& skeletonMeshBuffer,
                 const IBufferResource& skeletonMatrixBuffer,
                 const GeometryPackage<Vertex::Skeleton>& skeletonGeometry);
+            void bindMultiMeshBuffers(
+                const IBufferResource& multiMeshBuffer,
+                const IBufferResource& multiMeshParamsBuffer);
+
+            // Registers or unregisters a custom VSM shadow vertex shader for a main pipeline ID.
+            // Empty vsmVertexShader maps the pipeline to slot 0 (standard non-deforming VSM shader).
+            void registerMeshVsmPipeline(
+                uint32_t meshPipeId,
+                const std::string& vsmVertexShader,
+                VkCullModeFlags cullMode = VK_CULL_MODE_FLAG_BITS_MAX_ENUM);
+            void unregisterMeshVsmPipeline(uint32_t meshPipeId);
+
+            void registerSkeletonVsmPipeline(
+                uint32_t skeletonPipeId,
+                const std::string& vsmVertexShader,
+                VkCullModeFlags cullMode = VK_CULL_MODE_FLAG_BITS_MAX_ENUM);
+            void unregisterSkeletonVsmPipeline(uint32_t skeletonPipeId);
+
+            void registerMultiMeshVsmPipeline(
+                uint32_t multiMeshPipeId,
+                const std::string& vsmVertexShader,
+                VkCullModeFlags cullMode = VK_CULL_MODE_FLAG_BITS_MAX_ENUM);
+            void unregisterMultiMeshVsmPipeline(uint32_t multiMeshPipeId);
 
             // Recomputes VsmProjectionData for active shadow lights (directional clipmaps, spot, 6-face point cubemaps).
             void prepareFrame(
@@ -145,14 +227,18 @@ namespace Lu {
             // Copies uniform/projection/invalidation data to GPU (called inside RenderScene::recordCopyAndTransfer).
             void copy(uint32_t frameIndex, const Command& cmd);
 
-            // Executes Phases 4-9 on the GPU (after depth prepass + light_cull, before main opaque pass).
+            // Executes Phases 4-10 on the GPU (after depth prepass + light_cull, before main opaque pass).
             void execute(
                 uint32_t frameIndex,
                 const GeometryPackage<Vertex::Mesh>& meshGeometry,
                 uint32_t meshBufferSize,
                 const GeometryPackage<Vertex::Skeleton>& skeletonGeometry,
                 uint32_t skeletonMeshBufferSize,
+                uint32_t multiMeshBufferSize,
                 const Command& cmd);
+
+            // Phase 12: Draws optional full-screen VSM debug visualization overlay (Clipmap/Cache/Grid/Atlas).
+            void drawDebugOverlay(uint32_t frameIndex, const Command& cmd) const;
 
             void onSwapchainRecreated();
 
@@ -219,7 +305,9 @@ namespace Lu {
             bool atlasesInitialized{false};
             bool meshBufferBound{false};
             bool skeletonBuffersBound{false};
+            bool multiMeshBuffersBound{false};
             bool pendingInvalidateAll{false};
+            std::array<bool, MAX_FRAMES_IN_FLIGHT> telemetrySubmitted{};
 
             std::unordered_map<flecs::entity_t, ShadowLightRecord> shadowLights;
             std::vector<bool> slotOccupied;
@@ -245,13 +333,36 @@ namespace Lu {
             BufferGpu<uint32_t> pageHzbBuffer;
             BufferGpu<VsmCountersGpu> countersBuffer;
 
-            // Shadow draw indirect & per-draw metadata buffers
+            // Per-domain pipeline-ID -> VSM slot lookup tables (slot 0 = standard, 1..7 = custom)
+            struct CustomVsmPipeKey {
+                std::string vertexShader;
+                VkCullModeFlags cullMode{VK_CULL_MODE_BACK_BIT};
+            };
+            std::vector<uint32_t> meshPipeToVsmSlot;
+            std::vector<uint32_t> skeletonPipeToVsmSlot;
+            std::vector<uint32_t> multiMeshPipeToVsmSlot;
+            std::vector<CustomVsmPipeKey> meshVsmPipeKeys;
+            std::vector<CustomVsmPipeKey> skeletonVsmPipeKeys;
+            std::vector<CustomVsmPipeKey> multiMeshVsmPipeKeys;
+            DualBuffer<uint32_t> meshPipeMapBuffer;
+            DualBuffer<uint32_t> skeletonPipeMapBuffer;
+            DualBuffer<uint32_t> multiMeshPipeMapBuffer;
+
+            // Shadow draw indirect & per-draw metadata buffers (strided across VSM_MAX_PIPE_SLOTS)
             BufferGpu<VkDrawIndexedIndirectCommand> staticIndirectBuffer;
             BufferGpu<VsmDrawInstanceData> staticDrawDataBuffer;
             BufferGpu<VkDrawIndexedIndirectCommand> dynamicIndirectBuffer;
             BufferGpu<VsmDrawInstanceData> dynamicDrawDataBuffer;
             BufferGpu<VkDrawIndexedIndirectCommand> skeletonIndirectBuffer;
             BufferGpu<VsmDrawInstanceData> skeletonDrawDataBuffer;
+            BufferGpu<VkDrawIndexedIndirectCommand> mmStaticIndirectBuffer;
+            BufferGpu<VsmDrawInstanceData> mmStaticDrawDataBuffer;
+            BufferGpu<VkDrawIndexedIndirectCommand> mmDynamicIndirectBuffer;
+            BufferGpu<VsmDrawInstanceData> mmDynamicDrawDataBuffer;
+            BufferGpu<uint32_t> mmVisibleInstancesBuffer;
+
+            // Phase 12: Zero-stall per-frame host-visible telemetry readback
+            std::array<BufferInterface<VsmCountersGpu>, MAX_FRAMES_IN_FLIGHT> telemetryReadback;
 
             // Cached references for deferred binding
             const TransformPackage* transformRef{nullptr};
@@ -279,7 +390,14 @@ namespace Lu {
             DescriptorSet cullSkeletonDescrSet{};
             ComputePipeline cullSkeletonPipe{};
 
-            // Graphics Pipelines (Phase 6 & 9: tile clear, tile copy, mesh & skeleton shadow raster)
+            DescriptorSet cullMultiMeshDescrSet{};
+            ComputePipeline cullMultiMeshPipe{};
+
+            DescriptorSet compactMultiMeshStaticDescrSet{};
+            DescriptorSet compactMultiMeshDynamicDescrSet{};
+            ComputePipeline compactMultiMeshPipe{};
+
+            // Graphics Pipelines (Phase 6, 9, 10, 12)
             DescriptorSet clearTileDescrSet{};
             GraphicsPipeline<Vertex::Glyph> clearTilePipe{};
 
@@ -288,10 +406,20 @@ namespace Lu {
 
             DescriptorSet staticMeshRasterDescrSet{};
             DescriptorSet dynamicMeshRasterDescrSet{};
-            GraphicsPipeline<Vertex::Mesh> meshRasterPipe{};
+            std::array<GraphicsPipeline<Vertex::Mesh>, VSM_MAX_PIPE_SLOTS> meshRasterPipes{};
+            uint32_t meshRasterPipeCount{0};
 
             DescriptorSet skeletonRasterDescrSet{};
-            GraphicsPipeline<Vertex::Skeleton> skeletonRasterPipe{};
+            std::array<GraphicsPipeline<Vertex::Skeleton>, VSM_MAX_PIPE_SLOTS> skeletonRasterPipes{};
+            uint32_t skeletonRasterPipeCount{0};
+
+            DescriptorSet mmStaticRasterDescrSet{};
+            DescriptorSet mmDynamicRasterDescrSet{};
+            std::array<GraphicsPipeline<Vertex::Mesh>, VSM_MAX_PIPE_SLOTS> multiMeshRasterPipes{};
+            uint32_t multiMeshRasterPipeCount{0};
+
+            DescriptorSet debugOverlayDescrSet{};
+            GraphicsPipeline<Vertex::Glyph> debugOverlayPipe{};
         };
 
     } // namespace Core

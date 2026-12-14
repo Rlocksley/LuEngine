@@ -1,15 +1,59 @@
 #include "VirtualShadowPackage.hpp"
 #include "Device.hpp"
 #include "PhysicalDevice.hpp"
+#include "Time.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <mutex>
 
 namespace Lu {
     namespace Core {
 
         namespace {
+            std::mutex gVsmStatsMutex;
+            VsmStats gLatestVsmStats{};
+
+            uint32_t safeMeshDrawCount(const VsmConfig& cfg) {
+                return cfg.enabled() ? (VSM_MAX_PIPE_SLOTS * VSM_MAX_MESH_DRAWS_PER_SLOT) : 1u;
+            }
+
+            uint32_t safeSkeletonDrawCount(const VsmConfig& cfg) {
+                return cfg.enabled() ? (VSM_MAX_PIPE_SLOTS * VSM_MAX_SKELETON_DRAWS_PER_SLOT) : 1u;
+            }
+
+            uint32_t safeMultiMeshDrawCount(const VsmConfig& cfg) {
+                return cfg.enabled() ? (VSM_MAX_PIPE_SLOTS * VSM_MAX_MULTIMESH_DRAWS_PER_SLOT) : 1u;
+            }
+
+            uint32_t safeMultiMeshVisibleInstances(const VsmConfig& cfg) {
+                return cfg.enabled() ? VSM_MAX_MULTIMESH_VISIBLE_INSTANCES : 1u;
+            }
+
+            InternalGraphicsPipelineConfig makeBaseVsmRasterConfig(const std::string& vertexShader, VkCullModeFlags cullMode) {
+                InternalGraphicsPipelineConfig cfg{};
+                cfg.vertexShader = vertexShader;
+                cfg.cullMode = cullMode;
+                cfg.frontFace = VK_FRONT_FACE_CLOCKWISE;
+                cfg.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+                cfg.depthTestEnable = true;
+                cfg.depthWriteEnable = true;
+                cfg.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL; // Reverse-Z
+                cfg.hasColorAttachments = false;
+                cfg.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
+                cfg.dynamicViewportScissor = true;
+                cfg.depthClampEnable = true;
+                cfg.depthBiasEnable = true;
+                cfg.depthBiasConstantFactor = -1.5f;
+                cfg.depthBiasSlopeFactor = -1.75f;
+                return cfg;
+            }
+
+            template<size_t... Frames>
+            std::array<BufferInterface<VsmCountersGpu>, MAX_FRAMES_IN_FLIGHT> makeTelemetryReadbacks(std::index_sequence<Frames...>) {
+                return {{(static_cast<void>(Frames), BufferInterface<VsmCountersGpu>(1u, VK_BUFFER_USAGE_TRANSFER_DST_BIT))...}};
+            }
             constexpr uint32_t kMinBufElems = 1u;
 
             uint32_t safePageTableCount(const VsmConfig& cfg) {
@@ -32,10 +76,6 @@ namespace Lu {
                 return std::max(1u, cfg.maxVirtualMaps * VSM_HZB_STRIDE);
             }
 
-            uint32_t safeDrawCount(const VsmConfig& cfg) {
-                return cfg.enabled() ? VSM_MAX_DRAWS_PER_PASS : kMinBufElems;
-            }
-
             // 6 cubemap face directions and non-collinear up vectors (matches selectPointCubemapFace in GLSL)
             constexpr glm::vec3 kCubeFaceDirs[6] = {
                 glm::vec3( 1.0f,  0.0f,  0.0f), // 0: +X
@@ -54,6 +94,11 @@ namespace Lu {
                 glm::vec3(0.0f, 1.0f,  0.0f)
             };
         } // namespace
+
+        VsmStats GetLatestVsmStats() {
+            std::lock_guard<std::mutex> lock(gVsmStatsMutex);
+            return gLatestVsmStats;
+        }
 
         VirtualShadowPackage::VirtualShadowPackage(
             const VsmConfig& vsmConfig,
@@ -96,32 +141,60 @@ namespace Lu {
                   nullptr, 1u),
               countersBuffer(
                   1u,
-                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                  VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                   nullptr, 1u),
+              meshPipeToVsmSlot(MAX_MESH_PIPELINES, 0u),
+              skeletonPipeToVsmSlot(MAX_SKELETON_MESH_PIPELINES, 0u),
+              multiMeshPipeToVsmSlot(MAX_MULTI_MESH_PIPELINES, 0u),
+              meshPipeMapBuffer(MAX_MESH_PIPELINES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
+              skeletonPipeMapBuffer(MAX_SKELETON_MESH_PIPELINES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
+              multiMeshPipeMapBuffer(MAX_MULTI_MESH_PIPELINES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
               staticIndirectBuffer(
-                  safeDrawCount(vsmConfig),
+                  safeMeshDrawCount(vsmConfig),
                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                   nullptr, 1u),
               staticDrawDataBuffer(
-                  safeDrawCount(vsmConfig),
+                  safeMeshDrawCount(vsmConfig),
                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                   nullptr, 1u),
               dynamicIndirectBuffer(
-                  safeDrawCount(vsmConfig),
+                  safeMeshDrawCount(vsmConfig),
                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                   nullptr, 1u),
               dynamicDrawDataBuffer(
-                  safeDrawCount(vsmConfig),
+                  safeMeshDrawCount(vsmConfig),
                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                   nullptr, 1u),
               skeletonIndirectBuffer(
-                  safeDrawCount(vsmConfig),
+                  safeSkeletonDrawCount(vsmConfig),
                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                   nullptr, 1u),
               skeletonDrawDataBuffer(
-                  safeDrawCount(vsmConfig),
+                  safeSkeletonDrawCount(vsmConfig),
                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                   nullptr, 1u),
+              mmStaticIndirectBuffer(
+                  safeMultiMeshDrawCount(vsmConfig),
+                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                  nullptr, 1u),
+              mmStaticDrawDataBuffer(
+                  safeMultiMeshDrawCount(vsmConfig),
+                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                  nullptr, 1u),
+              mmDynamicIndirectBuffer(
+                  safeMultiMeshDrawCount(vsmConfig),
+                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                  nullptr, 1u),
+              mmDynamicDrawDataBuffer(
+                  safeMultiMeshDrawCount(vsmConfig),
+                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                  nullptr, 1u),
+              mmVisibleInstancesBuffer(
+                  safeMultiMeshVisibleInstances(vsmConfig),
+                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                  nullptr, 1u),
+              telemetryReadback(makeTelemetryReadbacks(std::make_index_sequence<MAX_FRAMES_IN_FLIGHT>{})),
               transformRef(&transforms),
               meshGeometryRef(&meshGeometry)
         {
@@ -429,6 +502,43 @@ namespace Lu {
                 cfg.dynamicViewportScissor = true;
                 copyTilePipe.create(copyTileDescrSet.getVkPipelineLayout(), false, cfg);
             }
+
+            // Phase 12: Full-screen VSM debug visualization overlay (Clipmap Heatmap / Cache Status / Page Grid / Atlas Inspector)
+            debugOverlayDescrSet
+                .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addStorageBuffer(1, projectionBuffer, VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addStorageBuffer(2, pageTableBuffer, VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addSampledImagePerFrame(
+                    3, nearestSampler, depthMaps.views,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                    VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addSampledImage(
+                    4, nearestSampler, staticAtlas.vkImageView,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                    VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addSampledImage(
+                    5, nearestSampler, dynamicAtlas.vkImageView,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                    VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(uint32_t))
+                .build();
+
+            {
+                InternalGraphicsPipelineConfig cfg{};
+                cfg.vertexShader = "shader/vsm_debug_overlay.vert.spv";
+                cfg.fragmentShader = "shader/vsm_debug_overlay.frag.spv";
+                cfg.cullMode = VK_CULL_MODE_NONE;
+                cfg.depthTestEnable = false;
+                cfg.depthWriteEnable = false;
+                cfg.depthAttachmentFormat = depthVkFormat;
+                cfg.colorAttachments = {vkSurfaceFormatKHR.format};
+                cfg.blendEnable = true;
+                cfg.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                cfg.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                cfg.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                cfg.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                debugOverlayPipe.create(debugOverlayDescrSet.getVkPipelineLayout(), false, cfg);
+            }
         }
 
         void VirtualShadowPackage::bindMeshBuffer(const IBufferResource& meshBuffer) {
@@ -450,6 +560,7 @@ namespace Lu {
                 .addStorageBuffer(10, dynamicDrawDataBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(11, dynamicCopyList, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(12, countersBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(13, meshPipeMapBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t))
                 .build();
 
@@ -480,22 +591,14 @@ namespace Lu {
                 .addPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::uvec4))
                 .build();
 
-            InternalGraphicsPipelineConfig rasterCfg{};
-            rasterCfg.vertexShader = "shader/vsm_mesh.vert.spv";
-            rasterCfg.cullMode = VK_CULL_MODE_BACK_BIT;
-            rasterCfg.frontFace = VK_FRONT_FACE_CLOCKWISE;
-            rasterCfg.sampleCount = VK_SAMPLE_COUNT_1_BIT;
-            rasterCfg.depthTestEnable = true;
-            rasterCfg.depthWriteEnable = true;
-            rasterCfg.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL; // Reverse-Z
-            rasterCfg.hasColorAttachments = false;
-            rasterCfg.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
-            rasterCfg.dynamicViewportScissor = true;
-            rasterCfg.depthClampEnable = true;
-            rasterCfg.depthBiasEnable = true;
-            rasterCfg.depthBiasConstantFactor = -1.5f;
-            rasterCfg.depthBiasSlopeFactor = -1.75f;
-            meshRasterPipe.create(staticMeshRasterDescrSet.getVkPipelineLayout(), true/*depthVertexMode*/, rasterCfg);
+            // Slot 0 = standard rigid Mesh VSM pipeline
+            meshVsmPipeKeys.clear();
+            meshVsmPipeKeys.push_back({"shader/vsm_mesh_standard.vert.spv", VK_CULL_MODE_BACK_BIT});
+            meshRasterPipes[0].create(
+                staticMeshRasterDescrSet.getVkPipelineLayout(),
+                true/*depthVertexMode*/,
+                makeBaseVsmRasterConfig("shader/vsm_mesh_standard.vert.spv", VK_CULL_MODE_BACK_BIT));
+            meshRasterPipeCount = 1u;
 
             meshBufferBound = true;
         }
@@ -523,6 +626,7 @@ namespace Lu {
                 .addStorageBuffer(9, skeletonDrawDataBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(10, dynamicCopyList, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(11, countersBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(12, skeletonPipeMapBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t))
                 .build();
 
@@ -545,24 +649,217 @@ namespace Lu {
                 .addPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::uvec4))
                 .build();
 
-            InternalGraphicsPipelineConfig skelCfg{};
-            skelCfg.vertexShader = "shader/vsm_skeleton.vert.spv";
-            skelCfg.cullMode = VK_CULL_MODE_BACK_BIT;
-            skelCfg.frontFace = VK_FRONT_FACE_CLOCKWISE;
-            skelCfg.sampleCount = VK_SAMPLE_COUNT_1_BIT;
-            skelCfg.depthTestEnable = true;
-            skelCfg.depthWriteEnable = true;
-            skelCfg.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL; // Reverse-Z
-            skelCfg.hasColorAttachments = false;
-            skelCfg.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
-            skelCfg.dynamicViewportScissor = true;
-            skelCfg.depthClampEnable = true;
-            skelCfg.depthBiasEnable = true;
-            skelCfg.depthBiasConstantFactor = -1.5f;
-            skelCfg.depthBiasSlopeFactor = -1.75f;
-            skeletonRasterPipe.create(skeletonRasterDescrSet.getVkPipelineLayout(), true/*depthVertexMode*/, skelCfg);
+            // Slot 0 = standard GPU-skinned Skeleton VSM pipeline
+            skeletonVsmPipeKeys.clear();
+            skeletonVsmPipeKeys.push_back({"shader/vsm_skeleton_standard.vert.spv", VK_CULL_MODE_BACK_BIT});
+            skeletonRasterPipes[0].create(
+                skeletonRasterDescrSet.getVkPipelineLayout(),
+                true/*depthVertexMode*/,
+                makeBaseVsmRasterConfig("shader/vsm_skeleton_standard.vert.spv", VK_CULL_MODE_BACK_BIT));
+            skeletonRasterPipeCount = 1u;
 
             skeletonBuffersBound = true;
+        }
+
+        void VirtualShadowPackage::bindMultiMeshBuffers(
+            const IBufferResource& multiMeshBuffer,
+            const IBufferResource& multiMeshParamsBuffer)
+        {
+            if (!config.enabled() || multiMeshBuffersBound) return;
+            LU_ASSERT(transformRef != nullptr && meshGeometryRef != nullptr,
+                "VirtualShadowPackage", "bindMultiMeshBuffers", "Package references are null.")
+
+            // Phase 10.1: MultiMesh shadow culling compute pipeline
+            cullMultiMeshDescrSet
+                .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(1, projectionBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(2, pageTableBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(3, pageHzbBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(4, transformRef->getTransformBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(5, meshGeometryRef->getGeometryInfoBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(6, multiMeshBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(7, mmStaticIndirectBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(8, mmStaticDrawDataBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(9, mmDynamicIndirectBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(10, mmDynamicDrawDataBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(11, dynamicCopyList, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(12, countersBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(13, multiMeshPipeMapBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t))
+                .build();
+
+            cullMultiMeshPipe.create(
+                cullMultiMeshDescrSet.getVkPipelineLayout(),
+                ComputePipelineConfig{
+                    .name = "vsm_cull_multimesh",
+                    .computeShader = "shader/vsm_cull_multimesh.comp.spv"
+                });
+
+            // Phase 10.1B: Per-instance VSM page compaction for MultiMeshPackage (Static & Dynamic)
+            compactMultiMeshStaticDescrSet
+                .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(1, projectionBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(2, transformRef->getTransformBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(3, meshGeometryRef->getGeometryInfoBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(4, multiMeshBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(5, mmStaticIndirectBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(6, mmStaticDrawDataBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(7, mmVisibleInstancesBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(8, countersBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(glm::uvec4))
+                .build();
+
+            compactMultiMeshDynamicDescrSet
+                .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(1, projectionBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(2, transformRef->getTransformBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(3, meshGeometryRef->getGeometryInfoBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(4, multiMeshBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(5, mmDynamicIndirectBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(6, mmDynamicDrawDataBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(7, mmVisibleInstancesBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(8, countersBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(glm::uvec4))
+                .build();
+
+            compactMultiMeshPipe.create(
+                compactMultiMeshStaticDescrSet.getVkPipelineLayout(),
+                ComputePipelineConfig{
+                    .name = "vsm_compact_multimesh",
+                    .computeShader = "shader/vsm_compact_multimesh.comp.spv"
+                });
+
+            // Phase 10.2: MultiMesh shadow rasterization (Slot 0 = standard rigid Full256; slots 1..7 = custom)
+            mmStaticRasterDescrSet
+                .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(1, projectionBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(2, transformRef->getTransformBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(3, multiMeshBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(4, multiMeshParamsBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(5, mmStaticDrawDataBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(6, pageTableBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(7, mmVisibleInstancesBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::uvec4))
+                .build();
+
+            mmDynamicRasterDescrSet
+                .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(1, projectionBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(2, transformRef->getTransformBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(3, multiMeshBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(4, multiMeshParamsBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(5, mmDynamicDrawDataBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(6, pageTableBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(7, mmVisibleInstancesBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::uvec4))
+                .build();
+
+            // Slot 0 = standard rigid Full256 MultiMesh VSM pipeline (backface culled)
+            multiMeshVsmPipeKeys.clear();
+            multiMeshVsmPipeKeys.push_back({"shader/vsm_multimesh_standard.vert.spv", VK_CULL_MODE_BACK_BIT});
+            multiMeshRasterPipes[0].create(
+                mmStaticRasterDescrSet.getVkPipelineLayout(),
+                true/*depthVertexMode*/,
+                makeBaseVsmRasterConfig("shader/vsm_multimesh_standard.vert.spv", VK_CULL_MODE_BACK_BIT));
+            multiMeshRasterPipeCount = 1u;
+
+            multiMeshBuffersBound = true;
+        }
+
+        void VirtualShadowPackage::registerMeshVsmPipeline(
+            uint32_t meshPipeId,
+            const std::string& vsmVertexShader,
+            VkCullModeFlags cullMode)
+        {
+            if (!config.enabled() || !meshBufferBound || meshPipeId >= meshPipeToVsmSlot.size()) return;
+            const std::string shader = vsmVertexShader.empty() ? "shader/vsm_mesh_standard.vert.spv" : vsmVertexShader;
+            const VkCullModeFlags resolvedCull = (cullMode == VK_CULL_MODE_FLAG_BITS_MAX_ENUM) ? VK_CULL_MODE_BACK_BIT : cullMode;
+
+            for (uint32_t slot = 0u; slot < meshRasterPipeCount; ++slot) {
+                if (meshVsmPipeKeys[slot].vertexShader == shader && meshVsmPipeKeys[slot].cullMode == resolvedCull) {
+                    meshPipeToVsmSlot[meshPipeId] = slot;
+                    return;
+                }
+            }
+            LU_ASSERT(meshRasterPipeCount < VSM_MAX_PIPE_SLOTS,
+                "VirtualShadowPackage", "registerMeshVsmPipeline", "Exceeded VSM_MAX_PIPE_SLOTS custom Mesh VSM pipelines.");
+            const uint32_t newSlot = meshRasterPipeCount++;
+            meshVsmPipeKeys.push_back({shader, resolvedCull});
+            meshRasterPipes[newSlot].create(
+                staticMeshRasterDescrSet.getVkPipelineLayout(),
+                true/*depthVertexMode*/,
+                makeBaseVsmRasterConfig(shader, resolvedCull));
+            meshPipeToVsmSlot[meshPipeId] = newSlot;
+        }
+
+        void VirtualShadowPackage::unregisterMeshVsmPipeline(uint32_t meshPipeId) {
+            if (meshPipeId < meshPipeToVsmSlot.size()) {
+                meshPipeToVsmSlot[meshPipeId] = 0u;
+            }
+        }
+
+        void VirtualShadowPackage::registerSkeletonVsmPipeline(
+            uint32_t skeletonPipeId,
+            const std::string& vsmVertexShader,
+            VkCullModeFlags cullMode)
+        {
+            if (!config.enabled() || !skeletonBuffersBound || skeletonPipeId >= skeletonPipeToVsmSlot.size()) return;
+            const std::string shader = vsmVertexShader.empty() ? "shader/vsm_skeleton_standard.vert.spv" : vsmVertexShader;
+            const VkCullModeFlags resolvedCull = (cullMode == VK_CULL_MODE_FLAG_BITS_MAX_ENUM) ? VK_CULL_MODE_BACK_BIT : cullMode;
+
+            for (uint32_t slot = 0u; slot < skeletonRasterPipeCount; ++slot) {
+                if (skeletonVsmPipeKeys[slot].vertexShader == shader && skeletonVsmPipeKeys[slot].cullMode == resolvedCull) {
+                    skeletonPipeToVsmSlot[skeletonPipeId] = slot;
+                    return;
+                }
+            }
+            LU_ASSERT(skeletonRasterPipeCount < VSM_MAX_PIPE_SLOTS,
+                "VirtualShadowPackage", "registerSkeletonVsmPipeline", "Exceeded VSM_MAX_PIPE_SLOTS custom Skeleton VSM pipelines.");
+            const uint32_t newSlot = skeletonRasterPipeCount++;
+            skeletonVsmPipeKeys.push_back({shader, resolvedCull});
+            skeletonRasterPipes[newSlot].create(
+                skeletonRasterDescrSet.getVkPipelineLayout(),
+                true/*depthVertexMode*/,
+                makeBaseVsmRasterConfig(shader, resolvedCull));
+            skeletonPipeToVsmSlot[skeletonPipeId] = newSlot;
+        }
+
+        void VirtualShadowPackage::unregisterSkeletonVsmPipeline(uint32_t skeletonPipeId) {
+            if (skeletonPipeId < skeletonPipeToVsmSlot.size()) {
+                skeletonPipeToVsmSlot[skeletonPipeId] = 0u;
+            }
+        }
+
+        void VirtualShadowPackage::registerMultiMeshVsmPipeline(
+            uint32_t multiMeshPipeId,
+            const std::string& vsmVertexShader,
+            VkCullModeFlags cullMode)
+        {
+            if (!config.enabled() || !multiMeshBuffersBound || multiMeshPipeId >= multiMeshPipeToVsmSlot.size()) return;
+            const std::string shader = vsmVertexShader.empty() ? "shader/vsm_multimesh_standard.vert.spv" : vsmVertexShader;
+            const VkCullModeFlags resolvedCull = (cullMode == VK_CULL_MODE_FLAG_BITS_MAX_ENUM) ? VK_CULL_MODE_BACK_BIT : cullMode;
+
+            for (uint32_t slot = 0u; slot < multiMeshRasterPipeCount; ++slot) {
+                if (multiMeshVsmPipeKeys[slot].vertexShader == shader && multiMeshVsmPipeKeys[slot].cullMode == resolvedCull) {
+                    multiMeshPipeToVsmSlot[multiMeshPipeId] = slot;
+                    return;
+                }
+            }
+            LU_ASSERT(multiMeshRasterPipeCount < VSM_MAX_PIPE_SLOTS,
+                "VirtualShadowPackage", "registerMultiMeshVsmPipeline", "Exceeded VSM_MAX_PIPE_SLOTS custom MultiMesh VSM pipelines.");
+            const uint32_t newSlot = multiMeshRasterPipeCount++;
+            multiMeshVsmPipeKeys.push_back({shader, resolvedCull});
+            multiMeshRasterPipes[newSlot].create(
+                mmStaticRasterDescrSet.getVkPipelineLayout(),
+                true/*depthVertexMode*/,
+                makeBaseVsmRasterConfig(shader, resolvedCull));
+            multiMeshPipeToVsmSlot[multiMeshPipeId] = newSlot;
+        }
+
+        void VirtualShadowPackage::unregisterMultiMeshVsmPipeline(uint32_t multiMeshPipeId) {
+            if (multiMeshPipeId < multiMeshPipeToVsmSlot.size()) {
+                multiMeshPipeToVsmSlot[multiMeshPipeId] = 0u;
+            }
         }
 
         std::pair<uint32_t, uint32_t> VirtualShadowPackage::registerOrUpdateLight(
@@ -681,6 +978,27 @@ namespace Lu {
             if (!config.enabled()) return;
 
             ++frameCounter;
+
+            // Phase 12: Zero-stall telemetry readback from the previous use of this frameIndex slot
+            if (telemetrySubmitted[frameIndex]) {
+                const VsmCountersGpu* c = reinterpret_cast<const VsmCountersGpu*>(telemetryReadback[frameIndex].pMemory);
+                VsmStats s{};
+                s.activeVsmCount = activeVsmUpperBound;
+                s.staticPagesCapacity = config.totalStaticPages();
+                s.staticPagesFree = c->freeStaticCount;
+                s.staticPagesCleared = c->clearTileCmd.instanceCount;
+                s.dynamicPagesCapacity = config.totalDynamicPages();
+                s.dynamicPagesUsed = std::min(c->dynamicAllocCount, s.dynamicPagesCapacity);
+                for (uint32_t slot = 0u; slot < VSM_MAX_PIPE_SLOTS; ++slot) {
+                    s.staticDraws += c->staticDrawCount[slot];
+                    s.dynamicDraws += c->dynamicDrawCount[slot];
+                    s.skeletonDraws += c->skeletonDrawCount[slot];
+                    s.multiMeshStaticDraws += c->mmStaticDrawCount[slot];
+                    s.multiMeshDynamicDraws += c->mmDynamicDrawCount[slot];
+                }
+                std::lock_guard<std::mutex> lock(gVsmStatsMutex);
+                gLatestVsmStats = s;
+            }
 
             const Camera& cam = camera.getLatestCamera();
             const glm::mat4 invCamVP = (std::abs(glm::determinant(cam.viewProjection)) > 1e-12f)
@@ -912,7 +1230,13 @@ namespace Lu {
             cfgGpu.dynamicPoolPagesY = config.dynamicPoolPagesY;
             cfgGpu.frameNumber = frameCounter;
             cfgGpu.invalidationCount = static_cast<uint32_t>(pendingInvalidations.size());
-            cfgGpu.filterMode = 1u; // Rotated Poisson PCF
+            const int32_t filterOverride = GetVsmFilterModeOverride();
+            if (filterOverride >= 0 && filterOverride <= 2) {
+                cfgGpu.filterMode = static_cast<uint32_t>(filterOverride);
+            } else {
+                cfgGpu.filterMode = (config.preset == VsmQualityPreset::High || config.preset == VsmQualityPreset::Ultra) ? 2u : 1u;
+            }
+            cfgGpu.time = Time::time;
 
             configBuffer.clearCpu(frameIndex);
             configBuffer.push_back(frameIndex, cfgGpu);
@@ -933,6 +1257,13 @@ namespace Lu {
                 invalidationBuffer.push_back(frameIndex, VsmInvalidationSphere{});
             }
 
+            meshPipeMapBuffer.clearCpu(frameIndex);
+            meshPipeMapBuffer.push_range_back(frameIndex, meshPipeToVsmSlot);
+            skeletonPipeMapBuffer.clearCpu(frameIndex);
+            skeletonPipeMapBuffer.push_range_back(frameIndex, skeletonPipeToVsmSlot);
+            multiMeshPipeMapBuffer.clearCpu(frameIndex);
+            multiMeshPipeMapBuffer.push_range_back(frameIndex, multiMeshPipeToVsmSlot);
+
             pendingInvalidations.clear();
             pendingInvalidateAll = false;
         }
@@ -942,6 +1273,9 @@ namespace Lu {
             configBuffer.copyToGpu(frameIndex, cmd);
             projectionBuffer.copyToGpu(frameIndex, cmd);
             invalidationBuffer.copyToGpu(frameIndex, cmd);
+            meshPipeMapBuffer.copyToGpu(frameIndex, cmd);
+            skeletonPipeMapBuffer.copyToGpu(frameIndex, cmd);
+            multiMeshPipeMapBuffer.copyToGpu(frameIndex, cmd);
         }
 
         void VirtualShadowPackage::execute(
@@ -950,6 +1284,7 @@ namespace Lu {
             uint32_t meshBufferSize,
             const GeometryPackage<Vertex::Skeleton>& skeletonGeometry,
             uint32_t skeletonMeshBufferSize,
+            uint32_t multiMeshBufferSize,
             const Command& cmd)
         {
             if (!config.enabled() || !meshBufferBound || shadowLights.empty()) {
@@ -1049,6 +1384,50 @@ namespace Lu {
                 vkCmdDispatch(cb, (skeletonMeshBufferSize + 63u) / 64u, 1u, 1u);
             }
 
+            // 6C. Phase 10.1: GPU-driven shadow culling for MultiMeshPackage (Static props + Dynamic/Foliage)
+            if (multiMeshBuffersBound && multiMeshBufferSize > 0u) {
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cullMultiMeshPipe.getVkPipeline());
+                vkCmdPushConstants(cb, cullMultiMeshDescrSet.getVkPipelineLayout(),
+                    VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t), &multiMeshBufferSize);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
+                    cullMultiMeshDescrSet.getVkPipelineLayout(), 0, 1,
+                    &cullMultiMeshDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
+                vkCmdDispatch(cb, (multiMeshBufferSize + 63u) / 64u, 1u, 1u);
+
+                // Barrier before per-instance MultiMesh page compaction
+                recordMemoryBarrier(cb,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                    VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+
+                // 6D. Per-instance VSM page compaction (1 workgroup per emitted (MultiMesh, page) draw)
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, compactMultiMeshPipe.getVkPipeline());
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
+                    compactMultiMeshStaticDescrSet.getVkPipelineLayout(), 0, 1,
+                    &compactMultiMeshStaticDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
+                for (uint32_t slot = 0u; slot < multiMeshRasterPipeCount; ++slot) {
+                    const glm::uvec4 compactPush(slot * VSM_MAX_MULTIMESH_DRAWS_PER_SLOT, frameIndex & 1u, 0u, 0u);
+                    vkCmdPushConstants(cb, compactMultiMeshStaticDescrSet.getVkPipelineLayout(),
+                        VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(glm::uvec4), &compactPush);
+                    const VkDeviceSize dispatchOffset =
+                        offsetof(VsmCountersGpu, mmStaticCompactCmd) + slot * sizeof(VkDispatchIndirectCommand);
+                    vkCmdDispatchIndirect(cb, countersBuffer.getVkBuffer(0), dispatchOffset);
+                }
+
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
+                    compactMultiMeshDynamicDescrSet.getVkPipelineLayout(), 0, 1,
+                    &compactMultiMeshDynamicDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
+                for (uint32_t slot = 0u; slot < multiMeshRasterPipeCount; ++slot) {
+                    const glm::uvec4 compactPush(slot * VSM_MAX_MULTIMESH_DRAWS_PER_SLOT, frameIndex & 1u, 0u, 0u);
+                    vkCmdPushConstants(cb, compactMultiMeshDynamicDescrSet.getVkPipelineLayout(),
+                        VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(glm::uvec4), &compactPush);
+                    const VkDeviceSize dispatchOffset =
+                        offsetof(VsmCountersGpu, mmDynamicCompactCmd) + slot * sizeof(VkDispatchIndirectCommand);
+                    vkCmdDispatchIndirect(cb, countersBuffer.getVkBuffer(0), dispatchOffset);
+                }
+            }
+
             recordMemoryBarrier(cb,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -1097,7 +1476,6 @@ namespace Lu {
 
                 if (meshBufferSize > 0u) {
                     const glm::uvec4 staticPush(config.staticPoolPagesX, config.staticPoolPagesY, 0u, 0u);
-                    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshRasterPipe.getVkPipeline());
                     vkCmdPushConstants(cb, staticMeshRasterDescrSet.getVkPipelineLayout(),
                         VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::uvec4), &staticPush);
                     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -1105,12 +1483,49 @@ namespace Lu {
                         &staticMeshRasterDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
                     vkCmdBindVertexBuffers(cb, 0, 1, &vb, &vbOffset);
                     vkCmdBindIndexBuffer(cb, ib, 0, VK_INDEX_TYPE_UINT32);
-                    vkCmdDrawIndexedIndirectCount(
-                        cb,
-                        staticIndirectBuffer.getVkBuffer(0), 0,
-                        countersBuffer.getVkBuffer(0), offsetof(VsmCountersGpu, staticDrawCount),
-                        VSM_MAX_DRAWS_PER_PASS,
-                        sizeof(VkDrawIndexedIndirectCommand));
+                    for (uint32_t slot = 0u; slot < meshRasterPipeCount; ++slot) {
+                        const VkDeviceSize indirectOffset =
+                            static_cast<VkDeviceSize>(slot) * VSM_MAX_MESH_DRAWS_PER_SLOT * sizeof(VkDrawIndexedIndirectCommand);
+                        const VkDeviceSize countOffset =
+                            offsetof(VsmCountersGpu, staticDrawCount) + slot * sizeof(uint32_t);
+                        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshRasterPipes[slot].getVkPipeline());
+                        vkCmdDrawIndexedIndirectCount(
+                            cb,
+                            staticIndirectBuffer.getVkBuffer(0), indirectOffset,
+                            countersBuffer.getVkBuffer(0), countOffset,
+                            VSM_MAX_MESH_DRAWS_PER_SLOT,
+                            sizeof(VkDrawIndexedIndirectCommand));
+                    }
+                }
+
+                // Phase 10.2A: Static MultiMesh shadow rasterization (per VSM pipeline slot)
+                if (multiMeshBuffersBound && multiMeshBufferSize > 0u) {
+                    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        mmStaticRasterDescrSet.getVkPipelineLayout(), 0, 1,
+                        &mmStaticRasterDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
+                    vkCmdBindVertexBuffers(cb, 0, 1, &vb, &vbOffset);
+                    vkCmdBindIndexBuffer(cb, ib, 0, VK_INDEX_TYPE_UINT32);
+                    for (uint32_t slot = 0u; slot < multiMeshRasterPipeCount; ++slot) {
+                        const uint32_t drawDataBase = slot * VSM_MAX_MULTIMESH_DRAWS_PER_SLOT;
+                        const glm::uvec4 mmStaticPush(
+                            config.staticPoolPagesX,
+                            config.staticPoolPagesY,
+                            (frameIndex & 1u) << 1,
+                            drawDataBase);
+                        const VkDeviceSize indirectOffset =
+                            static_cast<VkDeviceSize>(drawDataBase) * sizeof(VkDrawIndexedIndirectCommand);
+                        const VkDeviceSize countOffset =
+                            offsetof(VsmCountersGpu, mmStaticDrawCount) + slot * sizeof(uint32_t);
+                        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, multiMeshRasterPipes[slot].getVkPipeline());
+                        vkCmdPushConstants(cb, mmStaticRasterDescrSet.getVkPipelineLayout(),
+                            VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::uvec4), &mmStaticPush);
+                        vkCmdDrawIndexedIndirectCount(
+                            cb,
+                            mmStaticIndirectBuffer.getVkBuffer(0), indirectOffset,
+                            countersBuffer.getVkBuffer(0), countOffset,
+                            VSM_MAX_MULTIMESH_DRAWS_PER_SLOT,
+                            sizeof(VkDrawIndexedIndirectCommand));
+                    }
                 }
 
                 vkCmdEndRendering(cb);
@@ -1163,7 +1578,6 @@ namespace Lu {
                 const glm::uvec4 dynPush(config.dynamicPoolPagesX, config.dynamicPoolPagesY, 1u, 0u);
 
                 if (meshBufferSize > 0u) {
-                    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshRasterPipe.getVkPipeline());
                     vkCmdPushConstants(cb, dynamicMeshRasterDescrSet.getVkPipelineLayout(),
                         VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::uvec4), &dynPush);
                     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -1171,19 +1585,25 @@ namespace Lu {
                         &dynamicMeshRasterDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
                     vkCmdBindVertexBuffers(cb, 0, 1, &vb, &vbOffset);
                     vkCmdBindIndexBuffer(cb, ib, 0, VK_INDEX_TYPE_UINT32);
-                    vkCmdDrawIndexedIndirectCount(
-                        cb,
-                        dynamicIndirectBuffer.getVkBuffer(0), 0,
-                        countersBuffer.getVkBuffer(0), offsetof(VsmCountersGpu, dynamicDrawCount),
-                        VSM_MAX_DRAWS_PER_PASS,
-                        sizeof(VkDrawIndexedIndirectCommand));
+                    for (uint32_t slot = 0u; slot < meshRasterPipeCount; ++slot) {
+                        const VkDeviceSize indirectOffset =
+                            static_cast<VkDeviceSize>(slot) * VSM_MAX_MESH_DRAWS_PER_SLOT * sizeof(VkDrawIndexedIndirectCommand);
+                        const VkDeviceSize countOffset =
+                            offsetof(VsmCountersGpu, dynamicDrawCount) + slot * sizeof(uint32_t);
+                        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshRasterPipes[slot].getVkPipeline());
+                        vkCmdDrawIndexedIndirectCount(
+                            cb,
+                            dynamicIndirectBuffer.getVkBuffer(0), indirectOffset,
+                            countersBuffer.getVkBuffer(0), countOffset,
+                            VSM_MAX_MESH_DRAWS_PER_SLOT,
+                            sizeof(VkDrawIndexedIndirectCommand));
+                    }
                 }
 
-                // Phase 9.2: Skinned Skeleton shadow rasterization into the same Dynamic Physical Atlas pass
+                // Phase 9.2: Skinned Skeleton shadow rasterization (per VSM pipeline slot)
                 if (skeletonBuffersBound && skeletonMeshBufferSize > 0u) {
                     const VkBuffer skelVb = skeletonGeometry.getVertexBuffer();
                     const VkBuffer skelIb = skeletonGeometry.getIndexBuffer();
-                    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, skeletonRasterPipe.getVkPipeline());
                     vkCmdPushConstants(cb, skeletonRasterDescrSet.getVkPipelineLayout(),
                         VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::uvec4), &dynPush);
                     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -1191,12 +1611,49 @@ namespace Lu {
                         &skeletonRasterDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
                     vkCmdBindVertexBuffers(cb, 0, 1, &skelVb, &vbOffset);
                     vkCmdBindIndexBuffer(cb, skelIb, 0, VK_INDEX_TYPE_UINT32);
-                    vkCmdDrawIndexedIndirectCount(
-                        cb,
-                        skeletonIndirectBuffer.getVkBuffer(0), 0,
-                        countersBuffer.getVkBuffer(0), offsetof(VsmCountersGpu, skeletonDrawCount),
-                        VSM_MAX_DRAWS_PER_PASS,
-                        sizeof(VkDrawIndexedIndirectCommand));
+                    for (uint32_t slot = 0u; slot < skeletonRasterPipeCount; ++slot) {
+                        const VkDeviceSize indirectOffset =
+                            static_cast<VkDeviceSize>(slot) * VSM_MAX_SKELETON_DRAWS_PER_SLOT * sizeof(VkDrawIndexedIndirectCommand);
+                        const VkDeviceSize countOffset =
+                            offsetof(VsmCountersGpu, skeletonDrawCount) + slot * sizeof(uint32_t);
+                        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, skeletonRasterPipes[slot].getVkPipeline());
+                        vkCmdDrawIndexedIndirectCount(
+                            cb,
+                            skeletonIndirectBuffer.getVkBuffer(0), indirectOffset,
+                            countersBuffer.getVkBuffer(0), countOffset,
+                            VSM_MAX_SKELETON_DRAWS_PER_SLOT,
+                            sizeof(VkDrawIndexedIndirectCommand));
+                    }
+                }
+
+                // Phase 10.2B: Dynamic / Foliage MultiMesh shadow rasterization (per VSM pipeline slot)
+                if (multiMeshBuffersBound && multiMeshBufferSize > 0u) {
+                    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        mmDynamicRasterDescrSet.getVkPipelineLayout(), 0, 1,
+                        &mmDynamicRasterDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
+                    vkCmdBindVertexBuffers(cb, 0, 1, &vb, &vbOffset);
+                    vkCmdBindIndexBuffer(cb, ib, 0, VK_INDEX_TYPE_UINT32);
+                    for (uint32_t slot = 0u; slot < multiMeshRasterPipeCount; ++slot) {
+                        const uint32_t drawDataBase = slot * VSM_MAX_MULTIMESH_DRAWS_PER_SLOT;
+                        const glm::uvec4 mmDynPush(
+                            config.dynamicPoolPagesX,
+                            config.dynamicPoolPagesY,
+                            1u | ((frameIndex & 1u) << 1),
+                            drawDataBase);
+                        const VkDeviceSize indirectOffset =
+                            static_cast<VkDeviceSize>(drawDataBase) * sizeof(VkDrawIndexedIndirectCommand);
+                        const VkDeviceSize countOffset =
+                            offsetof(VsmCountersGpu, mmDynamicDrawCount) + slot * sizeof(uint32_t);
+                        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, multiMeshRasterPipes[slot].getVkPipeline());
+                        vkCmdPushConstants(cb, mmDynamicRasterDescrSet.getVkPipelineLayout(),
+                            VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::uvec4), &mmDynPush);
+                        vkCmdDrawIndexedIndirectCount(
+                            cb,
+                            mmDynamicIndirectBuffer.getVkBuffer(0), indirectOffset,
+                            countersBuffer.getVkBuffer(0), countOffset,
+                            VSM_MAX_MULTIMESH_DRAWS_PER_SLOT,
+                            sizeof(VkDrawIndexedIndirectCommand));
+                    }
                 }
 
                 vkCmdEndRendering(cb);
@@ -1209,11 +1666,36 @@ namespace Lu {
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                 VK_ACCESS_SHADER_READ_BIT);
+
+            // Phase 12: Async frame-delayed copy of GPU counters -> host-visible telemetry buffer (zero stall)
+            recordMemoryBarrier(cb,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT);
+            VkBufferCopy statsRegion{0, 0, sizeof(VsmCountersGpu)};
+            vkCmdCopyBuffer(cb, countersBuffer.getVkBuffer(0), telemetryReadback[frameIndex].vkBuffer, 1, &statsRegion);
+            telemetrySubmitted[frameIndex] = true;
+        }
+
+        void VirtualShadowPackage::drawDebugOverlay(uint32_t frameIndex, const Command& cmd) const {
+            if (!config.enabled()) return;
+            const uint32_t mode = static_cast<uint32_t>(GetVsmDebugMode());
+            if (mode == 0u) return;
+
+            vkCmdBindPipeline(cmd.vkCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, debugOverlayPipe.getVkPipeline());
+            vkCmdPushConstants(cmd.vkCommandBuffer, debugOverlayDescrSet.getVkPipelineLayout(),
+                VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(uint32_t), &mode);
+            vkCmdBindDescriptorSets(cmd.vkCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                debugOverlayDescrSet.getVkPipelineLayout(), 0, 1,
+                &debugOverlayDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
+            vkCmdDraw(cmd.vkCommandBuffer, 3u, 1u, 0u, 0u);
         }
 
         void VirtualShadowPackage::onSwapchainRecreated() {
             if (!config.enabled()) return;
             markPagesDescrSet.updateDescriptorSetWrites();
+            debugOverlayDescrSet.updateDescriptorSetWrites();
         }
 
         void VirtualShadowPackage::recordMemoryBarrier(

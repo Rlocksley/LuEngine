@@ -122,7 +122,7 @@ namespace Lu {
                       texture(),
                       noise3D(),
                       mesh(camera, lights, transform, texture, meshGeometry, vsm),
-                      multiMesh(camera, lights, transform, texture, meshGeometry, noise3D),
+                      multiMesh(camera, lights, transform, texture, meshGeometry, noise3D, vsm),
                       skeletonGeometry(
                           cfg.maxSkeletonVertexBufferSize,
                           cfg.maxSkeletonIndexBufferSize,
@@ -146,6 +146,7 @@ namespace Lu {
                       oit() {
                     vsm.bindMeshBuffer(mesh.getMeshBuffer());
                     vsm.bindSkeletonBuffers(skeleton.getMeshBuffer(), skeleton.getSkeletonBuffer(), skeletonGeometry);
+                    vsm.bindMultiMeshBuffers(multiMesh.getMultiMeshBuffer(), multiMesh.getMultiMeshParamsBuffer());
                 }
             };
 

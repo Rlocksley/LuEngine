@@ -233,32 +233,74 @@ namespace Lu {
                     },
                     [&](const EcsRequest::RegisterMeshPipe& req) {
                         p.mesh.createMeshPipeline(req.entity, req.config);
+                        if (!req.config.vsmVertexShader.empty() || req.config.vsmCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM) {
+                            const uint32_t pipeId = p.mesh.tryGetMeshPipeId(req.entity);
+                            const VkCullModeFlags vsmCull = (req.config.vsmCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM)
+                                ? req.config.vsmCullMode : req.config.cullMode;
+                            p.vsm.registerMeshVsmPipeline(pipeId, req.config.vsmVertexShader, vsmCull);
+                        }
                     },
                     [&](const EcsRequest::RegisterTransparentMeshPipe& req) {
                         p.mesh.createTransparentMeshPipeline(req.entity, req.config);
+                        if (!req.config.vsmVertexShader.empty() || req.config.vsmCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM) {
+                            const uint32_t pipeId = p.mesh.tryGetMeshPipeId(req.entity);
+                            const VkCullModeFlags vsmCull = (req.config.vsmCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM)
+                                ? req.config.vsmCullMode : req.config.cullMode;
+                            p.vsm.registerMeshVsmPipeline(pipeId, req.config.vsmVertexShader, vsmCull);
+                        }
                     },
                     [&](const EcsRequest::UnregisterMeshPipe& req) {
+                        const uint32_t pipeId = p.mesh.tryGetMeshPipeId(req.entity);
+                        p.vsm.unregisterMeshVsmPipeline(pipeId);
                         p.mesh.destroyMeshPipeline(req.entity, frameIndex, deletionQueue);
                     },
                     [&](const EcsRequest::RegisterSkeletonPipe& req) {
                         p.skeleton.createSkeletonPipeline(req.entity, req.config);
+                        if (!req.config.vsmVertexShader.empty() || req.config.vsmCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM) {
+                            const uint32_t pipeId = p.skeleton.tryGetPipeId(req.entity);
+                            const VkCullModeFlags vsmCull = (req.config.vsmCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM)
+                                ? req.config.vsmCullMode : req.config.cullMode;
+                            p.vsm.registerSkeletonVsmPipeline(pipeId, req.config.vsmVertexShader, vsmCull);
+                        }
                     },
                     [&](const EcsRequest::RegisterTransparentSkeletonPipe& req) {
                         p.skeleton.createTransparentSkeletonPipeline(req.entity, req.config);
+                        if (!req.config.vsmVertexShader.empty() || req.config.vsmCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM) {
+                            const uint32_t pipeId = p.skeleton.tryGetPipeId(req.entity);
+                            const VkCullModeFlags vsmCull = (req.config.vsmCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM)
+                                ? req.config.vsmCullMode : req.config.cullMode;
+                            p.vsm.registerSkeletonVsmPipeline(pipeId, req.config.vsmVertexShader, vsmCull);
+                        }
                     },
                     [&](const EcsRequest::UnregisterSkeletonPipe& req) {
+                        const uint32_t pipeId = p.skeleton.tryGetPipeId(req.entity);
+                        p.vsm.unregisterSkeletonVsmPipeline(pipeId);
                         p.skeleton.destroySkeletonPipeline(req.entity, frameIndex, deletionQueue);
                     },
                     [&](const EcsRequest::RegisterMultiMeshPipe& req) {
                         p.multiMesh.createGraphicsPipeline(req.entity, req.config);
+                        if (!req.config.vsmVertexShader.empty() || req.config.vsmCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM) {
+                            const uint32_t pipeId = p.multiMesh.tryGetGraphicsPipeId(req.entity);
+                            const VkCullModeFlags vsmCull = (req.config.vsmCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM)
+                                ? req.config.vsmCullMode : req.config.cullMode;
+                            p.vsm.registerMultiMeshVsmPipeline(pipeId, req.config.vsmVertexShader, vsmCull);
+                        }
                     },
                     [&](const EcsRequest::RegisterTransparentMultiMeshPipe& req) {
                         p.multiMesh.createTransparentGraphicsPipeline(req.entity, req.config);
+                        if (!req.config.vsmVertexShader.empty() || req.config.vsmCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM) {
+                            const uint32_t pipeId = p.multiMesh.tryGetGraphicsPipeId(req.entity);
+                            const VkCullModeFlags vsmCull = (req.config.vsmCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM)
+                                ? req.config.vsmCullMode : req.config.cullMode;
+                            p.vsm.registerMultiMeshVsmPipeline(pipeId, req.config.vsmVertexShader, vsmCull);
+                        }
                     },
                     [&](const EcsRequest::RegisterVolumetricMultiMeshPipe& req) {
                         p.multiMesh.createVolumetricGraphicsPipeline(req.entity, req.config);
                     },
                     [&](const EcsRequest::UnregisterMultiMeshPipe& req) {
+                        const uint32_t pipeId = p.multiMesh.tryGetGraphicsPipeId(req.entity);
+                        p.vsm.unregisterMultiMeshVsmPipeline(pipeId);
                         p.multiMesh.destroyGraphicsPipeline(req.entity, frameIndex, deletionQueue);
                     },
                     [&](const EcsRequest::RegisterMultiMeshComputePipe& req) {
@@ -447,6 +489,7 @@ namespace Lu {
                     frameIndex,
                     p.meshGeometry, p.mesh.getMeshBufferSize(),
                     p.skeletonGeometry, p.skeleton.getMeshBufferSize(),
+                    p.multiMesh.getMultiMeshBufferSize(),
                     cmd
                 );
             }
@@ -466,6 +509,7 @@ namespace Lu {
                 p.mesh.drawOpaque(frameIndex, p.meshGeometry, cmd);
                 p.multiMesh.drawOpaque(frameIndex, p.meshGeometry, cmd);
                 p.skeleton.drawOpaque(frameIndex, p.skeletonGeometry, cmd);
+                p.vsm.drawDebugOverlay(frameIndex, cmd);
 
                 if (has2D) {
                     clearDepth(cmd);
@@ -515,6 +559,7 @@ namespace Lu {
                 if (hasTransparent3D) {
                     p.oit.composite(frameIndex, cmd);
                 }
+                p.vsm.drawDebugOverlay(frameIndex, cmd);
                 if (has2D) {
                     p.mesh2D.drawOpaque(frameIndex, p.mesh2DGeometry, cmd);
                     p.transparent2D.draw(frameIndex, p.mesh2DGeometry, p.mesh2D, p.font, cmd);

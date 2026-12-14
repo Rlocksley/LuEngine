@@ -178,6 +178,10 @@ namespace Lu{
             const SlotBuffer<SkeletonMesh>& getMeshBuffer() const { return meshBuffer; }
             const SlotBuffer<SkeletonInstance>& getSkeletonBuffer() const { return skeletonBuffer; }
             uint32_t getMeshBufferSize() const { return meshBuffer.size(); }
+            uint32_t tryGetPipeId(const PipeEntity entity) const {
+                auto it = entityToPipeId.find(entity);
+                return (it != entityToPipeId.end()) ? it->second : 0xFFFFFFFFu;
+            }
 
             // ------------------------------------------------------------------------------------
             //  pipelines

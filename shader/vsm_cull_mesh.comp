@@ -106,6 +106,10 @@ layout(set = 0, binding = 12) buffer VsmCountersBuffer {
     VsmCountersGpu counters;
 };
 
+layout(set = 0, binding = 13) readonly buffer MeshVsmPipeMapBuffer {
+    uint pipeToVsmSlot[];
+};
+
 bool sphereInFrustum(vec4 sphere, VsmProjectionData proj) {
     // Skip plane 5 (near plane) for directional lights because hardware depthClamp pancakes near occluders
     int planeCount = (proj.meta.y == 2u) ? 5 : 6;
@@ -169,6 +173,8 @@ void main() {
 
     bool isStatic = (mesh.flags & MESH_FLAG_IS_STATIC) != 0u;
     uint requiredFlag = isStatic ? VSM_FLAG_STATIC_DIRTY : VSM_FLAG_REQUESTED;
+    uint vsmSlot = min(pipeToVsmSlot[mesh.pipelineId], VSM_MAX_PIPE_SLOTS - 1u);
+    uint slotBase = vsmSlot * VSM_MAX_MESH_DRAWS_PER_SLOT;
     uint dim = vsmConfig.virtualPagesDim;
     uint totalDynamicPages = vsmConfig.dynamicPoolPagesX * vsmConfig.dynamicPoolPagesY;
 
@@ -220,8 +226,9 @@ void main() {
                 if ((ptX & requiredFlag) == 0u) continue;
 
                 if (isStatic) {
-                    uint drawSlot = atomicAdd(counters.staticDrawCount, 1u);
-                    if (drawSlot >= VSM_MAX_DRAWS_PER_PASS) continue;
+                    uint localSlot = atomicAdd(counters.staticDrawCount[vsmSlot], 1u);
+                    if (localSlot >= VSM_MAX_MESH_DRAWS_PER_SLOT) continue;
+                    uint drawSlot = slotBase + localSlot;
 
                     DrawIndexedIndirectCommand cmd;
                     cmd.indexCount = info.indexCount;
@@ -252,8 +259,9 @@ void main() {
                         }
                     }
 
-                    uint drawSlot = atomicAdd(counters.dynamicDrawCount, 1u);
-                    if (drawSlot >= VSM_MAX_DRAWS_PER_PASS) continue;
+                    uint localSlot = atomicAdd(counters.dynamicDrawCount[vsmSlot], 1u);
+                    if (localSlot >= VSM_MAX_MESH_DRAWS_PER_SLOT) continue;
+                    uint drawSlot = slotBase + localSlot;
 
                     DrawIndexedIndirectCommand cmd;
                     cmd.indexCount = info.indexCount;

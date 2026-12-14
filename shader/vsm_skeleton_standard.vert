@@ -1,6 +1,9 @@
 #version 460
 #include "vsm_common.glsl"
 
+// Standard VSM shadow vertex shader for GPU-skinned SkeletonPackage geometry.
+// Used automatically whenever a SkeletonPipe does not specify a custom GraphicsPipelineConfig::vsmVertexShader.
+
 #define MAX_BONES_PER_SKELETON 128u
 #define MATS_PER_SKELETON (2u * MAX_BONES_PER_SKELETON)
 
@@ -41,7 +44,7 @@ struct SkeletonMesh {
 };
 
 layout(push_constant) uniform PushConstants {
-    uvec4 poolInfo; // x = poolPagesX, y = poolPagesY, z = 1 (dynamic pass)
+    uvec4 poolInfo; // x = poolPagesX, y = poolPagesY, z = 1 (dynamic pass), w = reserved
 } pc;
 
 layout(set = 0, binding = 0) uniform VsmConfigBuffer {
@@ -88,8 +91,7 @@ void main() {
     uint pageX = dd.virtualPageXY & 0xFFFFu;
     uint pageY = dd.virtualPageXY >> 16;
     uvec2 tPage = vsmToroidalPage(uvec2(pageX, pageY), proj.pageOffsetFlags.xy, dim);
-    uint pageIdx = proj.meta.z + tPage.y * dim + tPage.x;
-    uvec2 pt = pageTable[pageIdx];
+    uvec2 pt = pageTable[proj.meta.z + tPage.y * dim + tPage.x];
 
     uint physIdx = pt.y & 0xFFFFu; // Skeletons always rasterize into Dynamic Physical Atlas
     if (physIdx == VSM_INVALID_PHYS_PAGE) {
@@ -115,22 +117,13 @@ void main() {
     }
 
     vec4 worldPos = worldT.model * localT.model * skinMatrix * vec4(inPosition, 1.0);
-    vec4 clip = proj.viewProj * worldPos;
 
-    float N = float(dim);
-    vec2 pClip = clip.xy * N + clip.w * (vec2(N - 1.0) - 2.0 * vec2(float(pageX), float(pageY)));
-
-    gl_ClipDistance[0] =  pClip.x + clip.w;
-    gl_ClipDistance[1] = -pClip.x + clip.w;
-    gl_ClipDistance[2] =  pClip.y + clip.w;
-    gl_ClipDistance[3] = -pClip.y + clip.w;
-
-    uint physX = physIdx % pc.poolInfo.x;
-    uint physY = physIdx / pc.poolInfo.x;
-    vec2 poolPages = vec2(pc.poolInfo.xy);
-    vec2 tileHalf = 1.0 / poolPages;
-    vec2 tileCenter = (2.0 * (vec2(float(physX), float(physY)) + vec2(0.5)) / poolPages) - 1.0;
-
-    vec2 atlasClip = pClip * tileHalf + clip.w * tileCenter;
-    gl_Position = vec4(atlasClip, clip.z, clip.w);
+    vec4 atlasClip;
+    vec4 clipDist;
+    vsmProjectToPhysicalTile(worldPos, proj, pageX, pageY, physIdx, pc.poolInfo.xy, dim, atlasClip, clipDist);
+    gl_ClipDistance[0] = clipDist.x;
+    gl_ClipDistance[1] = clipDist.y;
+    gl_ClipDistance[2] = clipDist.z;
+    gl_ClipDistance[3] = clipDist.w;
+    gl_Position = atlasClip;
 }

@@ -7,9 +7,13 @@
 #define VSM_FLAG_STATIC_DIRTY (1u << 18)
 #define VSM_FLAG_HAS_DYNAMIC  (1u << 19)
 
-#define VSM_HZB_STRIDE        85u
-#define VSM_HZB_ROOT_OFFSET   84u
-#define VSM_MAX_DRAWS_PER_PASS 65536u
+#define VSM_HZB_STRIDE                    85u
+#define VSM_HZB_ROOT_OFFSET               84u
+#define VSM_MAX_PIPE_SLOTS                8u
+#define VSM_MAX_MESH_DRAWS_PER_SLOT          16384u
+#define VSM_MAX_SKELETON_DRAWS_PER_SLOT      8192u
+#define VSM_MAX_MULTIMESH_DRAWS_PER_SLOT     4096u
+#define VSM_MAX_MULTIMESH_VISIBLE_INSTANCES  524288u
 
 #define MESH_FLAG_CAST_SHADOW (1u << 0)
 #define MESH_FLAG_IS_STATIC   (1u << 1)
@@ -27,7 +31,7 @@ struct VsmConfigGpu {
     uint frameNumber;
     uint invalidationCount;
     uint filterMode;
-    uint pad0;
+    float time;
 };
 
 struct VsmProjectionData {
@@ -63,17 +67,26 @@ struct DrawIndirectCommand {
     uint firstInstance;
 };
 
+struct DispatchIndirectCommand {
+    uint x;
+    uint y;
+    uint z;
+};
+
 struct VsmCountersGpu {
     DrawIndirectCommand clearTileCmd;
     DrawIndirectCommand copyTileCmd;
     uint freeStaticCount;
     uint freeStaticHead;
     uint dynamicAllocCount;
-    uint staticDrawCount;
-    uint dynamicDrawCount;
-    uint skeletonDrawCount;
-    uint pad0;
-    uint pad1;
+    uint mmVisibleInstanceCount;
+    uint staticDrawCount[VSM_MAX_PIPE_SLOTS];
+    uint dynamicDrawCount[VSM_MAX_PIPE_SLOTS];
+    uint skeletonDrawCount[VSM_MAX_PIPE_SLOTS];
+    uint mmStaticDrawCount[VSM_MAX_PIPE_SLOTS];
+    uint mmDynamicDrawCount[VSM_MAX_PIPE_SLOTS];
+    DispatchIndirectCommand mmStaticCompactCmd[VSM_MAX_PIPE_SLOTS];
+    DispatchIndirectCommand mmDynamicCompactCmd[VSM_MAX_PIPE_SLOTS];
 };
 
 // Maps a virtual page coordinate (px, py) to its toroidal pageTable slot using scrollOffset (dim must be power-of-2).
@@ -88,6 +101,40 @@ uint vsmSelectPointFace(vec3 fromLight) {
     if (a.x >= a.y && a.x >= a.z) return (fromLight.x >= 0.0) ? 0u : 1u;
     if (a.y >= a.x && a.y >= a.z) return (fromLight.y >= 0.0) ? 2u : 3u;
     return (fromLight.z >= 0.0) ? 4u : 5u;
+}
+
+// Projects a world-space vertex into its target 128x128 physical atlas tile and computes
+// hardware clip-plane distances (gl_ClipDistance[0..3]) to keep rasterization strictly within the tile.
+void vsmProjectToPhysicalTile(
+    vec4 worldPos,
+    VsmProjectionData proj,
+    uint pageX,
+    uint pageY,
+    uint physIdx,
+    uvec2 poolPages,
+    uint dim,
+    out vec4 outAtlasClip,
+    out vec4 outClipDist)
+{
+    vec4 clip = proj.viewProj * worldPos;
+    float N = float(dim);
+    vec2 pClip = clip.xy * N + clip.w * (vec2(N - 1.0) - 2.0 * vec2(float(pageX), float(pageY)));
+
+    outClipDist = vec4(
+         pClip.x + clip.w,
+        -pClip.x + clip.w,
+         pClip.y + clip.w,
+        -pClip.y + clip.w
+    );
+
+    uint physX = physIdx % poolPages.x;
+    uint physY = physIdx / poolPages.x;
+    vec2 poolF = vec2(poolPages);
+    vec2 tileHalf = 1.0 / poolF;
+    vec2 tileCenter = (2.0 * (vec2(float(physX), float(physY)) + vec2(0.5)) / poolF) - 1.0;
+
+    vec2 atlasClip = pClip * tileHalf + clip.w * tileCenter;
+    outAtlasClip = vec4(atlasClip, clip.z, clip.w);
 }
 
 #endif

@@ -1,6 +1,9 @@
 #version 460
 #include "vsm_common.glsl"
 
+// Standard VSM shadow vertex shader for rigid (non-deforming) MeshPackage geometry.
+// Used automatically whenever a MeshPipe does not specify a custom GraphicsPipelineConfig::vsmVertexShader.
+
 layout(location = 0) in vec3 inPosition;
 
 struct Transform {
@@ -35,7 +38,7 @@ struct Mesh {
 };
 
 layout(push_constant) uniform PushConstants {
-    uvec4 poolInfo; // x = poolPagesX, y = poolPagesY, z = isDynamicPass (0=static, 1=dynamic)
+    uvec4 poolInfo; // x = poolPagesX, y = poolPagesY, z = isDynamicPass (0=static, 1=dynamic), w = reserved
 } pc;
 
 layout(set = 0, binding = 0) uniform VsmConfigBuffer {
@@ -78,12 +81,10 @@ void main() {
     uint pageX = dd.virtualPageXY & 0xFFFFu;
     uint pageY = dd.virtualPageXY >> 16;
     uvec2 tPage = vsmToroidalPage(uvec2(pageX, pageY), proj.pageOffsetFlags.xy, dim);
-    uint pageIdx = proj.meta.z + tPage.y * dim + tPage.x;
-    uvec2 pt = pageTable[pageIdx];
+    uvec2 pt = pageTable[proj.meta.z + tPage.y * dim + tPage.x];
 
-    uint physIdx = (pc.poolInfo.z == 0u) ? (pt.x & 0xFFFFu) : (pt.y & 0xFFFFu);
+    uint physIdx = ((pc.poolInfo.z & 1u) == 0u) ? (pt.x & 0xFFFFu) : (pt.y & 0xFFFFu);
     if (physIdx == VSM_INVALID_PHYS_PAGE) {
-        // Cull degenerate triangle outside clip volume
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         gl_ClipDistance[0] = -1.0;
         gl_ClipDistance[1] = -1.0;
@@ -93,25 +94,13 @@ void main() {
     }
 
     vec4 worldPos = worldT.model * localT.model * vec4(inPosition, 1.0);
-    vec4 clip = proj.viewProj * worldPos;
 
-    // Linear clip-space remap of virtual page (pageX, pageY) -> page-local [-clip.w, +clip.w]
-    float N = float(dim);
-    vec2 pClip = clip.xy * N + clip.w * (vec2(N - 1.0) - 2.0 * vec2(float(pageX), float(pageY)));
-
-    // Hardware clip strictly to this 128x128 physical page tile
-    gl_ClipDistance[0] =  pClip.x + clip.w;
-    gl_ClipDistance[1] = -pClip.x + clip.w;
-    gl_ClipDistance[2] =  pClip.y + clip.w;
-    gl_ClipDistance[3] = -pClip.y + clip.w;
-
-    // Map page-local clip coords into physical atlas tile (physX, physY)
-    uint physX = physIdx % pc.poolInfo.x;
-    uint physY = physIdx / pc.poolInfo.x;
-    vec2 poolPages = vec2(pc.poolInfo.xy);
-    vec2 tileHalf = 1.0 / poolPages;
-    vec2 tileCenter = (2.0 * (vec2(float(physX), float(physY)) + vec2(0.5)) / poolPages) - 1.0;
-
-    vec2 atlasClip = pClip * tileHalf + clip.w * tileCenter;
-    gl_Position = vec4(atlasClip, clip.z, clip.w);
+    vec4 atlasClip;
+    vec4 clipDist;
+    vsmProjectToPhysicalTile(worldPos, proj, pageX, pageY, physIdx, pc.poolInfo.xy, dim, atlasClip, clipDist);
+    gl_ClipDistance[0] = clipDist.x;
+    gl_ClipDistance[1] = clipDist.y;
+    gl_ClipDistance[2] = clipDist.z;
+    gl_ClipDistance[3] = clipDist.w;
+    gl_Position = atlasClip;
 }

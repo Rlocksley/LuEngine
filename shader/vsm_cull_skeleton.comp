@@ -106,6 +106,10 @@ layout(set = 0, binding = 11) buffer VsmCountersBuffer {
     VsmCountersGpu counters;
 };
 
+layout(set = 0, binding = 12) readonly buffer SkeletonVsmPipeMapBuffer {
+    uint pipeToVsmSlot[];
+};
+
 bool sphereInFrustum(vec4 sphere, VsmProjectionData proj) {
     int planeCount = (proj.meta.y == 2u) ? 5 : 6;
     for (int i = 0; i < planeCount; ++i) {
@@ -168,6 +172,8 @@ void main() {
     float worldRadius = info.boundingSphere.w * max(sx, max(sy, sz)) * radiusScale;
     vec4 worldSphere = vec4(worldCenter, worldRadius);
 
+    uint vsmSlot = min(pipeToVsmSlot[mesh.pipelineId], VSM_MAX_PIPE_SLOTS - 1u);
+    uint slotBase = vsmSlot * VSM_MAX_SKELETON_DRAWS_PER_SLOT;
     uint dim = vsmConfig.virtualPagesDim;
     uint totalDynamicPages = vsmConfig.dynamicPoolPagesX * vsmConfig.dynamicPoolPagesY;
 
@@ -229,8 +235,9 @@ void main() {
                     }
                 }
 
-                uint drawSlot = atomicAdd(counters.skeletonDrawCount, 1u);
-                if (drawSlot >= VSM_MAX_DRAWS_PER_PASS) continue;
+                uint localSlot = atomicAdd(counters.skeletonDrawCount[vsmSlot], 1u);
+                if (localSlot >= VSM_MAX_SKELETON_DRAWS_PER_SLOT) continue;
+                uint drawSlot = slotBase + localSlot;
 
                 DrawIndexedIndirectCommand cmd;
                 cmd.indexCount = info.indexCount;
