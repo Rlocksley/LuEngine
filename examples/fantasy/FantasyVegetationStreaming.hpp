@@ -6,9 +6,11 @@
 #include "FantasyShapes.hpp"
 #include "FantasyTextures.hpp"
 #include "FireVfxModule.hpp"
+#include "WindModule.hpp"
 #include "PhysicsModule.hpp"
 #include "ResourceHelpers.hpp"
 #include "component/MultiMesh.hpp"
+#include "component/Static.hpp"
 #include "component/Transform.hpp"
 #include "component/TransformGpu.hpp"
 #include "flecs.h"
@@ -42,8 +44,11 @@ namespace Fantasy {
 
     // World singleton tracking Flecs-streamed open-world trees, plants, stones, campfires, and colliders.
     struct VegetationStreamingState {
-        flecs::entity propRoot{};         // World-origin parent carrying Transform + TransformGpu
-        flecs::entity multiMeshPipe{};    // MultiMeshPipe::FantasyProps (multi_mesh_basic.vert/frag)
+        flecs::entity propRoot{};         // Dynamic wind-animated flora root
+        flecs::entity staticPropRoot{};   // Static boulders/logs/stones root (VSM Static Page Cache)
+        flecs::entity multiMeshPipe{};    // MultiMeshPipe::FantasyStaticProps (boulders/logs/stones)
+        flecs::entity windWoodPipe{};     // MultiMeshPipe::FantasyWindWood (swaying tree trunks/stems)
+        flecs::entity windFoliagePipe{};  // MultiMeshPipe::FantasyWindFoliage (two-sided SSS swaying canopies)
         bool enableVisuals{true};         // Set false in --headless tests without Vulkan renderer
         bool enableColliders{true};
 
@@ -538,18 +543,41 @@ namespace Fantasy {
                         mp.setDistanceThinning(cfg.microPropMaxDrawDist * 0.48f, cfg.microPropMaxDrawDist, 0.20f, 3u);
                     }
 
+                    const bool isStaticRock = (bIdx == kFallenLog || bIdx == kBoulderA || bIdx == kBoulderB ||
+                                               bIdx == kBoulderC || bIdx == kPebbleCluster || bIdx == kStandingStone ||
+                                               bIdx == kMushroomRed || bIdx == kMushroomAmber);
+                    const bool isFoliageCard = (bIdx == kPineCanopyA || bIdx == kPineCanopyB ||
+                                                bIdx == kOakCanopyA || bIdx == kOakCanopyB ||
+                                                bIdx == kBirchCanopy || bIdx == kBushA || bIdx == kBushB ||
+                                                bIdx == kFernRosette);
+
+                    flecs::entity parentRoot = isStaticRock ? vState.staticPropRoot : vState.propRoot;
+                    flecs::entity pipeEnt = isStaticRock ? vState.multiMeshPipe
+                                          : (isFoliageCard ? vState.windFoliagePipe : vState.windWoodPipe);
+
                     const std::string entName = "FantasyProp_" + std::to_string(coord.x) + "_" +
                                                 std::to_string(coord.y) + "_B" + std::to_string(bIdx);
                     flecs::entity mmEnt = world.entity(entName.c_str())
-                        .child_of(vState.propRoot)
+                        .child_of(parentRoot)
                         .set(Lu::Component::MultiMesh{
                             meshEnt,
-                            vState.multiMeshPipe,
+                            pipeEnt,
                             std::move(instVec),
                             cullSphere,
                             Lu::Component::MultiMeshMode::Static
                         })
                         .set(mp);
+
+                    if (!isStaticRock) {
+                        const bool isLowPlant = (bIdx == kBushA || bIdx == kBushB || bIdx == kFernRosette ||
+                                                 bIdx == kFlowerGold || bIdx == kFlowerLavender || bIdx == kFlowerCrimson);
+                        mmEnt.set(Lu::Component::WindMultiMeshTag{
+                            .branchAmp = isFoliageCard ? 0.08f : 0.05f,
+                            .flutterAmp = isFoliageCard ? 0.05f : 0.0f,
+                            .heightNorm = isLowPlant ? 1.25f : 8.0f,
+                            .trampleStrength = isLowPlant ? 1.20f : 0.0f
+                        });
+                    }
                     rec.multiMeshEntities.push_back(mmEnt);
                 }
             }
@@ -634,17 +662,45 @@ namespace Fantasy {
 
             auto& vState = world.get_mut<VegetationStreamingState>();
             if (vState.enableVisuals) {
+                Lu::Assets::ScopedRootScope rootScope(world);
                 if (!vState.multiMeshPipe.is_valid()) {
                     vState.multiMeshPipe = Lu::Assets::registerMultiMeshPipe(world, Lu::GraphicsPipelineConfig{
-                        .name = "MultiMeshPipe::FantasyProps",
+                        .name = "MultiMeshPipe::FantasyStaticProps",
                         .capacity = Lu::Core::MAX_MULTI_MESH_INSTANCES,
                         .vertexShader = "shader/multi_mesh_basic.vert.spv",
-                        .fragmentShader = "shader/multi_mesh_basic.frag.spv",
+                        .fragmentShader = "shader/multi_mesh_pbr_foliage.frag.spv",
                         .cullMode = VK_CULL_MODE_BACK_BIT
                     });
                 }
+                if (!vState.windWoodPipe.is_valid()) {
+                    vState.windWoodPipe = Lu::Assets::registerMultiMeshPipe(world, Lu::GraphicsPipelineConfig{
+                        .name = "MultiMeshPipe::FantasyWindWood",
+                        .capacity = Lu::Core::MAX_MULTI_MESH_INSTANCES,
+                        .vertexShader = "shader/multi_mesh_tree_wind.vert.spv",
+                        .fragmentShader = "shader/multi_mesh_pbr_foliage.frag.spv",
+                        .cullMode = VK_CULL_MODE_BACK_BIT,
+                        .vsmVertexShader = "shader/vsm_multimesh_tree_wind.vert.spv"
+                    });
+                }
+                if (!vState.windFoliagePipe.is_valid()) {
+                    vState.windFoliagePipe = Lu::Assets::registerMultiMeshPipe(world, Lu::GraphicsPipelineConfig{
+                        .name = "MultiMeshPipe::FantasyWindFoliage",
+                        .capacity = Lu::Core::MAX_MULTI_MESH_INSTANCES,
+                        .vertexShader = "shader/multi_mesh_tree_wind.vert.spv",
+                        .fragmentShader = "shader/multi_mesh_pbr_foliage.frag.spv",
+                        .cullMode = VK_CULL_MODE_NONE,
+                        .vsmVertexShader = "shader/vsm_multimesh_tree_wind.vert.spv",
+                        .vsmCullMode = VK_CULL_MODE_NONE
+                    });
+                }
                 if (!vState.propRoot.is_valid()) {
-                    vState.propRoot = world.entity("FantasyPropRoot")
+                    vState.propRoot = world.entity("FantasyWindPropRoot")
+                        .set(Lu::Component::Transform{})
+                        .add<Lu::Component::TransformGpu>();
+                }
+                if (!vState.staticPropRoot.is_valid()) {
+                    vState.staticPropRoot = world.entity("FantasyStaticPropRoot")
+                        .add<Lu::Component::Static>()
                         .set(Lu::Component::Transform{})
                         .add<Lu::Component::TransformGpu>();
                 }

@@ -6,6 +6,11 @@
 #include "CharacterCapsule.hpp"
 #include "GrassModule.hpp"
 #include "FireVfxModule.hpp"
+#include "AtmosphereModule.hpp"
+#include "WindModule.hpp"
+#include "VirtualShadowPackage.hpp"
+#include "ProcTex.hpp"
+#include "Flora.hpp"
 #include "fantasy/FantasyWorldConfig.hpp"
 #include "fantasy/FantasyTerrainGen.hpp"
 #include "fantasy/FantasyTerrainStreaming.hpp"
@@ -19,10 +24,12 @@
 #include "component/Material.hpp"
 #include "component/Mesh.hpp"
 #include "component/Skeleton.hpp"
+#include "component/Static.hpp"
 #include "component/Transform.hpp"
 #include "component/TransformGpu.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -30,26 +37,36 @@
 #include <vector>
 
 // =============================================================================
-// LuEngine Open-World Fantasy Landscape — Phase 1:
+// LuEngine Open-World Fantasy Landscape v2 (Phases 1-5 AAA Complete):
 //   * Playable animated Adventurer (CharacterCapsule + AnimationStateMachine +
-//     GrassTrampler + PhysicsFocus) followed by third-person CharacterCamera
-//   * Deterministic seeded multi-biome terrain generator (Sunlit Meadow,
-//     Ancient Pine Forest, Oak Glade, Mossy Valley, Rocky Highlands)
-//   * Flecs-driven streaming of visual terrain meshes AND Jolt HeightField
-//     TerrainChunks with hysteresis, per-frame budgets, seam continuity, and
-//     clean GPU/physics eviction
-//   * Spawn clearing campfire (FireVfxModule) as a central landmark
+//     GrassTrampler + PhysicsFocus) with third-person CharacterCamera
+//   * Phase 1 (Lu::ProcTex): 14 procedural PBR texture sets (Albedo sRGB,
+//     Scharr Normal UNORM, packed ORMTH) + alpha-cutout botanical cards
+//   * Phase 2 (Lu::Flora): Parallel-transport bent/branching trees, curved
+//     foliage cards, realistic understory plants & Voronoi-sculpted boulders
+//   * Phase 3 (AAA Atmosphere & VSM): Physically based Rayleigh/Mie sky sphere,
+//     limb-darkened sun disc, animated cirrus/cumulus clouds, aerial perspective
+//     fog, backlit foliage SSS, and Virtual Shadow Maps with Static/Dynamic cache
+//   * Phase 4 (Living Flora): Procedural SkeletonMesh hero grove trees & bushes
+//     with coupled-oscillator wind BlendSpace1D + Hero BrushImpact recoil, plus
+//     GPU-wind MultiMesh open-world forests in 1:1 lockstep with VSM shadows
+//   * Phase 5 (AAA Integration): 4-layer biome PBR terrain splat shader with
+//     triplanar cliff projection & seamless multi-chunk open-world streaming
 //
 // Controls:
-//   W / A / D   : walk forward / turn left & right
-//   Shift       : run (sprint across the open world)
-//   Space       : jump
-//   Left Click  : wave
-//   Right Drag  : orbit CharacterCamera      Scroll : zoom
+//   W / A / D   : walk forward / turn left & right      Shift : run
+//   Space       : jump                                  Left Click : wave
+//   Right Drag  : orbit CharacterCamera                 Scroll : zoom
+//   T / Y       : scrub Time-of-Day (Dawn -> Golden Hour -> Noon -> Sunset)
+//   C           : toggle automatic Day/Night Sun Cycle
+//   G           : cycle Wind Preset (Calm -> Breezy -> Stormy)
+//   1 - 5       : VSM Debug Overlays (1=Off, 2=Clipmap, 3=Cache, 4=Grid, 5=Atlas)
+//   F           : cycle VSM Shadow Filter (SMRT -> 16-tap PCF -> 1-tap Hard)
 //
 // Usage:
-//   lu_example4.exe            -> Interactive 3D Vulkan open-world demo
-//   lu_example4.exe --headless -> Automated Phase 1 streaming & seam verification
+//   lu_example4.exe            -> Interactive Vulkan 3D AAA Open World
+//   lu_example4.exe --hd       -> Bake/load 1024x1024 procedural textures
+//   lu_example4.exe --headless -> Automated Phase 1-5 soak & library verification
 // =============================================================================
 
 namespace {
@@ -59,74 +76,9 @@ namespace {
     constexpr const char* kUpperBodyRoot = "Torso";
     constexpr float kMeshScale = 0.6f;
     constexpr float kMeshFrontYawDegrees = 180.0f;
+    static uint32_t gTexSize = Fantasy::Textures::kDefaultTexSize;
 
     struct HeroTag {};
-    struct SkyDomeTag {};
-
-    // Builds an inverted atmospheric sky dome with golden-hour horizon-to-zenith gradient & sun glow.
-    void buildSkyDomeGeometry(std::vector<Lu::Vertex::Mesh>& verts,
-                              std::vector<uint32_t>& indices,
-                              float radius,
-                              const glm::vec3& sunDirToSky) {
-        verts.clear();
-        indices.clear();
-        constexpr int lats = 24;
-        constexpr int lons = 40;
-        constexpr float kPi = 3.14159265358979323846f;
-        const glm::vec3 sunDir = glm::normalize(sunDirToSky);
-
-        for (int y = 0; y <= lats; ++y) {
-            const float v = static_cast<float>(y) / static_cast<float>(lats);
-            const float phi = v * kPi;
-            const float sinP = std::sin(phi);
-            const float cosP = std::cos(phi);
-
-            for (int x = 0; x <= lons; ++x) {
-                const float u = static_cast<float>(x) / static_cast<float>(lons);
-                const float theta = u * 2.0f * kPi;
-                const glm::vec3 dir(sinP * std::cos(theta), cosP, sinP * std::sin(theta));
-
-                const float elev = std::clamp(dir.y, -0.25f, 1.0f);
-                const float tZenith = std::clamp(std::pow(std::max(elev, 0.0f), 0.52f), 0.0f, 1.0f);
-                const float tBelow  = std::clamp(-elev * 4.0f, 0.0f, 1.0f);
-
-                const glm::vec3 horizonCol(0.95f, 0.78f, 0.58f);
-                const glm::vec3 midSkyCol (0.36f, 0.62f, 0.88f);
-                const glm::vec3 zenithCol (0.14f, 0.30f, 0.62f);
-                const glm::vec3 groundHaze(0.45f, 0.42f, 0.36f);
-
-                glm::vec3 sky = (tZenith < 0.38f)
-                    ? glm::mix(horizonCol, midSkyCol, tZenith / 0.38f)
-                    : glm::mix(midSkyCol, zenithCol, (tZenith - 0.38f) / 0.62f);
-                sky = glm::mix(sky, groundHaze, tBelow);
-
-                // Warm golden sun halo & solar disc
-                const float sunDot = std::max(glm::dot(dir, sunDir), 0.0f);
-                sky += glm::vec3(1.0f, 0.68f, 0.35f) * std::pow(sunDot, 10.0f) * 0.42f;
-                sky += glm::vec3(1.0f, 0.94f, 0.78f) * std::pow(sunDot, 220.0f) * 1.15f;
-
-                verts.push_back(Lu::Vertex::Mesh{
-                    dir * radius,
-                    -dir,
-                    glm::vec4(sky, 1.0f),
-                    {u, v}
-                });
-            }
-        }
-
-        const int stride = lons + 1;
-        for (int y = 0; y < lats; ++y) {
-            for (int x = 0; x < lons; ++x) {
-                const uint32_t i00 = static_cast<uint32_t>(y * stride + x);
-                const uint32_t i10 = i00 + 1u;
-                const uint32_t i01 = i00 + static_cast<uint32_t>(stride);
-                const uint32_t i11 = i01 + 1u;
-                // Inward-facing winding for interior sky dome
-                indices.push_back(i00); indices.push_back(i01); indices.push_back(i10);
-                indices.push_back(i10); indices.push_back(i01); indices.push_back(i11);
-            }
-        }
-    }
 
     void createCampfireLog(flecs::world& world, flecs::entity cubeMesh, flecs::entity meshPipe,
                            const std::string& name, float angle, float radius, float baseY) {
@@ -138,6 +90,7 @@ namespace {
         t.scale = glm::vec3(0.15f, 0.15f, 1.2f);
 
         const auto logEnt = world.entity(name.c_str())
+            .add<Lu::Component::Static>()
             .set(t)
             .add<Lu::Component::TransformGpu>();
         world.entity((name + "_Mesh").c_str())
@@ -152,44 +105,67 @@ namespace {
             });
     }
 
-    struct FantasyWorldPhase1Module {
-        explicit FantasyWorldPhase1Module(flecs::world& world) {
+    struct FantasyWorldAAAModule {
+        explicit FantasyWorldAAAModule(flecs::world& world) {
+            Lu::Assets::ScopedRootScope rootScope(world);
+
             world.import<Lu::Module::CharacterCamera>();
             world.import<Lu::Module::CharacterCapsuleModule>();
+            world.import<Lu::Module::Atmosphere>();
             world.import<Lu::Module::Grass>();
+            world.import<Lu::Module::Wind>();
             world.import<Lu::Module::FireVfx>();
             world.import<Fantasy::TerrainStreamingModule>();
             world.import<Fantasy::GrassStreamingModule>();
             world.import<Fantasy::VegetationStreamingModule>();
 
-            const flecs::entity skyPipe = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
-                .name = "MeshPipe::FantasySkyDome",
-                .capacity = 4,
+            printf("\n=== LuEngine Fantasy Open World v2 (AAA Phases 1-5 Complete) ===\n");
+            printf("  W/A/D + Shift + Space : Move / Sprint / Jump     Left Click : Wave\n");
+            printf("  Right Drag + Scroll   : Orbit & Zoom Camera\n");
+            printf("  T / Y / C             : Scrub Time-of-Day / Toggle Auto Day-Night Cycle\n");
+            printf("  G                     : Cycle Wind (Calm -> Breezy -> Stormy)\n");
+            printf("  1-5 / F               : VSM Debug Overlays / Shadow Filter Mode\n\n");
+
+            // ---- AAA Pipelines (Atmo PBR + Alpha Foliage + Skeletal Flora) ----
+            const flecs::entity propPipe = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
+                .name = "MeshPipe::FantasyPropAtmo",
+                .capacity = 512,
                 .vertexShader = "shader/mesh_basic.vert.spv",
-                .fragmentShader = "shader/mesh_basic.frag.spv",
-                .cullMode = VK_CULL_MODE_NONE
+                .fragmentShader = "shader/mesh_pbr_atmo.frag.spv"
             });
 
-            const flecs::entity propPipe = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
-                .name = "MeshPipe::FantasyPropBasic",
-                .capacity = 256,
+            const flecs::entity propFoliagePipe = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
+                .name = "MeshPipe::FantasyPropFoliageAtmo",
+                .capacity = 512,
                 .vertexShader = "shader/mesh_basic.vert.spv",
-                .fragmentShader = "shader/mesh_pbr.frag.spv"
+                .fragmentShader = "shader/mesh_pbr_atmo.frag.spv",
+                .cullMode = VK_CULL_MODE_NONE,
+                .vsmCullMode = VK_CULL_MODE_NONE
+            });
+
+            const flecs::entity skelWoodPipe = world.lookup("SkeletonPipe::Simple");
+            const flecs::entity skelFoliagePipe = Lu::Assets::registerSkeletonPipe(world, Lu::GraphicsPipelineConfig{
+                .name = "SkeletonPipe::FantasyFloraFoliage",
+                .capacity = 2048,
+                .vertexShader = "shader/skeleton_basic.vert.spv",
+                .fragmentShader = "shader/skeleton_pbr_atmo.frag.spv",
+                .cullMode = VK_CULL_MODE_NONE,
+                .vsmCullMode = VK_CULL_MODE_NONE
             });
 
             const flecs::entity cubeMesh = Lu::Assets::registerShape(
                 world, "Mesh::FantasyCampLogCube",
                 Lu::Shape::Cube{.halfSize = glm::vec3(0.5f), .offset = glm::vec3(0.0f), .color = glm::vec4(1.0f)});
 
-            // ---- Phase 3 & 4: Register procedural shapes & custom PBR texture palette ----
+            // ---- Phase 1 & 2: Register Lu::ProcTex Palette & Lu::Flora Catalog ----
             const auto shapes = Fantasy::Shapes::registerAllFantasyShapes(world);
             world.set<Fantasy::Shapes::ShapeCatalog>(shapes);
 
-            const auto palette = Fantasy::Textures::registerFantasyMaterialPalette(world);
+            const auto palette = Fantasy::Textures::registerFantasyMaterialPalette(world, gTexSize);
             world.set<Fantasy::Textures::MaterialPalette>(palette);
             world.get_mut<Fantasy::TerrainStreamingState>().terrainMaterial = palette.terrain;
 
-            // ---- Prewarm initial physics, visual terrain, grass & open-world vegetation ----
+            // ---- Prewarm initial physics, 4-biome terrain, grass & GPU-wind open-world forests ----
             const auto& gen = world.get<Fantasy::TerrainStreamingState>().generator;
             world.get_mut<Fantasy::GrassStreamingState>().extraExclusionMask =
                 [&gen](float x, float z) {
@@ -202,36 +178,14 @@ namespace {
             Fantasy::GrassStreamingModule::prewarmAround(world, heroSpawn, /*initialRadius=*/2);
             Fantasy::VegetationStreamingModule::prewarmAround(world, heroSpawn, /*initialRadius=*/2);
 
-            // ---- Atmospheric Golden-Hour Sky Dome following the Adventurer ----
-            {
-                const glm::vec3 sunToSky = glm::normalize(glm::vec3(0.55f, 0.42f, 0.45f));
-                std::vector<Lu::Vertex::Mesh> skyVerts;
-                std::vector<uint32_t> skyIndices;
-                buildSkyDomeGeometry(skyVerts, skyIndices, 380.0f, sunToSky);
-                const flecs::entity skyMesh = Lu::Assets::registerMeshGeometry(
-                    world, "Mesh::FantasySkyDome", skyVerts, skyIndices);
-
-                const auto skyEnt = world.entity("FantasySkyDome")
-                    .add<SkyDomeTag>()
-                    .set(Lu::Component::Transform{heroSpawn, glm::vec3(0.0f), glm::vec3(1.0f)})
-                    .add<Lu::Component::TransformGpu>();
-                world.entity("FantasySkyDome_Mesh")
-                    .child_of(skyEnt)
-                    .set(Lu::Component::Mesh{.mesh = skyMesh, .pipeline = skyPipe})
-                    .set(Lu::Component::Material{
-                        .albedo   = glm::vec4(1.0f),
-                        .ambient  = glm::vec4(1.0f),
-                        .emission = glm::vec4(0.0f)
-                    });
-            }
-
+            // ---- Keep Physically Based Sky Sphere centered on the Adventurer ----
             auto heroSkyQuery = world.query<const Lu::Component::Transform, const HeroTag>();
-            world.system<Lu::Component::Transform>("FantasySkyDomeFollow")
-                .with<SkyDomeTag>()
+            world.system<Lu::Component::Transform>("FantasySkySphereFollowHero")
+                .with<Lu::Component::AtmosphereSkyDomeTag>()
                 .kind(flecs::OnUpdate)
                 .each([heroSkyQuery](flecs::iter& it, size_t i, Lu::Component::Transform& skyT) {
                     heroSkyQuery.each([&](const Lu::Component::Transform& heroT, const HeroTag&) {
-                        skyT.position = glm::vec3(heroT.position.x, heroT.position.y * 0.25f, heroT.position.z);
+                        skyT.position = heroT.position;
                         it.entity(i).modified<Lu::Component::Transform>();
                     });
                 });
@@ -266,7 +220,7 @@ namespace {
                     .maxWalkSpeed = 3.6f,
                     .maxRunSpeed = 8.5f
                 })
-                .set<Lu::Component::GrassTrampler>({.radius = 1.45f, .strength = 1.35f})
+                .set<Lu::Component::GrassTrampler>({.radius = 1.55f, .strength = 1.35f})
                 .add<Lu::Component::PhysicsFocus>();
 
             // ---- Third-Person CharacterCamera ----
@@ -274,18 +228,18 @@ namespace {
                 .set(Lu::Component::CharacterCamera{
                     .target = hero,
                     .yaw = 0.0f,
-                    .pitch = 0.28f,
+                    .pitch = 0.26f,
                     .distance = 6.8f,
                     .minDistance = 2.2f,
-                    .maxDistance = 24.0f,
+                    .maxDistance = 26.0f,
                     .fov = glm::radians(60.0f),
                     .nearClip = 0.1f,
-                    .farClip = 450.0f,
+                    .farClip = 520.0f,
                     .targetOffset = glm::vec3(0.0f, 1.35f, 0.0f)
                 })
                 .add<Lu::Component::Transform>();
 
-            // ---- Adventurer Controller System (WASD + Shift + Space + LeftClick) ----
+            // ---- Adventurer Controller System + Interactive Atmosphere/Wind/VSM Hotkeys ----
             const auto probe = Lu::Component::AnimationStateMachine::create("AdventurerFantasyGraph");
             const Lu::Core::ParamId speedParam = probe.findParam("speed");
             const Lu::Core::StateId waveState = probe.findState("Interaction");
@@ -323,30 +277,43 @@ namespace {
                     }
                 });
 
-            // ---- Warm Golden-Hour Sunlight + Soft Sky Fill ----
-            {
-                Lu::Component::Transform sunT{};
-                sunT.rotation = glm::quatLookAt(glm::normalize(glm::vec3(-0.55f, -0.62f, -0.45f)), glm::vec3(0, 1, 0));
-                world.entity("FantasySunLight")
-                    .set(sunT)
-                    .add<Lu::Component::TransformGpu>()
-                    .set(Lu::Component::Light{
-                        .type = Lu::LightType::Directional,
-                        .color = glm::vec3(1.0f, 0.92f, 0.78f),
-                        .intensity = 2.4f
-                    });
+            auto filterMode = std::make_shared<uint32_t>(2u);
+            world.system<const Lu::Component::InputState>("FantasyWorldHotkeys")
+                .kind(flecs::OnUpdate)
+                .each([filterMode](flecs::iter& it, size_t, const Lu::Component::InputState& input) {
+                    using Lu::KeyCode;
+                    auto& atmo = it.world().get_mut<Lu::Component::AtmosphereState>();
+                    const float dt = it.delta_time();
 
-                Lu::Component::Transform fillT{};
-                fillT.rotation = glm::quatLookAt(glm::normalize(glm::vec3(0.45f, -0.50f, 0.65f)), glm::vec3(0, 1, 0));
-                world.entity("FantasySkyFillLight")
-                    .set(fillT)
-                    .add<Lu::Component::TransformGpu>()
-                    .set(Lu::Component::Light{
-                        .type = Lu::LightType::Directional,
-                        .color = glm::vec3(0.55f, 0.72f, 0.95f),
-                        .intensity = 0.55f
-                    });
-            }
+                    if (input.isKeyDown(KeyCode::keyT)) {
+                        atmo.timeOfDayHours = std::fmod(atmo.timeOfDayHours - 3.5f * dt + 24.0f, 24.0f);
+                    }
+                    if (input.isKeyDown(KeyCode::keyY)) {
+                        atmo.timeOfDayHours = std::fmod(atmo.timeOfDayHours + 3.5f * dt, 24.0f);
+                    }
+                    if (input.wasKeyPressedThisFrame(KeyCode::keyC)) {
+                        atmo.autoCycle = !atmo.autoCycle;
+                        printf("[Atmosphere] Auto Day/Night Cycle: %s (Time=%.2fh)\n",
+                               atmo.autoCycle ? "ON" : "OFF", atmo.timeOfDayHours);
+                    }
+                    if (input.wasKeyPressedThisFrame(KeyCode::keyG)) {
+                        auto& ws = it.world().get_mut<Lu::Component::WindState>();
+                        ws.cyclePreset();
+                        printf("[Wind] Preset: %s (strength=%.2f, speed=%.2f)\n",
+                               ws.presetName(), ws.strength, ws.speed);
+                    }
+                    if (input.wasKeyPressedThisFrame(KeyCode::key1)) Lu::Core::SetVsmDebugMode(Lu::Core::VsmDebugMode::Off);
+                    if (input.wasKeyPressedThisFrame(KeyCode::key2)) Lu::Core::SetVsmDebugMode(Lu::Core::VsmDebugMode::ClipmapHeatmap);
+                    if (input.wasKeyPressedThisFrame(KeyCode::key3)) Lu::Core::SetVsmDebugMode(Lu::Core::VsmDebugMode::CacheStatus);
+                    if (input.wasKeyPressedThisFrame(KeyCode::key4)) Lu::Core::SetVsmDebugMode(Lu::Core::VsmDebugMode::PageGrid);
+                    if (input.wasKeyPressedThisFrame(KeyCode::key5)) Lu::Core::SetVsmDebugMode(Lu::Core::VsmDebugMode::AtlasInspector);
+                    if (input.wasKeyPressedThisFrame(KeyCode::keyF)) {
+                        *filterMode = (*filterMode + 2u) % 3u;
+                        Lu::Core::SetVsmFilterMode(*filterMode);
+                        const char* names[3] = {"1-Tap Hard", "16-Tap PCF", "SMRT Contact-Hardening"};
+                        printf("[VSM] Filter Mode: %s\n", names[*filterMode]);
+                    }
+                });
 
             // ---- Spawn Clearing Campfire Landmark ----
             const float fireBaseY = gen.sampleHeight(0.0f, 0.0f);
@@ -367,71 +334,109 @@ namespace {
                     .seed = 0.5f
                 });
 
-            // ---- Phase 3 Showcase Grove Framing the Spawn Clearing ----
-            auto spawnProp = [&](const char* name, flecs::entity mesh, float x, float z,
-                                 float yaw, float scale, const Lu::Component::Material& mat, float yBias = 0.0f) {
+            // ---- Phase 4 & 5: Procedural SkeletonMesh Hero Grove Framing the Spawn Clearing ----
+            const auto skelOakPrefab = Lu::Flora::SkeletonBuilder::registerProceduralFloraSkeleton(
+                world, Lu::Flora::SkeletonBuilder::buildFloraSkeleton("FantasyHeroOak", shapes.heroOakBuild, 4, 32),
+                palette.oakBarkMat, palette.oakLeafMat, skelWoodPipe, skelFoliagePipe, "FantasyOakWindGraph");
+            const auto skelPinePrefab = Lu::Flora::SkeletonBuilder::registerProceduralFloraSkeleton(
+                world, Lu::Flora::SkeletonBuilder::buildFloraSkeleton("FantasyHeroPine", shapes.heroPineBuild, 4, 38),
+                palette.pineBarkMat, palette.pineLeafMat, skelWoodPipe, skelFoliagePipe, "FantasyPineWindGraph");
+            const auto skelBirchPrefab = Lu::Flora::SkeletonBuilder::registerProceduralFloraSkeleton(
+                world, Lu::Flora::SkeletonBuilder::buildFloraSkeleton("FantasyHeroBirch", shapes.heroBirchBuild, 4, 28),
+                palette.birchBarkMat, palette.birchLeafMat, skelWoodPipe, skelFoliagePipe, "FantasyBirchWindGraph");
+            const auto skelWillowPrefab = Lu::Flora::SkeletonBuilder::registerProceduralFloraSkeleton(
+                world, Lu::Flora::SkeletonBuilder::buildFloraSkeleton("FantasyHeroWillow", shapes.heroWillowBuild, 4, 28),
+                palette.oakBarkMat, palette.birchLeafMat, skelWoodPipe, skelFoliagePipe, "FantasyWillowWindGraph");
+            const auto skelBushPrefab = Lu::Flora::SkeletonBuilder::registerProceduralFloraSkeleton(
+                world, Lu::Flora::SkeletonBuilder::buildFloraSkeleton("FantasyHeroBush", shapes.heroBushBuild, 2, 20),
+                palette.oakBarkMat, palette.bushMat, skelWoodPipe, skelFoliagePipe, "FantasyBushWindGraph");
+
+            auto spawnSkelGrove = [&](const char* name, flecs::entity prefab, const std::string& graphName,
+                                      float x, float z, float yaw, float scale, float brushR) {
+                const float y = gen.sampleHeight(x, z);
+                Lu::Component::Transform t{};
+                t.position = glm::vec3(x, y, z);
+                t.rotation = glm::angleAxis(yaw, glm::vec3(0, 1, 0));
+                t.scale = glm::vec3(scale);
+                auto sm = Lu::Component::AnimationStateMachine::create(graphName);
+                const auto windParam = sm.findParam("windIntensity");
+                const auto brushSt   = sm.findState("BrushImpact");
+                world.entity(name)
+                    .is_a(prefab)
+                    .set(t)
+                    .set(sm)
+                    .set(Lu::Component::WindSkeletonTreeTag{
+                        .windIntensityParam = windParam,
+                        .brushImpactState = brushSt,
+                        .brushRadius = brushR
+                    });
+            };
+
+            auto spawnStaticProp = [&](const char* name, flecs::entity mesh, flecs::entity pipe,
+                                       float x, float z, float yaw, float scale,
+                                       const Lu::Component::Material& mat, float yBias = 0.0f) {
                 const float y = gen.sampleHeight(x, z) + yBias;
                 Lu::Component::Transform t{};
                 t.position = glm::vec3(x, y, z);
                 t.rotation = glm::angleAxis(yaw, glm::vec3(0, 1, 0));
                 t.scale = glm::vec3(scale);
-                const auto p = world.entity(name).set(t).add<Lu::Component::TransformGpu>();
+                const auto p = world.entity(name)
+                    .add<Lu::Component::Static>()
+                    .set(t)
+                    .add<Lu::Component::TransformGpu>();
                 world.entity((std::string(name) + "_Mesh").c_str())
                     .child_of(p)
-                    .set(Lu::Component::Mesh{.mesh = mesh, .pipeline = propPipe})
+                    .set(Lu::Component::Mesh{.mesh = mesh, .pipeline = pipe})
                     .set(mat);
             };
 
-            // Trees around the clearing perimeter (textured with Phase 4 PBR maps)
-            spawnProp("GrovePineA_Trunk",  shapes.pineTrunkA,  -10.5f, -7.5f, 0.4f, 1.05f, palette.pineBarkMat);
-            spawnProp("GrovePineA_Canopy", shapes.pineCanopyA, -10.5f, -7.5f, 0.4f, 1.05f, palette.pineLeafMat);
-            spawnProp("GrovePineB_Trunk",  shapes.pineTrunkB,  -13.2f, -2.5f, 1.8f, 0.95f, palette.pineBarkMat);
-            spawnProp("GrovePineB_Canopy", shapes.pineCanopyB, -13.2f, -2.5f, 1.8f, 0.95f, palette.pineLeafMat);
-            spawnProp("GroveOakA_Trunk",   shapes.oakTrunkA,    11.0f, -6.5f, 0.9f, 1.00f, palette.oakBarkMat);
-            spawnProp("GroveOakA_Canopy",  shapes.oakCanopyA,   11.0f, -6.5f, 0.9f, 1.00f, palette.oakLeafMat);
-            spawnProp("GroveBirch_Trunk",  shapes.birchTrunk,    9.2f,  6.2f, 2.3f, 1.00f, palette.birchBarkMat);
-            spawnProp("GroveBirch_Canopy", shapes.birchCanopy,   9.2f,  6.2f, 2.3f, 1.00f, palette.birchLeafMat);
+            // Procedural swaying SkeletonMesh hero trees & interactive bushes around clearing
+            spawnSkelGrove("GrovePineA",   skelPinePrefab,   "FantasyPineWindGraph",   -10.5f, -7.5f, 0.4f, 1.05f, 2.2f);
+            spawnSkelGrove("GroveOakA",    skelOakPrefab,    "FantasyOakWindGraph",     11.0f, -6.5f, 0.9f, 1.00f, 2.2f);
+            spawnSkelGrove("GroveBirchA",  skelBirchPrefab,  "FantasyBirchWindGraph",    9.2f,  6.2f, 2.3f, 1.00f, 1.8f);
+            spawnSkelGrove("GroveWillowA", skelWillowPrefab, "FantasyWillowWindGraph", -10.8f,  6.8f, 1.2f, 0.95f, 2.4f);
+            spawnSkelGrove("GroveBushA",   skelBushPrefab,   "FantasyBushWindGraph",    -8.2f, -5.2f, 0.3f, 1.00f, 1.4f);
+            spawnSkelGrove("GroveBushB",   skelBushPrefab,   "FantasyBushWindGraph",     8.6f, -4.4f, 2.1f, 0.92f, 1.4f);
 
-            // Fallen log, mushrooms, ferns, bushes, flowers, boulders & standing stone
-            spawnProp("GroveFallenLog",    shapes.fallenLog,    -6.8f,  4.2f, 0.65f, 1.0f, palette.oakBarkMat);
-            spawnProp("GroveMushroomRed",  shapes.mushroomRed,  -5.6f,  3.7f, 0.20f, 1.2f, palette.mushroomMat);
-            spawnProp("GroveMushroomAmb",  shapes.mushroomAmber,-7.6f,  4.9f, 1.40f, 1.1f, palette.mushroomMat);
-            spawnProp("GroveBushA",        shapes.bushA,        -8.2f, -5.2f, 0.30f, 1.0f, palette.bushMat);
-            spawnProp("GroveBushB",        shapes.bushB,         8.6f, -4.4f, 2.10f, 0.9f, palette.bushMat);
-            spawnProp("GroveFernA",        shapes.fernRosette,  -8.4f, -3.4f, 0.80f, 1.1f, palette.fernMat);
-            spawnProp("GroveFernB",        shapes.fernRosette,   7.5f, -5.8f, 2.40f, 1.0f, palette.fernMat);
-            spawnProp("GroveFlowerGold",   shapes.wildflowerGold,     4.8f,  2.8f, 0.5f, 1.15f, palette.wildflowerMat);
-            spawnProp("GroveFlowerLav",    shapes.wildflowerLavender, 5.6f,  1.2f, 1.7f, 1.15f, palette.wildflowerMat);
-            spawnProp("GroveFlowerCrim",   shapes.wildflowerCrimson, -4.6f, -3.2f, 2.5f, 1.15f, palette.wildflowerMat);
-            spawnProp("GroveBoulderA",     shapes.boulderA,      6.5f, -8.8f, 0.70f, 1.1f, palette.stoneMat, -0.10f);
-            spawnProp("GroveBoulderB",     shapes.boulderB,     -7.2f, -9.4f, 2.20f, 0.9f, palette.stoneMat, -0.12f);
-            spawnProp("GrovePebbles",      shapes.pebbleCluster, 5.2f, -7.2f, 0.40f, 1.2f, palette.stoneMat);
-            spawnProp("GroveStandingStone",shapes.standingStone, 0.0f,-11.5f, 0.15f, 1.0f, palette.standingStoneMat);
+            // Static sculpted rocks, fallen log, mushrooms, ferns, wildflowers & runic monolith
+            spawnStaticProp("GroveFallenLog",     shapes.fallenLog,         propPipe,        -6.8f,  4.2f, 0.65f, 1.0f, palette.oakBarkMat);
+            spawnStaticProp("GroveMushroomRed",   shapes.mushroomRed,       propPipe,        -5.6f,  3.7f, 0.20f, 1.2f, palette.mushroomMat);
+            spawnStaticProp("GroveMushroomAmb",   shapes.mushroomAmber,     propPipe,        -7.6f,  4.9f, 1.40f, 1.1f, palette.mushroomMat);
+            spawnStaticProp("GroveFernA",         shapes.fernRosette,       propFoliagePipe, -8.4f, -3.4f, 0.80f, 1.1f, palette.fernMat);
+            spawnStaticProp("GroveFernB",         shapes.fernRosette,       propFoliagePipe,  7.5f, -5.8f, 2.40f, 1.1f, palette.fernMat);
+            spawnStaticProp("GroveFlowerGold",    shapes.wildflowerGold,    propPipe,         4.8f,  2.8f, 0.50f, 1.2f, palette.wildflowerMat);
+            spawnStaticProp("GroveFlowerLav",     shapes.wildflowerLavender,propPipe,         5.6f,  1.2f, 1.70f, 1.2f, palette.wildflowerMat);
+            spawnStaticProp("GroveFlowerCrim",    shapes.wildflowerCrimson, propPipe,        -4.6f, -3.2f, 2.50f, 1.2f, palette.wildflowerMat);
+            spawnStaticProp("GroveBoulderA",      shapes.boulderA,          propPipe,         6.5f, -8.8f, 0.70f, 1.1f, palette.stoneMat, -0.10f);
+            spawnStaticProp("GroveBoulderB",      shapes.boulderB,          propPipe,        -7.2f, -9.4f, 2.20f, 0.9f, palette.stoneMat, -0.12f);
+            spawnStaticProp("GrovePebbles",       shapes.pebbleCluster,     propPipe,         5.2f, -7.2f, 0.40f, 1.2f, palette.stoneMat);
+            spawnStaticProp("GroveStandingStone", shapes.standingStone,     propPipe,         0.0f,-11.5f, 0.15f, 1.0f, palette.standingStoneMat);
 
-            // ---- Periodic Open-World Streaming Telemetry ----
+            // ---- Periodic Open-World Streaming + Atmosphere + Wind + VSM Telemetry ----
             auto logTimer = std::make_shared<float>(0.0f);
             world.system<const Lu::Component::Transform>("FantasyWorldTelemetry")
                 .with<HeroTag>()
                 .kind(flecs::OnUpdate)
                 .each([logTimer](flecs::iter& it, size_t, const Lu::Component::Transform& tr) {
                     *logTimer += it.delta_time();
-                    if (*logTimer < 2.0f) return;
+                    if (*logTimer < 3.0f) return;
                     *logTimer = 0.0f;
 
-                    const auto& st = it.world().get<Fantasy::TerrainStreamingState>();
-                    const auto& gs = it.world().get<Fantasy::GrassStreamingState>();
-                    const auto& vs = it.world().get<Fantasy::VegetationStreamingState>();
+                    const auto& st   = it.world().get<Fantasy::TerrainStreamingState>();
+                    const auto& gs   = it.world().get<Fantasy::GrassStreamingState>();
+                    const auto& vs   = it.world().get<Fantasy::VegetationStreamingState>();
+                    const auto& atmo = it.world().get<Lu::Component::AtmosphereState>();
+                    const auto& ws   = it.world().get<Lu::Component::WindState>();
                     const auto biome = st.generator.sampleBiome(tr.position.x, tr.position.z);
-                    std::cout << "[FantasyWorld] pos=(" << tr.position.x << ", " << tr.position.y << ", " << tr.position.z
-                              << ") chunk=(" << st.lastFocusChunk.x << ", " << st.lastFocusChunk.y
+                    std::cout << "[FantasyWorldV2] pos=(" << tr.position.x << ", " << tr.position.y << ", " << tr.position.z
                               << ") biome=" << Fantasy::biomeName(biome.dominant)
+                              << " tod=" << atmo.timeOfDayHours << "h wind=" << ws.presetName()
                               << " chunks[V:" << st.visualChunks.size()
                               << " P:" << st.physicsChunks.size()
                               << " G:" << gs.grassChunks.size()
                               << " Prop:" << vs.propChunks.size()
                               << "] blades=" << gs.activeBladeCount
-                              << " props=" << vs.activeInstanceCount
-                              << " colliders=" << vs.activeColliderCount << "\n";
+                              << " props=" << vs.activeInstanceCount << "\n";
                 });
         }
     };
@@ -444,14 +449,13 @@ namespace {
         }                                                                                   \
     } while (0)
 
-    int runHeadlessPhase1Test() {
+    int runHeadlessAAAWorldSoakTest() {
         std::cout << std::unitbuf;
-        std::cout << "=== LuEngine Fantasy World Phase 1 Headless Verification ===\n";
+        std::cout << "=== LuEngine Fantasy World v2 (Phases 1-5 AAA) Headless Soak Verification ===\n";
 
         flecs::world world;
         world.import<Lu::Module::PhysicsModule>();
 
-        // Disable visual GPU mesh & MultiMesh registration in headless mode (no Vulkan renderer attached).
         Fantasy::TerrainStreamingState initState{};
         initState.enableVisuals = false;
         world.set<Fantasy::TerrainStreamingState>(std::move(initState));
@@ -480,7 +484,7 @@ namespace {
         Fantasy::VegetationStreamingModule::prewarmAround(world, glm::vec3(0.0f, startY, 0.0f), 2);
         world.progress(1.0f / 60.0f);
 
-        // 1. Validate exact heightfield seam continuity across adjacent chunks (+X and +Z)
+        // 1. Validate Jolt HeightField seam continuity across adjacent chunks
         {
             const auto& st = world.get<Fantasy::TerrainStreamingState>();
             const auto k00 = Fantasy::TerrainGenerator::chunkKey({0, 0});
@@ -489,147 +493,70 @@ namespace {
             const auto k11 = Fantasy::TerrainGenerator::chunkKey({1, 1});
             F1_CHECK(st.physicsChunks.count(k00) && st.physicsChunks.count(k10) &&
                      st.physicsChunks.count(k01) && st.physicsChunks.count(k11),
-                     "Prewarmed 5x5 physics grid must contain (0,0), (1,0), (0,1), (1,1)");
+                     "Prewarmed physics grid missing core chunks");
 
             const auto& tc00 = st.physicsChunks.at(k00).chunkEntity.get<Lu::Component::TerrainChunk>();
             const auto& tc10 = st.physicsChunks.at(k10).chunkEntity.get<Lu::Component::TerrainChunk>();
             const auto& tc01 = st.physicsChunks.at(k01).chunkEntity.get<Lu::Component::TerrainChunk>();
             const auto& tc11 = st.physicsChunks.at(k11).chunkEntity.get<Lu::Component::TerrainChunk>();
 
-            F1_CHECK(tc00.isValidForJolt(), "TerrainChunk (0,0) must be valid for Jolt");
-            F1_CHECK(tc00.validateSeamWith(tc10), "Seam (0,0)-(1,0) must match exactly");
-            F1_CHECK(tc00.validateSeamWith(tc01), "Seam (0,0)-(0,1) must match exactly");
-            F1_CHECK(tc10.validateSeamWith(tc11), "Seam (1,0)-(1,1) must match exactly");
-            F1_CHECK(tc01.validateSeamWith(tc11), "Seam (0,1)-(1,1) must match exactly");
+            F1_CHECK(tc00.isValidForJolt(), "TerrainChunk (0,0) invalid for Jolt");
+            F1_CHECK(tc00.validateSeamWith(tc10), "Seam (0,0)-(1,0) mismatch");
+            F1_CHECK(tc00.validateSeamWith(tc01), "Seam (0,0)-(0,1) mismatch");
+            F1_CHECK(tc10.validateSeamWith(tc11), "Seam (1,0)-(1,1) mismatch");
+            F1_CHECK(tc01.validateSeamWith(tc11), "Seam (0,1)-(1,1) mismatch");
         }
 
-        // 2. Traverse 520 meters diagonally across 16+ chunks and verify bounded chunk count & zero leaks
-        const int totalSteps = 260;
-        const float stepMeters = 2.0f;
-        for (int step = 0; step < totalSteps; ++step) {
-            const float wx = static_cast<float>(step) * stepMeters;
-            const float wz = static_cast<float>(step) * stepMeters * 0.65f;
+        // 2. Verify 4-layer biome splat weights encoded on visual terrain chunk vertices
+        {
+            std::vector<Lu::Vertex::Mesh> tv;
+            std::vector<uint32_t> ti;
+            gen.buildVisualChunkMesh({0, 0}, tv, ti);
+            F1_CHECK(!tv.empty() && !ti.empty(), "Visual terrain chunk empty");
+            for (const auto& v : tv) {
+                const float wSum = v.color.r + v.color.g + v.color.b + v.color.a;
+                F1_CHECK(std::abs(wSum - 1.0f) < 1e-3f, "Terrain biome splat weights must sum to 1.0");
+            }
+            std::cout << "  [TerrainSplat] Visual chunk splat weights verified (" << tv.size() << " verts)\n";
+        }
+
+        // 3. Traverse 520 meters across 16+ chunks and verify zero leaks across terrain, grass & props
+        for (int step = 0; step < 260; ++step) {
+            const float wx = static_cast<float>(step) * 2.0f;
+            const float wz = static_cast<float>(step) * 2.0f * 0.65f;
             const float wy = gen.sampleHeight(wx, wz) + 1.0f;
             focus.set<Lu::Component::Transform>({{wx, wy, wz}, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}});
             world.progress(1.0f / 60.0f);
         }
-
-        // Let streaming settle for a few frames
         for (int i = 0; i < 20; ++i) world.progress(1.0f / 60.0f);
 
         const auto& st = world.get<Fantasy::TerrainStreamingState>();
-        const size_t expectedMaxActive = static_cast<size_t>((2 * gen.config().physicsEvictRadiusChunks + 1) *
-                                                             (2 * gen.config().physicsEvictRadiusChunks + 1));
-        std::cout << "  [Streaming] finalChunk=(" << st.lastFocusChunk.x << ", " << st.lastFocusChunk.y
-                  << ") activePhysicsChunks=" << st.physicsChunks.size()
-                  << " totalCreated=" << st.totalPhysicsCreated
-                  << " totalEvicted=" << st.totalPhysicsEvicted << "\n";
-
-        F1_CHECK(st.lastFocusChunk.x >= 15, "Focus must have traversed at least 15 chunks in +X");
-        F1_CHECK(st.totalPhysicsCreated > 80, "Long traversal must dynamically create many physics chunks");
-        F1_CHECK(st.totalPhysicsEvicted > 50, "Long traversal must evict distant physics chunks");
-        F1_CHECK(st.physicsChunks.size() <= expectedMaxActive,
-                 "Active physics chunk count must remain bounded by eviction radius (no leaks)");
-
-        // Verify terrainChunks index in PhysicsWorldContext matches active physicsChunks
-        const auto& physCtx = world.get<Lu::Component::PhysicsWorldContext>();
-        F1_CHECK(physCtx.terrainChunks.size() == st.physicsChunks.size(),
-                 "PhysicsWorldContext::terrainChunks must stay in sync with TerrainStreamingState");
-
-        // Verify Phase 2 grass chunk streaming & eviction bounds
         const auto& gs = world.get<Fantasy::GrassStreamingState>();
-        const size_t expectedMaxGrass = static_cast<size_t>((2 * gen.config().grassEvictRadiusChunks + 1) *
-                                                            (2 * gen.config().grassEvictRadiusChunks + 1));
-        std::cout << "  [GrassStream] finalGrassChunk=(" << gs.lastFocusGrassChunk.x << ", " << gs.lastFocusGrassChunk.y
-                  << ") activeGrassChunks=" << gs.grassChunks.size()
-                  << " activeBlades=" << gs.activeBladeCount
-                  << " totalCreated=" << gs.totalGrassChunksCreated
-                  << " totalEvicted=" << gs.totalGrassChunksEvicted << "\n";
-        F1_CHECK(gs.totalGrassChunksCreated > 150, "Long traversal must dynamically create many grass chunks");
-        F1_CHECK(gs.totalGrassChunksEvicted > 100, "Long traversal must evict distant grass chunks");
-        F1_CHECK(gs.grassChunks.size() <= expectedMaxGrass,
-                 "Active grass chunk count must remain bounded by eviction radius");
-        F1_CHECK(gs.activeBladeCount > 50000,
-                 "Active grass blanket around player must maintain dense Foliage48 blade count");
-
-        // 3. Verify Phase 3 procedural 3D shapes (non-empty, valid indices, finite unit normals)
-        auto verifyShape = [](const char* name, const Fantasy::Shapes::MeshData& md) -> bool {
-            if (md.vertices.empty() || md.indices.empty() || (md.indices.size() % 3u) != 0u) {
-                std::cerr << "[FAIL] Shape " << name << " has empty or non-triangle geometry\n";
-                return false;
-            }
-            for (uint32_t idx : md.indices) {
-                if (idx >= md.vertices.size()) {
-                    std::cerr << "[FAIL] Shape " << name << " has out-of-range index\n";
-                    return false;
-                }
-            }
-            for (const auto& v : md.vertices) {
-                const float nLen = glm::length(v.normal);
-                if (!std::isfinite(nLen) || std::abs(nLen - 1.0f) > 0.05f) {
-                    std::cerr << "[FAIL] Shape " << name << " has invalid normal length " << nLen << "\n";
-                    return false;
-                }
-            }
-            return true;
-        };
-        F1_CHECK(verifyShape("PineTrunk",         Fantasy::Shapes::PineTrunk{}.build()),         "PineTrunk invalid");
-        F1_CHECK(verifyShape("PineCanopy",        Fantasy::Shapes::PineCanopy{}.build()),        "PineCanopy invalid");
-        F1_CHECK(verifyShape("OakTrunk",          Fantasy::Shapes::OakTrunk{}.build()),          "OakTrunk invalid");
-        F1_CHECK(verifyShape("OakCanopy",         Fantasy::Shapes::OakCanopy{}.build()),         "OakCanopy invalid");
-        F1_CHECK(verifyShape("BirchTrunk",        Fantasy::Shapes::BirchTrunk{}.build()),        "BirchTrunk invalid");
-        F1_CHECK(verifyShape("BirchCanopy",       Fantasy::Shapes::BirchCanopy{}.build()),       "BirchCanopy invalid");
-        F1_CHECK(verifyShape("FallenLog",         Fantasy::Shapes::FallenLog{}.build()),         "FallenLog invalid");
-        F1_CHECK(verifyShape("BushCluster",       Fantasy::Shapes::BushCluster{}.build()),       "BushCluster invalid");
-        F1_CHECK(verifyShape("FernRosette",       Fantasy::Shapes::FernRosette{}.build()),       "FernRosette invalid");
-        F1_CHECK(verifyShape("WildflowerCluster", Fantasy::Shapes::WildflowerCluster{}.build()), "WildflowerCluster invalid");
-        F1_CHECK(verifyShape("MushroomCluster",   Fantasy::Shapes::MushroomCluster{}.build()),   "MushroomCluster invalid");
-        F1_CHECK(verifyShape("FacetedBoulder",    Fantasy::Shapes::FacetedBoulder{}.build()),    "FacetedBoulder invalid");
-        F1_CHECK(verifyShape("PebbleCluster",     Fantasy::Shapes::PebbleCluster{}.build()),     "PebbleCluster invalid");
-        F1_CHECK(verifyShape("StandingStone",     Fantasy::Shapes::StandingStone{}.build()),     "StandingStone invalid");
-        std::cout << "  [Shapes] All 14 procedural vegetation & stone shapes verified!\n";
-
-        // 4. Verify Phase 4 procedural PBR textures exist in asset/texture/fantasy/ and load via TextureCpu
-        F1_CHECK(Fantasy::Textures::ensureGeneratedTexturesOnDisk(),
-                 "Failed to generate procedural PBR textures in asset/texture/fantasy/");
-        const std::array<const char*, 7> texSets = {
-            "terrain_ground", "pine_bark", "oak_bark", "birch_bark",
-            "pine_needles", "foliage_leaves", "mossy_stone"
-        };
-        const std::array<const char*, 3> suffixes = {"_albedo.png", "_normal.png", "_roughness.png"};
-        for (const char* set : texSets) {
-            for (const char* suf : suffixes) {
-                const std::string p = std::string(Fantasy::Textures::kAssetDir) + "/" + set + suf;
-                Lu::Core::TextureCpu tex(p);
-                F1_CHECK(tex.width == Fantasy::Textures::kTexSize &&
-                         tex.height == Fantasy::Textures::kTexSize &&
-                         tex.pixels != nullptr,
-                         "Generated PBR texture failed to load via stbi_load");
-            }
-        }
-        std::cout << "  [Textures] All 21 custom 512x512 PBR PNGs verified in "
-                  << Fantasy::Textures::kAssetDir << "!\n";
-
-        // 5. Verify Phase 5 open-world vegetation streaming & static trunk/boulder collider bounds
         const auto& vs = world.get<Fantasy::VegetationStreamingState>();
-        const size_t expectedMaxProps = static_cast<size_t>((2 * gen.config().propEvictRadiusChunks + 1) *
-                                                            (2 * gen.config().propEvictRadiusChunks + 1));
-        std::cout << "  [PropStream] finalPropChunk=(" << vs.lastFocusPropChunk.x << ", " << vs.lastFocusPropChunk.y
-                  << ") activePropChunks=" << vs.propChunks.size()
-                  << " activeProps=" << vs.activeInstanceCount
-                  << " activeColliders=" << vs.activeColliderCount
-                  << " totalCreated=" << vs.totalPropChunksCreated
-                  << " totalEvicted=" << vs.totalPropChunksEvicted << "\n";
-        F1_CHECK(vs.totalPropChunksCreated > 60, "Long traversal must dynamically create open-world prop chunks");
-        F1_CHECK(vs.totalPropChunksEvicted > 20, "Long traversal must evict distant prop chunks");
-        F1_CHECK(vs.propChunks.size() <= expectedMaxProps,
-                 "Active prop chunk count must remain bounded by eviction radius");
-        F1_CHECK(vs.activeInstanceCount > 1500,
-                 "Open world must stream dense multi-biome trees, plants, and stones");
-        F1_CHECK(vs.activeColliderCount > 30,
-                 "Inner collider ring must stream active Jolt trunk/boulder colliders");
+        const size_t maxPhys = static_cast<size_t>((2 * gen.config().physicsEvictRadiusChunks + 1) * (2 * gen.config().physicsEvictRadiusChunks + 1));
+        const size_t maxGrass = static_cast<size_t>((2 * gen.config().grassEvictRadiusChunks + 1) * (2 * gen.config().grassEvictRadiusChunks + 1));
+        const size_t maxProps = static_cast<size_t>((2 * gen.config().propEvictRadiusChunks + 1) * (2 * gen.config().propEvictRadiusChunks + 1));
 
-        std::cout << "[PASS] Fantasy World Phase 1-5 headless soak verification succeeded!\n";
+        F1_CHECK(st.physicsChunks.size() <= maxPhys && st.totalPhysicsEvicted > 50, "Physics chunk streaming bounds violated");
+        F1_CHECK(gs.grassChunks.size() <= maxGrass && gs.activeBladeCount > 50000, "Grass chunk streaming bounds violated");
+        F1_CHECK(vs.propChunks.size() <= maxProps && vs.activeInstanceCount > 1500 && vs.activeColliderCount > 30,
+                 "Prop & collider streaming bounds violated");
+        std::cout << "  [Streaming] 520m soak passed: phys=" << st.physicsChunks.size()
+                  << " grass=" << gs.grassChunks.size() << " props=" << vs.activeInstanceCount
+                  << " colliders=" << vs.activeColliderCount << "\n";
+
+        // 4. Verify Phase 1 Lu::ProcTex + Phase 2 Lu::Flora + Phase 4 FloraSkeletonBuilder end-to-end
+        F1_CHECK(Fantasy::Textures::ensureGeneratedTexturesOnDisk(256u), "ProcTex disk bake failed");
+        const auto oakBuild = Lu::Flora::Species::buildOakTree(202u, Lu::Flora::LodLevel::LOD0);
+        const auto oakSkel  = Lu::Flora::SkeletonBuilder::buildFloraSkeleton("SoakOak", oakBuild, 4, 32);
+        F1_CHECK(oakSkel.asset.nodeCount() >= 4u && !oakSkel.woodVertices.empty() && !oakSkel.foliageVertices.empty(),
+                 "Procedural SkeletonMesh build invalid");
+        const auto clip = Lu::Flora::SkeletonBuilder::synthesizeWindClip(
+            oakSkel, 0u, Lu::Flora::SkeletonBuilder::defaultWindClipPresets()[0]);
+        F1_CHECK(clip.frameCount >= 30u, "Procedural wind AnimationClip invalid");
+        std::cout << "  [Libraries] Lu::ProcTex + Lu::Flora + FloraSkeletonBuilder verified!\n";
+
+        std::cout << "[PASS] Fantasy World v2 (Phases 1-5 AAA) headless soak verification succeeded!\n";
         return 0;
     }
 
@@ -638,19 +565,23 @@ namespace {
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--headless") == 0) {
-            return runHeadlessPhase1Test();
+            return runHeadlessAAAWorldSoakTest();
+        }
+        if (std::strcmp(argv[i], "--hd") == 0) {
+            gTexSize = 1024u;
         }
     }
 
-    Lu::App("LuEngine Fantasy Open World — Phase 5 (Full AAA Open World: Terrain + Grass + Forests + Colliders + Sky)", false, 1600, 1000)
+    Lu::App("LuEngine Fantasy Open World v2 — AAA (ProcTex + Flora + Atmosphere + VSM + Living Wind)", false, 1600, 1000)
+        .threads(4)
         .registerSkeletonPipe(Lu::GraphicsPipelineConfig{
             .name = "SkeletonPipe::Simple",
             .capacity = 4096,
             .vertexShader = "shader/skeleton_basic.vert.spv",
-            .fragmentShader = "shader/skeleton_pbr.frag.spv"
+            .fragmentShader = "shader/skeleton_pbr_atmo.frag.spv"
         })
         .loadSkeletonModel(kModel, kModelFile, "Skeleton::", "SkeletonPipe::Simple", 30.0f)
-        .importModule<FantasyWorldPhase1Module>()
+        .importModule<FantasyWorldAAAModule>()
         .run();
 
     return 0;

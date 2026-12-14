@@ -230,7 +230,7 @@ Bring the entire forest and understory to life using a **two-tier procedural ani
 
 ---
 
-### Phase 5: AAA `fantasy_world.cpp` Integration, Multi-Biome Terrain Splatting & Verification
+### Phase 5: AAA `fantasy_world.cpp` Integration, Multi-Biome Terrain Splatting & Verification `[DONE]`
 
 Unify all four preceding phases inside `examples/fantasy_world.cpp` and `examples/fantasy/*`, upgrading terrain rendering, open-world streaming, visual polish, and automated soak testing.
 

@@ -6,6 +6,7 @@
 #include "PhysicsModule.hpp"
 #include "component/Material.hpp"
 #include "component/Mesh.hpp"
+#include "component/Static.hpp"
 #include "component/Transform.hpp"
 #include "component/TransformGpu.hpp"
 #include "flecs.h"
@@ -154,6 +155,7 @@ namespace Fantasy {
 
             const std::string entName = visualEntityName(coord);
             const flecs::entity parent = world.entity(entName.c_str())
+                .add<Lu::Component::Static>()
                 .set(tr)
                 .add<Lu::Component::TransformGpu>();
 
@@ -238,10 +240,10 @@ namespace Fantasy {
 
             if (state.enableVisuals && !state.terrainPipe.is_valid()) {
                 state.terrainPipe = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
-                    .name = "MeshPipe::FantasyTerrain",
+                    .name = "MeshPipe::FantasyTerrainSplat",
                     .capacity = 512,
                     .vertexShader = "shader/mesh_basic.vert.spv",
-                    .fragmentShader = "shader/mesh_pbr.frag.spv"
+                    .fragmentShader = "shader/terrain_splat_pbr.frag.spv"
                 });
             }
 

@@ -266,14 +266,14 @@ namespace Fantasy {
                     const float y = sampleHeight(wx, wz);
                     const glm::vec3 n = sampleNormal(wx, wz);
                     const float slope = 1.0f - std::clamp(n.y, 0.0f, 1.0f);
-                    const glm::vec3 col = evaluateTerrainColor(wx, wz, y, slope);
+                    const glm::vec4 splat = evaluateTerrainSplatWeights(wx, wz, y, slope);
 
-                    // Seamless world-space tiled UVs (repeats every 3.5 meters) for crisp Phase 4 PBR ground detail
+                    // Seamless world-space tiled UVs (repeats every 3.5 meters)
                     const glm::vec2 uv(wx / 3.5f, wz / 3.5f);
                     outVerts.push_back(Lu::Vertex::Mesh{
                         {localX, y, localZ},
                         n,
-                        glm::vec4(col, 1.0f),
+                        splat,
                         uv
                     });
                 }
@@ -294,6 +294,29 @@ namespace Fantasy {
         }
 
     private:
+        // Evaluates normalized 4-layer biome splat weights (R=Meadow, G=Moss, B=Dirt, A=Rock)
+        // for shader/terrain_splat_pbr.frag.
+        glm::vec4 evaluateTerrainSplatWeights(float wx, float wz, float y, float slope) const {
+            const BiomeSample b = sampleBiome(wx, wz);
+            float wMeadow = b.meadow + b.oak * 0.55f;
+            float wMoss   = b.pine * 0.85f + b.mossy + b.oak * 0.45f;
+            float wDirt   = b.pine * 0.15f;
+            float wRock   = b.highland * 0.85f;
+
+            // Steep slopes & high elevations expose highland cliff rock
+            const float cliff = smoothstep(0.14f, 0.34f, slope);
+            const float highAlt = smoothstep(8.5f, 14.5f, y);
+            wRock += cliff * 1.4f + highAlt * 0.55f;
+
+            // Warm dirt floor inside spawn clearing
+            const float r = std::sqrt(wx * wx + wz * wz);
+            const float clearing = 1.0f - smoothstep(cfg_.spawnClearingRadius * 0.25f, cfg_.spawnClearingRadius * 0.78f, r);
+            wDirt += clearing * 1.15f;
+
+            const float sum = std::max(wMeadow + wMoss + wDirt + wRock, 1e-4f);
+            return glm::vec4(wMeadow / sum, wMoss / sum, wDirt / sum, wRock / sum);
+        }
+
         glm::vec3 evaluateTerrainColor(float wx, float wz, float y, float slope) const {
             const BiomeSample b = sampleBiome(wx, wz);
 
