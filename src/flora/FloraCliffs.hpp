@@ -57,11 +57,7 @@ namespace Flora {
         Bounds3D bounds{};
 
         // Surface query for Phase 4 climbing vines & ivy placement
-        struct SurfaceSample {
-            glm::vec3 position{0.0f};
-            glm::vec3 normal{0.0f, 1.0f, 0.0f};
-            float distance{0.0f};
-        };
+        using SurfaceSample = Lu::Flora::SurfaceSample;
 
         SurfaceSample queryNearestSurface(const glm::vec3& queryPt) const {
             SurfaceSample best{};

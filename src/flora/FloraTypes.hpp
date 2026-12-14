@@ -85,6 +85,13 @@ namespace Flora {
         float radius{0.0f};
     };
 
+    // Surface query sample shared between Phase 3 cliffs and Phase 4 climbing vines
+    struct SurfaceSample {
+        glm::vec3 position{0.0f};
+        glm::vec3 normal{0.0f, 1.0f, 0.0f};
+        float distance{0.0f};
+    };
+
     // Complete procedural flora output: separate wood (opaque bark) and foliage (alpha-cutout cards)
     // plus branch spine hierarchy & per-vertex skinning/wind hints for Phase 4.
     struct FloraBuildResult {

@@ -8,6 +8,8 @@ layout(location = 3) in float inRootAo;
 layout(location = 4) in vec3 inWorldPos;
 layout(location = 5) in float inGust;
 layout(location = 6) in float inMidrib;
+layout(location = 7) in vec3 inBladeTangent;
+layout(location = 8) in vec3 inShadingParams; // x = dewWetness, y = bladeTranslucency, z = sssStrength
 
 layout(location = 0) out vec4 outColor;
 
@@ -79,37 +81,59 @@ layout(set = 0, binding = 15) uniform sampler2D vsmDynamicAtlas;
 #define MAX_LIGHTS_PER_TILE 60u
 
 vec3 shadeFoliageLight(vec3 L, vec3 lightColor, float intensity,
-                       vec3 N, vec3 V, vec3 albedo, vec3 sssColor) {
+                       vec3 N, vec3 T, vec3 V, vec3 albedo, vec3 sssColor) {
     vec3 H = normalize(L + V);
     float ndl = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);
-    float spec = pow(max(dot(N, H), 0.0), 28.0) * (0.18 + 0.25 * inMidrib) * smoothstep(0.15, 0.85, inHeight01);
-    float sss = pow(max(dot(V, -L), 0.0), 3.5) * smoothstep(0.15, 1.0, inHeight01) * 0.55;
-    return (albedo * ndl * 0.95 + spec + sssColor * sss) * lightColor * intensity;
+
+    // Phase 5.4: Anisotropic specular sheen along blade midrib (Kajiya-Kay strand lobe)
+    // + optional morning dew/wetness sparkle
+    float dew = inShadingParams.x;
+    float translucency = inShadingParams.y;
+    float sssStrength = inShadingParams.z;
+
+    float tDotH = dot(T, H);
+    float sinTH = sqrt(max(1.0 - tDotH * tDotH, 0.0));
+    float anisoSheen = pow(sinTH, mix(24.0, 48.0, dew)) * (0.16 + 0.30 * inMidrib);
+    float dewSparkle = pow(max(dot(N, H), 0.0), 64.0) * dew * (0.35 + 0.65 * inMidrib);
+    float specMask = smoothstep(0.12, 0.88, inHeight01);
+    float spec = (anisoSheen + dewSparkle) * specMask;
+
+    // Phase 5.4: View-dependent backlit Subsurface Scattering (SSS) weighted by blade thickness
+    float backLit = pow(max(dot(V, -L), 0.0), 3.2);
+    float wrapBack = clamp(dot(-N, L) * 0.5 + 0.5, 0.0, 1.0);
+    float sss = (backLit * 0.78 + wrapBack * 0.22 * backLit)
+              * smoothstep(0.10, 0.95, inHeight01) * translucency * sssStrength;
+
+    return (albedo * ndl * 0.95 + vec3(spec) + sssColor * sss) * lightColor * intensity;
 }
 
 void main() {
     vec3 N = normalize(inWorldNormal);
     if (!gl_FrontFacing) N = -N;
+    vec3 T = normalize(inBladeTangent);
 
     vec3 V = normalize(camera.camPos.xyz - inWorldPos);
 
     float ao = mix(inRootAo, 1.0, smoothstep(0.0, 0.72, inHeight01));
     ao *= mix(1.0, 0.88, inGust * (1.0 - inHeight01));
 
-    vec3 rootTint = inColor * vec3(0.38, 0.52, 0.26);
-    vec3 tipTint  = inColor * vec3(1.18, 1.24, 0.68);
-    vec3 albedo = mix(rootTint, tipTint, smoothstep(0.0, 0.95, inHeight01));
-    albedo *= mix(0.92, 1.06, inMidrib);
+    // Phase 5.4: Macro ground color inheritance near blade roots for seamless terrain blending
+    float macroPatch = 0.5 + 0.5 * sin(inWorldPos.x * 0.14 + cos(inWorldPos.z * 0.13) * 1.4);
+    vec3 macroGround = mix(vec3(0.16, 0.22, 0.09), vec3(0.24, 0.28, 0.11), macroPatch);
+    vec3 rootTint = mix(macroGround, inColor * vec3(0.46, 0.58, 0.30), 0.55);
+    vec3 tipTint  = inColor * vec3(1.16, 1.22, 0.72);
+    vec3 albedo = mix(rootTint, tipTint, smoothstep(0.0, 0.92, inHeight01));
+    albedo *= mix(0.92, 1.08, inMidrib);
 
     vec3 skyAmbient = mix(vec3(0.08, 0.11, 0.06), vec3(0.18, 0.26, 0.30), N.y * 0.5 + 0.5);
-    vec3 sssColor = vec3(0.42, 0.62, 0.12);
+    vec3 sssColor = mix(vec3(0.40, 0.64, 0.14), albedo * vec3(1.15, 1.25, 0.55), 0.45);
     vec3 lit = albedo * skyAmbient;
 
     if (lightCountBuffer.count == 0u) {
         // Fallback warm sun when scene has no Light entities.
         lit += shadeFoliageLight(
             normalize(vec3(0.55, 0.72, 0.42)),
-            vec3(1.05, 0.98, 0.84), 1.0, N, V, albedo, sssColor);
+            vec3(1.05, 0.98, 0.84), 1.0, N, T, V, albedo, sssColor);
     } else {
         uint px = uint(gl_FragCoord.x);
         uint py = uint(gl_FragCoord.y);
@@ -204,7 +228,7 @@ void main() {
             }
 
             lit += shadeFoliageLight(
-                toLight, light.color.rgb, light.color.a * attenuation * shadow, N, V, albedo, sssColor);
+                toLight, light.color.rgb, light.color.a * attenuation * shadow, N, T, V, albedo, sssColor);
         }
     }
 

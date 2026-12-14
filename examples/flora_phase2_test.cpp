@@ -355,6 +355,84 @@ int main() {
                   << " RockArch=" << arch0.mesh.triangleCount()
                   << " MesaButte=" << mesa0.mesh.triangleCount()
                   << " (all directed-manifold watertight, flippedOrOpenHalfEdges=0)\n";
+
+        // 5. Verify Section III (Phases 4-5): Composable Non-Tree Plants & 8-Species Grass Clumps
+        {
+            struct PlantCheck {
+                const char* name;
+                FloraBuildResult res;
+                bool expectWatertightWood;
+                bool allowEmptyWood;
+                bool allowEmptyFoliage;
+            };
+
+            VineDesc ivyDesc{};
+            ivyDesc.strandCount = 6;
+            ivyDesc.maxLength = 4.5f;
+            ivyDesc.surfaceQuery = [&](const glm::vec3& p) { return wall0.queryNearestSurface(p); };
+
+            const PlantCheck plantCases[] = {
+                {"Shrub_BerryBush",    Plants::buildShrub(PlantPresets::woodyBerryBush(), 4001u),          true,  false, false},
+                {"Shrub_Bramble",      Plants::buildShrub(PlantPresets::blackberryBramble(), 4002u),       true,  false, false},
+                {"Shrub_Juniper",      Plants::buildShrub(PlantPresets::groundJuniper(), 4003u),           true,  false, false},
+                {"Shrub_Boxwood",      Plants::buildShrub(PlantPresets::boxwoodHedge(), 4004u),            true,  false, false},
+                {"Rosette_SwordFern",  Plants::buildRosette(PlantPresets::swordFern(), 4021u),             true,  false, false},
+                {"Rosette_Bracken",    Plants::buildRosette(PlantPresets::brackenFern(), 4022u),           false, true,  false},
+                {"Rosette_Hosta",      Plants::buildRosette(PlantPresets::forestHosta(), 4023u),           false, true,  false},
+                {"Rosette_ElephantEar",Plants::buildRosette(PlantPresets::tropicalElephantEar(), 4024u),   false, true,  false},
+                {"Rosette_Agave",      Plants::buildRosette(PlantPresets::desertAgave(), 4025u),           true,  false, true },
+                {"Vine_ClimbingIvy",   Plants::buildClimbingVine(ivyDesc, 4101u),                          true,  false, false},
+                {"Vine_HangingLiana",  Plants::buildHangingVine({}, 4102u),                                true,  false, false},
+                {"Flower_Poppy",       Plants::buildInflorescence(FlowerPresets::wildPoppyCup(), 4103u),   false, false, true },
+                {"Flower_Lupine",      Plants::buildInflorescence(FlowerPresets::wildLupineSpike(), 4104u),false, false, true },
+                {"Flower_Lavender",    Plants::buildInflorescence(FlowerPresets::wildLavenderSpike(), 4105u),false,false, true },
+                {"Flower_Yarrow",      Plants::buildInflorescence(FlowerPresets::goldenYarrowUmbel(), 4106u),false,false, true },
+                {"Flower_Daisy",       Plants::buildInflorescence(FlowerPresets::meadowDaisyComposite(), 4107u),false,false,true},
+                {"Wetland_Cattails",   Plants::buildCattailCluster(9, 4108u),                              true,  false, false},
+                {"Wetland_WaterLily",  Plants::buildWaterLilyPatch(7, 4109u),                              false, false, true },
+                {"Wetland_Kelp",       Plants::buildKelpCluster(6, 2.5f, 4110u),                           false, true,  false},
+                {"Fungi_Toadstools",   Plants::buildToadstoolCluster(5, {0.76f, 0.16f, 0.11f}, 4111u),     true,  false, true },
+                {"Fungi_Polypores",    Plants::buildShelfPolyporeCluster(6, 4112u),                        true,  false, true },
+                {"Fungi_MossCushion",  Plants::buildMossCushion(0.65f, 0.24f, 4115u),                      true,  false, true },
+                {"Arid_Saguaro",       Plants::buildSaguaroCactus(3.8f, 3, 4120u),                         true,  false, true },
+                {"Arid_PricklyPear",   Plants::buildPricklyPear(9, 4122u),                                 true,  false, true },
+                {"Arid_Sagebrush",     Plants::buildSagebrush(4125u),                                      true,  false, false}
+            };
+
+            for (const auto& pc : plantCases) {
+                FL_CHECK(validateMesh(std::string(pc.name) + "_Wood", pc.res.woodMesh, pc.allowEmptyWood),
+                         std::string("Invalid wood mesh for ") + pc.name);
+                FL_CHECK(validateMesh(std::string(pc.name) + "_Foliage", pc.res.foliageMesh, pc.allowEmptyFoliage),
+                         std::string("Invalid foliage mesh for ") + pc.name);
+                FL_CHECK(pc.res.woodSkinHints.size() == pc.res.woodMesh.vertices.size(),
+                         std::string("Wood skin hints mismatch for ") + pc.name);
+                FL_CHECK(pc.res.foliageSkinHints.size() == pc.res.foliageMesh.vertices.size(),
+                         std::string("Foliage skin hints mismatch for ") + pc.name);
+                if (pc.expectWatertightWood && !pc.res.woodMesh.empty()) {
+                    const size_t manErr = countDirectedManifoldErrors(pc.res.woodMesh);
+                    FL_CHECK(manErr == 0u,
+                             std::string("Watertightness failed for ") + pc.name + " (manifold errors=" + std::to_string(manErr) + ")");
+                }
+            }
+            std::cout << "  [Plants] Verified 25 Phase 4 plant archetypes (all solid wood/cactus/fungi directed-manifold watertight)\n";
+
+            // Verify all 8 Phase 5 Grass & Groundcover Species Clumps
+            const char* grassNames[8] = {
+                "MeadowFescue", "WildWheatgrass", "WoodlandSedge", "CloverGroundcover",
+                "MarshReeds", "CoastalMarram", "AlpineTussock", "SavannaBunchgrass"
+            };
+            for (int g = 0; g < 8; ++g) {
+                const auto sp = static_cast<GrassSpeciesType>(g);
+                const MeshData clump = Grass::buildSpeciesClump(sp, 501u + static_cast<uint32_t>(g));
+                FL_CHECK(validateMesh(std::string("Grass_") + grassNames[g], clump),
+                         std::string("Invalid grass clump for ") + grassNames[g]);
+                for (const auto& v : clump.vertices) {
+                    FL_CHECK(v.texCoord.y >= -1e-4f && v.texCoord.y <= 1.0001f,
+                             std::string("Grass height UV out of [0,1] for ") + grassNames[g]);
+                }
+                std::cout << "  [Grass] " << grassNames[g] << " tris=" << clump.triangleCount() << "\n";
+            }
+        }
     }
 
     std::cout << "[PASS] Phase 2 Lu::Flora verification succeeded!\n";

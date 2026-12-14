@@ -66,8 +66,8 @@ namespace SplineTube {
 
         const glm::vec3 t0 = safeNorm(spine[0].tangent, glm::vec3(0.0f, 1.0f, 0.0f));
         const glm::vec3 ref = (std::abs(t0.y) < 0.92f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
-        const glm::vec3 b0 = safeNorm(glm::cross(ref, t0), glm::vec3(0.0f, 0.0f, 1.0f));
-        const glm::vec3 n0 = safeNorm(glm::cross(t0, b0), glm::vec3(1.0f, 0.0f, 0.0f));
+        const glm::vec3 n0 = safeNorm(glm::cross(ref, t0), glm::vec3(1.0f, 0.0f, 0.0f));
+        const glm::vec3 b0 = safeNorm(glm::cross(t0, n0), glm::vec3(0.0f, 0.0f, 1.0f));
         frames[0] = {t0, n0, b0};
 
         for (size_t i = 1; i < spine.size(); ++i) {

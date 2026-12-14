@@ -16,6 +16,8 @@ layout(location = 3) out float outRootAo;
 layout(location = 4) out vec3 outWorldPos;
 layout(location = 5) out float outGust;
 layout(location = 6) out float outMidrib;
+layout(location = 7) out vec3 outBladeTangent;
+layout(location = 8) out vec3 outShadingParams; // x = dewWetness, y = bladeTranslucency, z = sssStrength
 
 struct Transform {
     mat4 model;
@@ -120,7 +122,12 @@ void main() {
 
     // Shared rolling wind, cantilever droop, and interactive trampling (foliage_wind.glsl)
     float combinedGust = 0.0;
+    vec3 bladeTangent = vec3(0.0, 1.0, 0.0);
+    vec3 dummyP = p;
     foliageDeformBlade(p, n, baseWorld, bladeForward, h, naturalArch, phase, camera.time, mp.params, combinedGust);
+    // Deform blade longitudinal axis tangent in lockstep for anisotropic specular sheen
+    float dummyGust = 0.0;
+    foliageDeformBlade(dummyP, bladeTangent, baseWorld, bladeForward, h, naturalArch, phase, camera.time, mp.params, dummyGust);
 
     vec4 worldPosition = parent.model * vec4(baseLocal + p, 1.0);
     gl_Position = camera.viewProjection * worldPosition;
@@ -128,10 +135,14 @@ void main() {
     // Slight upward normal bias near the root blends seamlessly into the terrain
     vec3 worldN = normalize((parent.normal * vec4(n, 0.0)).xyz);
     outWorldNormal = normalize(mix(vec3(0.0, 1.0, 0.0), worldN, 0.35 + 0.65 * h));
+    outBladeTangent = normalize((parent.normal * vec4(bladeTangent, 0.0)).xyz);
     outColor = inColor.rgb * inst.colorAoType.rgb;
     outHeight01 = h;
     outRootAo = inst.colorAoType.w;
     outWorldPos = worldPosition.xyz;
     outGust = combinedGust;
     outMidrib = 1.0 - abs(inTexCoord.x * 2.0 - 1.0); // 1 along central midrib, 0 at edges
+    float dew = (mp.params[6].y > 0.0) ? mp.params[6].y : 0.18;
+    float sssStr = (mp.params[6].z > 0.0) ? mp.params[6].z : 0.62;
+    outShadingParams = vec3(dew, clamp(inColor.a, 0.15, 1.0), sssStr);
 }
