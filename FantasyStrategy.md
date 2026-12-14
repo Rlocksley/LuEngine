@@ -119,7 +119,7 @@ Keep the open-world simulation cleanly modularized as Flecs modules, launched fr
 
 ---
 
-### Phase 5: Flecs-Streamed Open-World Vegetation, Stones, Physics Colliders & Polish
+### Phase 5: Flecs-Streamed Open-World Vegetation, Stones, Physics Colliders & Polish `[DONE]`
 **Goal:** Populate the entire open world with biome-driven, Flecs-streamed `MultiMesh` layers for trees, plants, and stones, paired with streamed static physics colliders, landmarks, and open-world atmospheric polish.
 
 - **Key Deliverables:**

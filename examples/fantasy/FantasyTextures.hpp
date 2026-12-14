@@ -21,7 +21,7 @@ namespace Textures {
 
     constexpr uint32_t kTexSize = 512u;
     constexpr const char* kAssetDir = "asset/texture/fantasy";
-    constexpr const char* kVersionStampFile = ".fantasy_tex_v2";
+    constexpr const char* kVersionStampFile = ".fantasy_tex_v3";
 
     struct PbrTextureSet {
         flecs::entity albedo{};
@@ -356,68 +356,66 @@ namespace Textures {
 
         bool ok = true;
 
-        // 1. Rich high-contrast earthy turf/soil/pebble ground texture (modulates cleanly with biome vertex colors)
-        ok = ok && Detail::generatePbrSet(assetDir, "terrain_ground", 18.0f, forceRegen,
+        // 1. Natural organic earthy turf/moss/soil ground (modulates cleanly with biome vertex colors)
+        ok = ok && Detail::generatePbrSet(assetDir, "terrain_ground", 12.0f, forceRegen,
             [](float u, float v, glm::vec3& col, float& h, float& r) {
-                const float macro   = Detail::periodicFbm(u, v, 4, 4, 4, 11u);
-                const float clod    = Detail::periodicFbm(u, v, 14, 14, 3, 29u);
-                const auto  pebble  = Detail::periodicWorley(u, v, 18, 18, 43u);
-                const float bladeA  = Detail::periodicNoise(u * 1.0f + v * 0.35f, v, 48, 18, 67u);
-                const float bladeB  = Detail::periodicNoise(u * 1.0f - v * 0.40f, v, 36, 56, 83u);
+                const float warpX = (Detail::periodicFbm(u, v, 4, 4, 3, 7u) - 0.5f) * 0.12f;
+                const float warpY = (Detail::periodicFbm(u, v, 4, 4, 3, 13u) - 0.5f) * 0.12f;
+                const float macro = Detail::periodicFbm(u + warpX, v + warpY, 4, 4, 4, 11u);
+                const float clod  = Detail::periodicFbm(u, v, 12, 12, 4, 29u);
+                const float grit  = Detail::periodicFbm(u, v, 32, 32, 3, 47u);
+                const float bladeA = Detail::periodicNoise(u * 1.0f + v * 0.25f, v, 48, 24, 67u);
+                const float bladeB = Detail::periodicNoise(u * 1.0f - v * 0.30f, v, 32, 56, 83u);
 
-                // Crisp soil patches vs mossy grass tufts vs tiny embedded stones
-                const float patchMask  = Detail::smoothstep(0.36f, 0.64f, macro);
-                const float bladeRidge = Detail::smoothstep(0.32f, 0.72f, 0.55f * bladeA + 0.45f * bladeB);
-                const float pebbleMask = (1.0f - Detail::smoothstep(0.14f, 0.24f, pebble.f1))
-                                       * Detail::smoothstep(0.62f, 0.78f, pebble.cellId);
+                const float patchMask  = Detail::smoothstep(0.32f, 0.68f, macro);
+                const float tuftDetail = Detail::smoothstep(0.28f, 0.76f, 0.5f * bladeA + 0.5f * bladeB);
+                const float soilGrain  = Detail::smoothstep(0.22f, 0.78f, 0.6f * clod + 0.4f * grit);
 
-                const glm::vec3 darkSoil (0.34f, 0.27f, 0.19f);
-                const glm::vec3 warmTurf (0.64f, 0.70f, 0.50f);
-                const glm::vec3 brightTuft(0.92f, 0.98f, 0.80f);
-                const glm::vec3 pebbleCol(0.76f, 0.74f, 0.70f);
+                const glm::vec3 richSoil  (0.36f, 0.30f, 0.22f);
+                const glm::vec3 mossyTurf (0.62f, 0.70f, 0.50f);
+                const glm::vec3 sunlitTip (0.86f, 0.92f, 0.74f);
 
-                col = glm::mix(darkSoil, warmTurf, patchMask);
-                col = glm::mix(col * 0.78f, brightTuft, bladeRidge * (0.45f + 0.45f * patchMask));
-                col *= (0.76f + 0.48f * Detail::smoothstep(0.25f, 0.75f, clod));
-                col = glm::mix(col, pebbleCol, pebbleMask * 0.85f);
+                col = glm::mix(richSoil, mossyTurf, patchMask);
+                col = glm::mix(col * 0.80f, sunlitTip, tuftDetail * (0.30f + 0.35f * patchMask));
+                col *= (0.76f + 0.42f * soilGrain);
 
-                h = std::clamp(0.35f * macro + 0.30f * bladeRidge + 0.20f * clod + 0.45f * pebbleMask, 0.0f, 1.0f);
-                r = std::clamp(0.88f - 0.22f * pebbleMask - 0.10f * bladeRidge, 0.58f, 0.96f);
+                h = std::clamp(0.38f * macro + 0.32f * soilGrain + 0.30f * tuftDetail, 0.0f, 1.0f);
+                r = std::clamp(0.90f - 0.14f * tuftDetail - 0.08f * grit, 0.68f, 0.96f);
             });
 
-        // 2. Pine bark (deep vertical furrowed reddish-brown bark plates)
-        ok = ok && Detail::generatePbrSet(assetDir, "pine_bark", 28.0f, forceRegen,
+        // 2. Pine bark (organic vertically furrowed reddish-brown conifer bark)
+        ok = ok && Detail::generatePbrSet(assetDir, "pine_bark", 20.0f, forceRegen,
             [](float u, float v, glm::vec3& col, float& h, float& r) {
-                const float warp = Detail::periodicFbm(u, v, 4, 2, 3, 101u) * 0.07f;
-                const auto  plates = Detail::periodicWorley(u + warp, v, 14, 4, 107u);
-                const float crack  = Detail::smoothstep(0.03f, 0.22f, plates.edge);
-                const float grain  = Detail::periodicNoise(u + warp * 0.5f, v, 64, 16, 113u);
-                h = std::clamp(crack * (0.65f + 0.35f * grain), 0.0f, 1.0f);
+                const float warp = (Detail::periodicFbm(u, v, 4, 2, 3, 101u) - 0.5f) * 0.09f;
+                const float furrow1 = Detail::periodicFbm(u + warp, v, 20, 4, 4, 107u);
+                const float furrow2 = Detail::periodicFbm(u * 1.0f - warp * 0.6f, v, 36, 8, 3, 113u);
+                const float ridge   = 1.0f - std::abs(furrow1 * 2.0f - 1.0f);
+                const float flake   = Detail::smoothstep(0.25f, 0.82f, 0.62f * ridge + 0.38f * furrow2);
+                h = std::clamp(flake, 0.0f, 1.0f);
 
-                const glm::vec3 fissure(0.035f, 0.018f, 0.010f);
-                const glm::vec3 plate  (0.32f, 0.18f, 0.10f);
-                const glm::vec3 ridge  (0.46f, 0.28f, 0.16f);
-                col = glm::mix(fissure, plate, crack);
-                col = glm::mix(col, ridge, Detail::smoothstep(0.55f, 0.92f, h) * (0.6f + 0.4f * plates.cellId));
-                r = std::clamp(0.92f - 0.20f * crack, 0.68f, 0.98f);
+                const glm::vec3 fissure(0.05f, 0.025f, 0.015f);
+                const glm::vec3 midBark(0.26f, 0.14f, 0.08f);
+                const glm::vec3 warmTip(0.42f, 0.24f, 0.13f);
+                col = glm::mix(fissure, midBark, Detail::smoothstep(0.15f, 0.65f, h));
+                col = glm::mix(col, warmTip, Detail::smoothstep(0.62f, 0.94f, h));
+                r = std::clamp(0.92f - 0.16f * h, 0.72f, 0.98f);
             });
 
-        // 3. Oak bark (gnarled dark grey-brown fissured bark with subtle green lichen)
-        ok = ok && Detail::generatePbrSet(assetDir, "oak_bark", 30.0f, forceRegen,
+        // 3. Oak bark (gnarled dark grey-brown ridged bark with soft moss patches)
+        ok = ok && Detail::generatePbrSet(assetDir, "oak_bark", 22.0f, forceRegen,
             [](float u, float v, glm::vec3& col, float& h, float& r) {
-                const float warp = Detail::periodicFbm(u, v, 5, 4, 3, 201u) * 0.09f;
-                const auto  plates = Detail::periodicWorley(u + warp, v, 12, 5, 211u);
-                const float crack  = Detail::smoothstep(0.04f, 0.24f, plates.edge);
-                const float rough  = Detail::periodicFbm(u, v, 28, 14, 3, 223u);
-                h = std::clamp(crack * (0.58f + 0.42f * rough), 0.0f, 1.0f);
+                const float warp = (Detail::periodicFbm(u, v, 5, 3, 3, 201u) - 0.5f) * 0.11f;
+                const float ridgeA = 1.0f - std::abs(Detail::periodicFbm(u + warp, v, 16, 4, 4, 211u) * 2.0f - 1.0f);
+                const float rough  = Detail::periodicFbm(u, v, 28, 12, 3, 223u);
+                h = std::clamp(0.60f * ridgeA + 0.40f * rough, 0.0f, 1.0f);
 
-                const glm::vec3 fissure(0.03f, 0.025f, 0.020f);
-                const glm::vec3 bark   (0.28f, 0.22f, 0.16f);
-                const glm::vec3 moss   (0.16f, 0.28f, 0.12f);
-                col = glm::mix(fissure, bark * (0.75f + 0.45f * plates.cellId), crack);
-                const float mossMask = Detail::smoothstep(0.58f, 0.76f, Detail::periodicFbm(u, v, 5, 5, 3, 229u));
-                col = glm::mix(col, moss, mossMask * crack * 0.55f);
-                r = std::clamp(0.94f - 0.18f * crack, 0.72f, 0.98f);
+                const glm::vec3 fissure(0.045f, 0.038f, 0.030f);
+                const glm::vec3 bark   (0.26f, 0.21f, 0.155f);
+                const glm::vec3 moss   (0.15f, 0.26f, 0.11f);
+                col = glm::mix(fissure, bark, Detail::smoothstep(0.18f, 0.78f, h));
+                const float mossMask = Detail::smoothstep(0.56f, 0.76f, Detail::periodicFbm(u, v, 5, 5, 3, 229u));
+                col = glm::mix(col, moss, mossMask * 0.50f);
+                r = std::clamp(0.94f - 0.14f * h, 0.74f, 0.98f);
             });
 
         // 4. Birch bark (crisp pale cream papery bark with horizontal dark lenticels)
@@ -465,29 +463,32 @@ namespace Textures {
                 r = std::clamp(0.76f - 0.24f * h, 0.48f, 0.88f);
             });
 
-        // 7. Mossy granite stone (sharp Voronoi rock facets + deep cracks + moss crevices)
-        ok = ok && Detail::generatePbrSet(assetDir, "mossy_stone", 28.0f, forceRegen,
+        // 7. Natural weathered mossy granite (layered fBm strata + subtle fracture lines + moss)
+        ok = ok && Detail::generatePbrSet(assetDir, "mossy_stone", 18.0f, forceRegen,
             [](float u, float v, glm::vec3& col, float& h, float& r) {
-                const auto  facets = Detail::periodicWorley(u, v, 8, 8, 601u);
-                const float crack  = Detail::smoothstep(0.02f, 0.16f, facets.edge);
-                const float grit   = Detail::periodicFbm(u, v, 24, 24, 3, 613u);
-                h = std::clamp(crack * (0.55f + 0.25f * facets.cellId + 0.20f * grit), 0.0f, 1.0f);
+                const float warpX = (Detail::periodicFbm(u, v, 4, 4, 3, 599u) - 0.5f) * 0.10f;
+                const float warpY = (Detail::periodicFbm(u, v, 4, 4, 3, 603u) - 0.5f) * 0.10f;
+                const float strata = Detail::periodicFbm(u + warpX, v + warpY, 6, 10, 4, 601u);
+                const float ridge  = 1.0f - std::abs(Detail::periodicFbm(u + warpX, v, 8, 8, 3, 607u) * 2.0f - 1.0f);
+                const float grit   = Detail::periodicFbm(u, v, 28, 28, 3, 613u);
+                const float crack  = Detail::smoothstep(0.06f, 0.28f, ridge);
+                h = std::clamp(0.45f * strata + 0.30f * crack + 0.25f * grit, 0.0f, 1.0f);
 
-                const glm::vec3 crevice  (0.08f, 0.08f, 0.09f);
-                const glm::vec3 granite  (0.42f, 0.41f, 0.39f);
-                const glm::vec3 highlight(0.68f, 0.67f, 0.64f);
-                const glm::vec3 moss     (0.16f, 0.34f, 0.12f);
+                const glm::vec3 darkRock (0.15f, 0.15f, 0.16f);
+                const glm::vec3 midRock  (0.44f, 0.43f, 0.41f);
+                const glm::vec3 lightRock(0.64f, 0.63f, 0.60f);
+                const glm::vec3 moss     (0.17f, 0.33f, 0.13f);
 
-                col = glm::mix(crevice, granite * (0.75f + 0.45f * facets.cellId), crack);
-                col = glm::mix(col, highlight, Detail::smoothstep(0.68f, 0.94f, h) * 0.55f);
-                const float mossPatch = Detail::smoothstep(0.52f, 0.72f, Detail::periodicFbm(u, v, 5, 5, 3, 619u));
-                col = glm::mix(col, moss, mossPatch * (0.35f + 0.55f * (1.0f - crack)));
-                r = std::clamp(0.88f - 0.20f * grit, 0.62f, 0.96f);
+                col = glm::mix(darkRock, midRock, Detail::smoothstep(0.18f, 0.65f, h));
+                col = glm::mix(col, lightRock, Detail::smoothstep(0.65f, 0.92f, h) * 0.65f);
+                const float mossPatch = Detail::smoothstep(0.54f, 0.74f, Detail::periodicFbm(u, v, 5, 5, 3, 619u));
+                col = glm::mix(col, moss, mossPatch * 0.60f);
+                r = std::clamp(0.88f - 0.18f * grit, 0.64f, 0.96f);
             });
 
         if (ok && forceRegen) {
             std::ofstream stamp(stampPath);
-            stamp << "v2\n";
+            stamp << "v3\n";
         }
         return ok;
     }

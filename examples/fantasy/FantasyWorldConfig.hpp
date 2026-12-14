@@ -44,6 +44,18 @@ namespace Fantasy {
         float grassWindSpeed{1.65f};
         float grassMaxSlope{0.26f};
 
+        // Phase 5: Flecs-streamed open-world vegetation, stones, campfires & trunk/boulder colliders.
+        float propChunkSize{64.0f};            // 2x2 terrain chunks per prop chunk (keeps total MultiMeshes well below MAX_MULTI_MESHES)
+        int propLoadRadiusChunks{3};           // 7x7 chunks (~448m x 448m forested horizon)
+        int propEvictRadiusChunks{4};          // Hysteresis eviction beyond 4 chunks
+        int propColliderRadiusChunks{1};       // 3x3 chunks (~192m x 192m active Jolt trunk/boulder colliders)
+        int propColliderEvictRadiusChunks{2};  // Evict colliders beyond 2 chunks
+        uint32_t maxPropChunksCreatedPerFrame{2u};
+        uint32_t maxPropChunksEvictedPerFrame{4u};
+        float macroPropMaxDrawDist{230.0f};    // Trees, boulders, standing stones
+        float mesoPropMaxDrawDist{120.0f};     // Bushes, fallen logs, mushrooms
+        float microPropMaxDrawDist{72.0f};     // Ferns, wildflowers, pebbles
+
         // Spawn clearing radius around (0, 0) where terrain flattens gently for the campfire.
         float spawnClearingRadius{6.0f};
         float spawnClearingBlend{8.0f};

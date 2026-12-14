@@ -12,6 +12,7 @@
 #include "fantasy/FantasyGrassStreaming.hpp"
 #include "fantasy/FantasyShapes.hpp"
 #include "fantasy/FantasyTextures.hpp"
+#include "fantasy/FantasyVegetationStreaming.hpp"
 #include "component/AnimationStateMachine.hpp"
 #include "component/InputState.hpp"
 #include "component/Light.hpp"
@@ -60,6 +61,72 @@ namespace {
     constexpr float kMeshFrontYawDegrees = 180.0f;
 
     struct HeroTag {};
+    struct SkyDomeTag {};
+
+    // Builds an inverted atmospheric sky dome with golden-hour horizon-to-zenith gradient & sun glow.
+    void buildSkyDomeGeometry(std::vector<Lu::Vertex::Mesh>& verts,
+                              std::vector<uint32_t>& indices,
+                              float radius,
+                              const glm::vec3& sunDirToSky) {
+        verts.clear();
+        indices.clear();
+        constexpr int lats = 24;
+        constexpr int lons = 40;
+        constexpr float kPi = 3.14159265358979323846f;
+        const glm::vec3 sunDir = glm::normalize(sunDirToSky);
+
+        for (int y = 0; y <= lats; ++y) {
+            const float v = static_cast<float>(y) / static_cast<float>(lats);
+            const float phi = v * kPi;
+            const float sinP = std::sin(phi);
+            const float cosP = std::cos(phi);
+
+            for (int x = 0; x <= lons; ++x) {
+                const float u = static_cast<float>(x) / static_cast<float>(lons);
+                const float theta = u * 2.0f * kPi;
+                const glm::vec3 dir(sinP * std::cos(theta), cosP, sinP * std::sin(theta));
+
+                const float elev = std::clamp(dir.y, -0.25f, 1.0f);
+                const float tZenith = std::clamp(std::pow(std::max(elev, 0.0f), 0.52f), 0.0f, 1.0f);
+                const float tBelow  = std::clamp(-elev * 4.0f, 0.0f, 1.0f);
+
+                const glm::vec3 horizonCol(0.95f, 0.78f, 0.58f);
+                const glm::vec3 midSkyCol (0.36f, 0.62f, 0.88f);
+                const glm::vec3 zenithCol (0.14f, 0.30f, 0.62f);
+                const glm::vec3 groundHaze(0.45f, 0.42f, 0.36f);
+
+                glm::vec3 sky = (tZenith < 0.38f)
+                    ? glm::mix(horizonCol, midSkyCol, tZenith / 0.38f)
+                    : glm::mix(midSkyCol, zenithCol, (tZenith - 0.38f) / 0.62f);
+                sky = glm::mix(sky, groundHaze, tBelow);
+
+                // Warm golden sun halo & solar disc
+                const float sunDot = std::max(glm::dot(dir, sunDir), 0.0f);
+                sky += glm::vec3(1.0f, 0.68f, 0.35f) * std::pow(sunDot, 10.0f) * 0.42f;
+                sky += glm::vec3(1.0f, 0.94f, 0.78f) * std::pow(sunDot, 220.0f) * 1.15f;
+
+                verts.push_back(Lu::Vertex::Mesh{
+                    dir * radius,
+                    -dir,
+                    glm::vec4(sky, 1.0f),
+                    {u, v}
+                });
+            }
+        }
+
+        const int stride = lons + 1;
+        for (int y = 0; y < lats; ++y) {
+            for (int x = 0; x < lons; ++x) {
+                const uint32_t i00 = static_cast<uint32_t>(y * stride + x);
+                const uint32_t i10 = i00 + 1u;
+                const uint32_t i01 = i00 + static_cast<uint32_t>(stride);
+                const uint32_t i11 = i01 + 1u;
+                // Inward-facing winding for interior sky dome
+                indices.push_back(i00); indices.push_back(i01); indices.push_back(i10);
+                indices.push_back(i10); indices.push_back(i01); indices.push_back(i11);
+            }
+        }
+    }
 
     void createCampfireLog(flecs::world& world, flecs::entity cubeMesh, flecs::entity meshPipe,
                            const std::string& name, float angle, float radius, float baseY) {
@@ -93,6 +160,15 @@ namespace {
             world.import<Lu::Module::FireVfx>();
             world.import<Fantasy::TerrainStreamingModule>();
             world.import<Fantasy::GrassStreamingModule>();
+            world.import<Fantasy::VegetationStreamingModule>();
+
+            const flecs::entity skyPipe = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
+                .name = "MeshPipe::FantasySkyDome",
+                .capacity = 4,
+                .vertexShader = "shader/mesh_basic.vert.spv",
+                .fragmentShader = "shader/mesh_basic.frag.spv",
+                .cullMode = VK_CULL_MODE_NONE
+            });
 
             const flecs::entity propPipe = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
                 .name = "MeshPipe::FantasyPropBasic",
@@ -113,12 +189,52 @@ namespace {
             world.set<Fantasy::Textures::MaterialPalette>(palette);
             world.get_mut<Fantasy::TerrainStreamingState>().terrainMaterial = palette.terrain;
 
-            // ---- Prewarm initial physics, visual terrain & grass chunks around spawn ----
+            // ---- Prewarm initial physics, visual terrain, grass & open-world vegetation ----
             const auto& gen = world.get<Fantasy::TerrainStreamingState>().generator;
+            world.get_mut<Fantasy::GrassStreamingState>().extraExclusionMask =
+                [&gen](float x, float z) {
+                    return Fantasy::VegetationStreamingModule::isInsideAnyCampfirePit(gen, x, z);
+                };
+
             const float spawnY = gen.sampleHeight(0.0f, 4.5f);
             const glm::vec3 heroSpawn(0.0f, spawnY + 0.20f, 4.5f);
             Fantasy::TerrainStreamingModule::prewarmAround(world, heroSpawn, /*initialVisualRadius=*/3);
             Fantasy::GrassStreamingModule::prewarmAround(world, heroSpawn, /*initialRadius=*/2);
+            Fantasy::VegetationStreamingModule::prewarmAround(world, heroSpawn, /*initialRadius=*/2);
+
+            // ---- Atmospheric Golden-Hour Sky Dome following the Adventurer ----
+            {
+                const glm::vec3 sunToSky = glm::normalize(glm::vec3(0.55f, 0.42f, 0.45f));
+                std::vector<Lu::Vertex::Mesh> skyVerts;
+                std::vector<uint32_t> skyIndices;
+                buildSkyDomeGeometry(skyVerts, skyIndices, 380.0f, sunToSky);
+                const flecs::entity skyMesh = Lu::Assets::registerMeshGeometry(
+                    world, "Mesh::FantasySkyDome", skyVerts, skyIndices);
+
+                const auto skyEnt = world.entity("FantasySkyDome")
+                    .add<SkyDomeTag>()
+                    .set(Lu::Component::Transform{heroSpawn, glm::vec3(0.0f), glm::vec3(1.0f)})
+                    .add<Lu::Component::TransformGpu>();
+                world.entity("FantasySkyDome_Mesh")
+                    .child_of(skyEnt)
+                    .set(Lu::Component::Mesh{.mesh = skyMesh, .pipeline = skyPipe})
+                    .set(Lu::Component::Material{
+                        .albedo   = glm::vec4(1.0f),
+                        .ambient  = glm::vec4(1.0f),
+                        .emission = glm::vec4(0.0f)
+                    });
+            }
+
+            auto heroSkyQuery = world.query<const Lu::Component::Transform, const HeroTag>();
+            world.system<Lu::Component::Transform>("FantasySkyDomeFollow")
+                .with<SkyDomeTag>()
+                .kind(flecs::OnUpdate)
+                .each([heroSkyQuery](flecs::iter& it, size_t i, Lu::Component::Transform& skyT) {
+                    heroSkyQuery.each([&](const Lu::Component::Transform& heroT, const HeroTag&) {
+                        skyT.position = glm::vec3(heroT.position.x, heroT.position.y * 0.25f, heroT.position.z);
+                        it.entity(i).modified<Lu::Component::Transform>();
+                    });
+                });
 
             // ---- Adventurer Animation Graph & Playable Character ----
             auto& library = Lu::Core::GetAnimationLibrary(world);
@@ -304,6 +420,7 @@ namespace {
 
                     const auto& st = it.world().get<Fantasy::TerrainStreamingState>();
                     const auto& gs = it.world().get<Fantasy::GrassStreamingState>();
+                    const auto& vs = it.world().get<Fantasy::VegetationStreamingState>();
                     const auto biome = st.generator.sampleBiome(tr.position.x, tr.position.z);
                     std::cout << "[FantasyWorld] pos=(" << tr.position.x << ", " << tr.position.y << ", " << tr.position.z
                               << ") chunk=(" << st.lastFocusChunk.x << ", " << st.lastFocusChunk.y
@@ -311,7 +428,10 @@ namespace {
                               << " chunks[V:" << st.visualChunks.size()
                               << " P:" << st.physicsChunks.size()
                               << " G:" << gs.grassChunks.size()
-                              << "] blades=" << gs.activeBladeCount << "\n";
+                              << " Prop:" << vs.propChunks.size()
+                              << "] blades=" << gs.activeBladeCount
+                              << " props=" << vs.activeInstanceCount
+                              << " colliders=" << vs.activeColliderCount << "\n";
                 });
         }
     };
@@ -342,6 +462,12 @@ namespace {
         world.set<Fantasy::GrassStreamingState>(std::move(initGrass));
         world.import<Fantasy::GrassStreamingModule>();
 
+        Fantasy::VegetationStreamingState initVeg{};
+        initVeg.enableVisuals = false;
+        initVeg.enableColliders = true;
+        world.set<Fantasy::VegetationStreamingState>(std::move(initVeg));
+        world.import<Fantasy::VegetationStreamingModule>();
+
         const auto& gen = world.get<Fantasy::TerrainStreamingState>().generator;
         const float startY = gen.sampleHeight(0.0f, 0.0f);
 
@@ -351,6 +477,7 @@ namespace {
 
         Fantasy::TerrainStreamingModule::prewarmAround(world, glm::vec3(0.0f, startY, 0.0f), 0);
         Fantasy::GrassStreamingModule::prewarmAround(world, glm::vec3(0.0f, startY, 0.0f), 2);
+        Fantasy::VegetationStreamingModule::prewarmAround(world, glm::vec3(0.0f, startY, 0.0f), 2);
         world.progress(1.0f / 60.0f);
 
         // 1. Validate exact heightfield seam continuity across adjacent chunks (+X and +Z)
@@ -483,7 +610,26 @@ namespace {
         std::cout << "  [Textures] All 21 custom 512x512 PBR PNGs verified in "
                   << Fantasy::Textures::kAssetDir << "!\n";
 
-        std::cout << "[PASS] Fantasy World Phase 1-4 headless verification succeeded!\n";
+        // 5. Verify Phase 5 open-world vegetation streaming & static trunk/boulder collider bounds
+        const auto& vs = world.get<Fantasy::VegetationStreamingState>();
+        const size_t expectedMaxProps = static_cast<size_t>((2 * gen.config().propEvictRadiusChunks + 1) *
+                                                            (2 * gen.config().propEvictRadiusChunks + 1));
+        std::cout << "  [PropStream] finalPropChunk=(" << vs.lastFocusPropChunk.x << ", " << vs.lastFocusPropChunk.y
+                  << ") activePropChunks=" << vs.propChunks.size()
+                  << " activeProps=" << vs.activeInstanceCount
+                  << " activeColliders=" << vs.activeColliderCount
+                  << " totalCreated=" << vs.totalPropChunksCreated
+                  << " totalEvicted=" << vs.totalPropChunksEvicted << "\n";
+        F1_CHECK(vs.totalPropChunksCreated > 60, "Long traversal must dynamically create open-world prop chunks");
+        F1_CHECK(vs.totalPropChunksEvicted > 20, "Long traversal must evict distant prop chunks");
+        F1_CHECK(vs.propChunks.size() <= expectedMaxProps,
+                 "Active prop chunk count must remain bounded by eviction radius");
+        F1_CHECK(vs.activeInstanceCount > 1500,
+                 "Open world must stream dense multi-biome trees, plants, and stones");
+        F1_CHECK(vs.activeColliderCount > 30,
+                 "Inner collider ring must stream active Jolt trunk/boulder colliders");
+
+        std::cout << "[PASS] Fantasy World Phase 1-5 headless soak verification succeeded!\n";
         return 0;
     }
 
@@ -496,7 +642,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    Lu::App("LuEngine Fantasy Open World — Phase 4 (PBR Textures + Streamed Terrain & Grass + Shapes)", false, 1600, 1000)
+    Lu::App("LuEngine Fantasy Open World — Phase 5 (Full AAA Open World: Terrain + Grass + Forests + Colliders + Sky)", false, 1600, 1000)
         .registerSkeletonPipe(Lu::GraphicsPipelineConfig{
             .name = "SkeletonPipe::Simple",
             .capacity = 4096,

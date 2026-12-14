@@ -26,19 +26,46 @@ namespace Lu
             float nearClip{0.1f};
             float farClip{500.0f};
             glm::vec3 targetOffset{0.0f, 1.5f, 0.0f};
+            bool followTargetRotation{false};
+            float rotationFollowSmoothTime{0.16f};
+
+            float followedTargetYaw{0.0f};
+            float yawOffsetFromTarget{0.0f};
+            bool followInitialized{false};
 
             void update(Transform& cameraTransform, const InputState& input,
                         const Component::UIInputContext* uiCtx = nullptr,
-                        Channel* channel = nullptr)
+                        Channel* channel = nullptr,
+                        float deltaTime = 1.0f / 60.0f)
             {
-                if (!target.is_alive() || !target.has<Transform>()) return;
+                const auto* targetTransform = target.is_alive() ? target.try_get<Transform>() : nullptr;
+                if (!targetTransform) return;
+
+                if (followTargetRotation) {
+                    const glm::vec3 targetForward = targetTransform->rotation * glm::vec3(0.0f, 0.0f, 1.0f);
+                    const float targetYaw = std::atan2(targetForward.x, targetForward.z);
+                    if (!followInitialized) {
+                        followedTargetYaw = targetYaw;
+                        yawOffsetFromTarget = yaw - targetYaw;
+                        followInitialized = true;
+                    } else {
+                        const float yawDelta = std::remainder(targetYaw - followedTargetYaw, 6.28318530718f);
+                        const float alpha = rotationFollowSmoothTime <= 1e-4f
+                            ? 1.0f
+                            : (1.0f - std::exp(-deltaTime / rotationFollowSmoothTime));
+                        followedTargetYaw += yawDelta * alpha;
+                    }
+                    yaw = followedTargetYaw + yawOffsetFromTarget;
+                }
 
                 const bool blockPointer = uiCtx && (uiCtx->pointerOverUI || uiCtx->pointerCapturedByUI);
 
                 if (!blockPointer && input.isMouseButtonDown(MouseButton::mouseRight))
                 {
                     const glm::vec2 delta = input.getCursorDeltaPosition();
-                    yaw -= delta.x * rotationSpeed;
+                    const float yawDelta = -delta.x * rotationSpeed;
+                    yaw += yawDelta;
+                    if (followTargetRotation) yawOffsetFromTarget += yawDelta;
                     pitch -= delta.y * rotationSpeed;
                 }
 
@@ -53,7 +80,7 @@ namespace Lu
                 const glm::quat orientation =
                     glm::angleAxis(yaw, glm::vec3(0.0f, 1.0f, 0.0f)) *
                     glm::angleAxis(pitch, glm::vec3(1.0f, 0.0f, 0.0f));
-                const glm::vec3 focusPoint = target.get<Transform>().position + targetOffset;
+                const glm::vec3 focusPoint = targetTransform->position + targetOffset;
                 const glm::vec3 cameraPosition = focusPoint + orientation * glm::vec3(0.0f, 0.0f, -distance);
                 const glm::vec3 direction = glm::normalize(focusPoint - cameraPosition);
 
@@ -84,7 +111,7 @@ namespace Lu
                     .each([](flecs::iter& it, size_t, Component::CharacterCamera& camera, Component::Transform& transform, const Component::InputState& input)
                     {
                         const auto* uiCtx = it.world().try_get<Component::UIInputContext>();
-                        camera.update(transform, input, uiCtx, &GetChannel(it.world()));
+                        camera.update(transform, input, uiCtx, &GetChannel(it.world()), it.delta_time());
                     });
             }
         };
