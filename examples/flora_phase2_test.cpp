@@ -357,6 +357,60 @@ int main() {
                   << " (all directed-manifold watertight, flippedOrOpenHalfEdges=0)\n";
     }
 
+    // 4. Verify Section II (Phase 3): all 8 Geological Stone Families + 4 Whole Procedural Cliff Formations
+    {
+        struct RockCase { const char* name; RockType type; };
+        const RockCase rockCases[] = {
+            {"GraniteBoulder",      RockType::GraniteBoulder},
+            {"BasaltColumnCluster", RockType::BasaltColumnCluster},
+            {"SedimentarySlab",     RockType::SedimentarySlab},
+            {"AlpineSlateShard",    RockType::AlpineSlateShard},
+            {"RiverCobble",         RockType::RiverCobble},
+            {"TalusScree",          RockType::TalusScree},
+            {"CrystalOutcrop",      RockType::CrystalOutcrop},
+            {"StandingStoneRuin",   RockType::StandingStoneRuin}
+        };
+        for (size_t i = 0; i < std::size(rockCases); ++i) {
+            RockDesc rd{};
+            rd.type = rockCases[i].type;
+            const auto r0 = Rocks::buildRock(rd, 7001u + static_cast<uint32_t>(i) * 19u, LodLevel::LOD0);
+            const auto r2 = Rocks::buildRock(rd, 7001u + static_cast<uint32_t>(i) * 19u, LodLevel::LOD2);
+            FL_CHECK(validateMesh(std::string("Rock_") + rockCases[i].name + "_LOD0", r0), "Rock LOD0 invalid");
+            FL_CHECK(validateMesh(std::string("Rock_") + rockCases[i].name + "_LOD2", r2), "Rock LOD2 invalid");
+            FL_CHECK(r0.triangleCount() > r2.triangleCount(),
+                     std::string("Rock LOD0 must exceed LOD2 for ") + rockCases[i].name);
+            std::cout << "  [Stone] " << rockCases[i].name
+                      << " tris[LOD0=" << r0.triangleCount() << ", LOD2=" << r2.triangleCount() << "]\n";
+        }
+
+        CliffDesc cd{};
+        const auto wall0  = Cliffs::buildCliffWall(cd, 8001u, LodLevel::LOD0);
+        const auto wall2  = Cliffs::buildCliffWall(cd, 8001u, LodLevel::LOD2);
+        const auto stack0 = Cliffs::buildSeaStack(cd, 8101u, LodLevel::LOD0);
+        const auto arch0  = Cliffs::buildRockArch(cd, 8201u, LodLevel::LOD0);
+        const auto mesa0  = Cliffs::buildMesaButte(cd, 8301u, LodLevel::LOD0);
+
+        FL_CHECK(validateMesh("CliffWall_LOD0", wall0.mesh), "CliffWall LOD0 invalid");
+        FL_CHECK(validateMesh("CliffWall_Collider", wall0.colliderMesh), "CliffWall collider invalid");
+        FL_CHECK(wall0.mesh.triangleCount() > wall2.mesh.triangleCount(), "CliffWall LOD reduction failed");
+        FL_CHECK(!wall0.talusAnchorPoints.empty(), "CliffWall missing talus anchors");
+        FL_CHECK(countOpenBoundaryEdges(wall0.mesh) == 0u, "CliffWall LOD0 must be watertight");
+        FL_CHECK(validateMesh("SeaStack_LOD0", stack0.mesh), "SeaStack invalid");
+        FL_CHECK(countOpenBoundaryEdges(stack0.mesh) == 0u, "SeaStack must be watertight");
+        FL_CHECK(validateMesh("RockArch_LOD0", arch0.mesh), "RockArch invalid");
+        FL_CHECK(countOpenBoundaryEdges(arch0.mesh) == 0u, "RockArch must be watertight");
+        FL_CHECK(validateMesh("MesaButte_LOD0", mesa0.mesh), "MesaButte invalid");
+        FL_CHECK(countOpenBoundaryEdges(mesa0.mesh) == 0u, "MesaButte must be watertight");
+
+        std::cout << "  [Cliffs] Wall[LOD0=" << wall0.mesh.triangleCount()
+                  << ", LOD2=" << wall2.mesh.triangleCount()
+                  << ", collider=" << wall0.colliderMesh.triangleCount()
+                  << "] SeaStack=" << stack0.mesh.triangleCount()
+                  << " RockArch=" << arch0.mesh.triangleCount()
+                  << " MesaButte=" << mesa0.mesh.triangleCount()
+                  << " (all watertight, openEdges=0)\n";
+    }
+
     std::cout << "[PASS] Phase 2 Lu::Flora verification succeeded!\n";
     return 0;
 }
