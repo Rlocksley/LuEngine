@@ -555,6 +555,26 @@ namespace Fantasy {
                     flecs::entity pipeEnt = isStaticRock ? vState.multiMeshPipe
                                           : (isFoliageCard ? vState.windFoliagePipe : vState.windWoodPipe);
 
+                    // Compute tight per-bucket world bounding sphere so VSM culling does not
+                    // test sparse buckets (e.g. 2-4 trees) against the entire 64m chunk footprint.
+                    glm::vec3 bMin(1e9f), bMax(-1e9f);
+                    float maxInstScale = 1.0f;
+                    for (const auto& inst : instVec) {
+                        bMin = glm::min(bMin, inst.transform.position);
+                        bMax = glm::max(bMax, inst.transform.position);
+                        maxInstScale = std::max(maxInstScale, std::max({inst.transform.scale.x, inst.transform.scale.y, inst.transform.scale.z}));
+                    }
+                    const float estItemExtent = (bIdx <= kBirchCanopy) ? (11.5f * maxInstScale)
+                                              : ((bIdx == kStandingStone || bIdx == kBoulderA || bIdx == kBoulderB || bIdx == kBoulderC)
+                                                  ? (3.5f * maxInstScale) : (2.0f * maxInstScale));
+                    const glm::vec3 bCenter = 0.5f * (bMin + bMax) + glm::vec3(0.0f, estItemExtent * 0.35f, 0.0f);
+                    float bRadSq = 0.0f;
+                    for (const auto& inst : instVec) {
+                        const glm::vec3 d = inst.transform.position - bCenter;
+                        bRadSq = std::max(bRadSq, glm::dot(d, d));
+                    }
+                    const glm::vec4 bucketCullSphere(bCenter, std::sqrt(bRadSq) + estItemExtent);
+
                     const std::string entName = "FantasyProp_" + std::to_string(coord.x) + "_" +
                                                 std::to_string(coord.y) + "_B" + std::to_string(bIdx);
                     flecs::entity mmEnt = world.entity(entName.c_str())
@@ -563,7 +583,7 @@ namespace Fantasy {
                             meshEnt,
                             pipeEnt,
                             std::move(instVec),
-                            cullSphere,
+                            bucketCullSphere,
                             Lu::Component::MultiMeshMode::Static
                         })
                         .set(mp);

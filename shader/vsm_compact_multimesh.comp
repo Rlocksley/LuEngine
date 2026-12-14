@@ -192,6 +192,9 @@ bool instanceOverlapsPage(
         FoliageBuffer folBuf = FoliageBuffer(mm.meshInstanceBufferAddress[bufSlot]);
         FoliageInstance inst = folBuf.values[instIdx];
         vec3 baseWorld = (parentT.model * vec4(inst.posScale.xyz, 1.0)).xyz;
+        if (proj.meta.y == 2u && length(baseWorld.xz - proj.lightPosAndMaxDist.xz) > 20.0) {
+            return false;
+        }
         float worldRadius = (inst.posScale.w + inst.rotBendPhase.z * 0.25 + 0.15) * parentMaxScale;
         return sphereOverlapsPage(baseWorld, worldRadius, proj, pageX, pageY, dim);
     }

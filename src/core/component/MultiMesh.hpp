@@ -106,6 +106,7 @@ namespace Lu{
             Core::MultiMeshRawPayload rawPayload{};   // Zero-copy GPU-ready bytes (Full256, Particle64, or Foliage48)
             MultiMeshMode mode{MultiMeshMode::Static};
             MultiMeshInstanceFormat format{MultiMeshInstanceFormat::Full256};
+            bool castShadows{true};
 
             MultiMesh() = default;
 

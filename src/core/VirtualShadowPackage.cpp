@@ -1044,7 +1044,7 @@ namespace Lu {
                     const glm::mat4 invBaseView = glm::inverse(baseView);
                     const glm::vec3 camLS = glm::vec3(baseView * glm::vec4(glm::vec3(cam.camPos), 1.0f));
 
-                    constexpr float zSnapStep = 64.0f;
+                    constexpr float zSnapStep = 128.0f;
                     const float snappedZ = std::floor(camLS.z / zSnapStep) * zSnapStep;
 
                     const bool dirOrZChanged = !rec.hasPrevDirState ||
@@ -1062,7 +1062,7 @@ namespace Lu {
 
                         const float worldSpan = 12.0f * static_cast<float>(1u << level); // 12m .. 384m
                         const float halfExtent = worldSpan * 0.5f;
-                        const float halfDepth = std::max(120.0f, worldSpan * 0.75f);
+                        const float halfDepth = std::max(256.0f, worldSpan * 0.75f);
                         const float pageWorldSize = worldSpan / static_cast<float>(dim);
                         const float texelWorldSize = worldSpan / static_cast<float>(dim * VSM_PAGE_SIZE);
 
@@ -1114,7 +1114,8 @@ namespace Lu {
                             rec.settings.normalBias,
                             rec.settings.depthBias,
                             texelWorldSize);
-                        p.lightPosAndMaxDist = glm::vec4(lightPos, rec.settings.maxShadowDistance);
+                        // For directional clipmaps, lightPosAndMaxDist.xyz stores camPos (used for circular foliage shadow fade)
+                        p.lightPosAndMaxDist = glm::vec4(glm::vec3(cam.camPos), rec.settings.maxShadowDistance);
 
                         projections[vsmId] = p;
                         maxActiveVsm = std::max(maxActiveVsm, vsmId + 1u);

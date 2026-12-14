@@ -153,12 +153,15 @@ void main() {
                 vec2 vsmUv = vec2(0.0);
                 float vsmNdcZ = 1.0;
                 if (light.type == 2u) {
+                    // Offset directional shadow sample slightly sunward/upward to prevent grass blades from
+                    // self-shadowing into a dark block while still receiving full shadows from trees, rocks, and hero.
+                    vec3 grassShadowPos = inWorldPos + toLight * 0.45 + vec3(0.0, 0.22, 0.0);
                     for (uint level = 0u; level < mapCount; ++level) {
                         uint candId = light.vsmId + level;
                         if (candId >= vsmConfig.activeVsmCount) break;
                         VsmProjectionData candProj = vsmProjections[candId];
                         vec2 candUv; float candZ;
-                        if (projectToVsm(inWorldPos, N, toLight, candProj, candUv, candZ) &&
+                        if (projectToVsm(grassShadowPos, N, toLight, candProj, candUv, candZ) &&
                             candUv.x >= 0.02 && candUv.x <= 0.98 && candUv.y >= 0.02 && candUv.y <= 0.98) {
                             uint dim = vsmConfig.virtualPagesDim;
                             uvec2 vPage = min(uvec2(candUv * float(dim)), uvec2(dim - 1u));

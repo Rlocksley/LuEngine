@@ -232,16 +232,17 @@ namespace Fantasy {
                     std::move(blades), Lu::Core::MultiMeshInstanceFormat::Foliage48);
 
                 const std::string name = grassChunkName(coord);
+                Lu::Component::MultiMesh grassMm{
+                    gState.bladeMesh,
+                    flecs::entity::null(),
+                    gState.foliagePipe,
+                    std::move(payload),
+                    glm::vec4(centerX, centerY, centerZ, cullR),
+                    Lu::Component::MultiMeshMode::Static
+                };
                 chunkEnt = world.entity(name.c_str())
                     .child_of(gState.grassRoot)
-                    .set(Lu::Component::MultiMesh{
-                        gState.bladeMesh,
-                        flecs::entity::null(),
-                        gState.foliagePipe,
-                        std::move(payload),
-                        glm::vec4(centerX, centerY, centerZ, cullR),
-                        Lu::Component::MultiMeshMode::Static
-                    })
+                    .set(std::move(grassMm))
                     .set(baseParams)
                     .set(Lu::Component::GrassChunkTag{
                         glm::vec3(centerX, centerY, centerZ),

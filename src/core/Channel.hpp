@@ -97,6 +97,7 @@ namespace Lu{
             Core::MultiMeshRawPayload rawPayload{};
             Component::MultiMeshMode mode{Component::MultiMeshMode::Static};
             Component::MultiMeshInstanceFormat format{Component::MultiMeshInstanceFormat::Full256};
+            bool castShadows{true};
         };
 
         struct UpdateMultiMeshParams{

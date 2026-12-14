@@ -128,6 +128,23 @@ void main() {
     vec3 baseLocal = inst.posScale.xyz;
     vec3 baseWorld = (parentT.model * vec4(baseLocal, 1.0)).xyz;
 
+    // Smooth circular distance fade (12m -> 20m from camera) for directional grass shadows so
+    // grass shadows never terminate on a hard square clipmap-level boundary.
+    if (proj.meta.y == 2u) {
+        float distXZ = length(baseWorld.xz - proj.lightPosAndMaxDist.xz);
+        float shadowFade = 1.0 - smoothstep(12.0, 20.0, distXZ);
+        if (shadowFade <= 0.001) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            gl_ClipDistance[0] = -1.0;
+            gl_ClipDistance[1] = -1.0;
+            gl_ClipDistance[2] = -1.0;
+            gl_ClipDistance[3] = -1.0;
+            return;
+        }
+        heightScale *= shadowFade;
+        widthScale *= mix(0.35, 1.0, shadowFade);
+    }
+
     float cYaw = cos(yaw);
     float sYaw = sin(yaw);
     vec2 bladeForward = vec2(-sYaw, cYaw);

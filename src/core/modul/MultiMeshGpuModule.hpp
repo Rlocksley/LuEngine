@@ -92,7 +92,8 @@ namespace Lu{
                                     std::move(movedInstances),
                                     std::move(rawPayload),
                                     multiMesh.mode,
-                                    format
+                                    format,
+                                    multiMesh.castShadows
                                 });
                                 entity.remove<Component::MultiMeshGpuDirty>();
                                 ++processed;

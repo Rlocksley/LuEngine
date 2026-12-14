@@ -141,8 +141,8 @@ void main() {
     if (mmId >= pc.multiMeshCount) return;
 
     MultiMesh mm = multiMeshes[mmId];
-    // Skip invalid, empty, or Particle64 (fire/sparks) chunks
-    if (mm.valid == 0u || mm.size == 0u || mm.format == 1u) return;
+    // Skip invalid, non-shadow-casting, empty, or Particle64 (fire/sparks) chunks
+    if (mm.valid == 0u || (mm.valid & MULTIMESH_FLAG_NO_SHADOW) != 0u || mm.size == 0u || mm.format == 1u) return;
 
     MeshInfo info = meshInfos[mm.meshInfoId];
     if (info.indexCount == 0u) return;
@@ -169,12 +169,14 @@ void main() {
     for (uint vsmId = 0u; vsmId < vsmConfig.activeVsmCount; ++vsmId) {
         VsmProjectionData proj = projections[vsmId];
         if ((pageHzb[proj.meta.w + VSM_HZB_ROOT_OFFSET] & requiredFlag) == 0u) continue;
-        // Grass blades (Foliage48) cast shadows in Directional Clipmap Levels 0 & 1 (up to 24m)
-        // and in nearby PointLight / SpotLight VSMs (within 20m of the light) without rasterizing distant meadow chunks.
+        // Grass blades (Foliage48, when castShadows=true) cast shadows within a 20m circle of the camera
+        // (Directional Clipmap Levels 0..2, smoothly faded 12m->20m in vertex shader to avoid square clipmap edges)
+        // and in nearby PointLight / SpotLight VSMs (within 12m of the light).
         if (mm.format == 2u) {
-            bool allowDir = (proj.meta.y == 2u && proj.scrollDelta.z <= 1);
+            bool allowDir = (proj.meta.y == 2u && proj.scrollDelta.z <= 2) &&
+                (length(worldCenter.xz - proj.lightPosAndMaxDist.xz) <= (worldRadius + 20.0));
             bool allowLocal = (proj.meta.y != 2u) &&
-                (length(worldCenter - proj.lightPosAndMaxDist.xyz) <= (worldRadius + 20.0));
+                (length(worldCenter - proj.lightPosAndMaxDist.xyz) <= (worldRadius + 12.0));
             if (!allowDir && !allowLocal) continue;
         }
         if (!sphereInFrustum(worldSphere, proj)) continue;
@@ -220,7 +222,11 @@ void main() {
 
                 if (isStatic) {
                     uint localSlot = atomicAdd(counters.mmStaticDrawCount[vsmSlot], 1u);
-                    if (localSlot >= VSM_MAX_MULTIMESH_DRAWS_PER_SLOT) continue;
+                    if (localSlot >= VSM_MAX_MULTIMESH_DRAWS_PER_SLOT) {
+                        // Never leave an incomplete static page cached as valid; retry next frame
+                        atomicAnd(pageTable[pageIdx].x, ~VSM_FLAG_STATIC_VALID);
+                        continue;
+                    }
                     atomicMax(counters.mmStaticCompactCmd[vsmSlot].x, localSlot + 1u);
                     uint drawSlot = slotBase + localSlot;
 

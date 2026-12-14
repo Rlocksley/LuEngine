@@ -227,7 +227,11 @@ void main() {
 
                 if (isStatic) {
                     uint localSlot = atomicAdd(counters.staticDrawCount[vsmSlot], 1u);
-                    if (localSlot >= VSM_MAX_MESH_DRAWS_PER_SLOT) continue;
+                    if (localSlot >= VSM_MAX_MESH_DRAWS_PER_SLOT) {
+                        // Never leave an incomplete static page cached as valid; retry next frame
+                        atomicAnd(pageTable[pageIdx].x, ~VSM_FLAG_STATIC_VALID);
+                        continue;
+                    }
                     uint drawSlot = slotBase + localSlot;
 
                     DrawIndexedIndirectCommand cmd;

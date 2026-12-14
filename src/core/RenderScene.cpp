@@ -382,7 +382,8 @@ namespace Lu {
                     request.cullSphere,
                     request.mode,
                     request.format,
-                    p.texture
+                    p.texture,
+                    request.castShadows
                 );
                 {
                     glm::vec3 invCenter(0.0f);

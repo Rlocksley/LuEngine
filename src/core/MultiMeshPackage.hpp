@@ -57,6 +57,7 @@ namespace Lu{
                 uint32_t stride{sizeof(MultiMeshMeshInstance)};
                 glm::vec4 cullSphere{};
                 uint32_t transformCount{};
+                bool castShadows{true};
             };
 
             struct PendingStagingCopy {
@@ -456,7 +457,8 @@ namespace Lu{
                                  const glm::vec4& cullSphere,
                                  const Component::MultiMeshMode mode,
                                  const MultiMeshInstanceFormat requestedFormat,
-                                 const TexturePackage& textures){
+                                 const TexturePackage& textures,
+                                 const bool castShadows = true){
                 MultiMeshComputePipeId computePipeId = INVALID_MULTI_MESH_COMPUTE_PIPE;
                 if (mode == Component::MultiMeshMode::GpuCompute) {
                     const auto computeIt = entityToComputePipeId.find(computePipeEntity);
@@ -514,6 +516,7 @@ namespace Lu{
                 data.stride = stride;
                 data.cullSphere = cullSphere;
                 data.transformCount = instanceCount;
+                data.castShadows = castShadows;
 
                 if(!meshInstanceBufferArray[id] ||
                    byteSize != meshInstanceBufferArray[id]->getSize() ||
@@ -652,7 +655,7 @@ namespace Lu{
                 if (dataIt == multiMeshes.end()) return false;
 
                 const MultiMeshData& d = dataIt->second;
-                if (d.mode != Component::MultiMeshMode::Static || d.format != MultiMeshInstanceFormat::Full256) {
+                if (!d.castShadows || d.mode != Component::MultiMeshMode::Static || d.format != MultiMeshInstanceFormat::Full256) {
                     return false;
                 }
                 const Transform& parentT = transforms.getTransformById(d.parentTransformId);
@@ -706,7 +709,7 @@ namespace Lu{
                         multiMesh.size = data.transformCount;
                         multiMesh.meshInstanceBufferAddress[0] = meshInstanceBufferArray[id]->getVkDeviceAddress(frameIndex % MAX_FRAMES_IN_FLIGHT);
                         multiMesh.meshInstanceBufferAddress[1] = meshInstanceBufferArray[id]->getVkDeviceAddress((frameIndex + 1) % MAX_FRAMES_IN_FLIGHT);
-                        multiMesh.valid = 1;
+                        multiMesh.valid = data.castShadows ? 1u : (1u | 2u);
                         multiMesh.mode = static_cast<uint32_t>(data.mode);
                         multiMesh.format = static_cast<uint32_t>(data.format);
 
