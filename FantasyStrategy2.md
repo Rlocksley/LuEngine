@@ -101,7 +101,7 @@ Build a standalone, deterministic, high-resolution C++20 procedural texture libr
 
 ---
 
-### Phase 2: Generic Procedural Botanical & Natural Environment Shape Library (`Lu::Flora` in `src/flora/`)
+### Phase 2: Generic Procedural Botanical & Natural Environment Shape Library (`Lu::Flora` in `src/flora/`) `[DONE]`
 
 Build a creative, botanically accurate C++20 3D geometry library (`src/flora/`) that replaces primitive cones/blobs with organically bent, multi-order branching trees, realistic foliage assemblies, detailed understory plants, and sculpted rocks—all adhering to LuEngine's `VK_FRONT_FACE_CLOCKWISE` winding.
 

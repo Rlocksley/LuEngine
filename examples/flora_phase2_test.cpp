@@ -1,0 +1,178 @@
+#include "Flora.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <string>
+
+#define FL_CHECK(cond, msg)                                                                  \
+    do {                                                                                     \
+        if (!(cond)) {                                                                       \
+            std::cerr << "[FAIL] " << msg << " (" << __FILE__ << ":" << __LINE__ << ")\n";   \
+            return 1;                                                                        \
+        }                                                                                    \
+    } while (0)
+
+namespace {
+
+    bool validateMesh(const std::string& label, const Lu::Flora::MeshData& m, bool allowEmpty = false) {
+        if (m.vertices.empty() || m.indices.empty()) {
+            if (allowEmpty) return true;
+            std::cerr << "[FAIL] " << label << " is empty\n";
+            return false;
+        }
+        if ((m.indices.size() % 3u) != 0u) {
+            std::cerr << "[FAIL] " << label << " index count not divisible by 3\n";
+            return false;
+        }
+        for (const auto& v : m.vertices) {
+            if (!std::isfinite(v.position.x) || !std::isfinite(v.position.y) || !std::isfinite(v.position.z)) {
+                std::cerr << "[FAIL] " << label << " has non-finite position\n";
+                return false;
+            }
+            const float nLen = glm::length(v.normal);
+            if (!std::isfinite(nLen) || std::abs(nLen - 1.0f) > 0.02f) {
+                std::cerr << "[FAIL] " << label << " has invalid normal length " << nLen << "\n";
+                return false;
+            }
+            if (!std::isfinite(v.texCoord.x) || !std::isfinite(v.texCoord.y)) {
+                std::cerr << "[FAIL] " << label << " has non-finite UV\n";
+                return false;
+            }
+        }
+        size_t cwAligned = 0;
+        const size_t triCount = m.indices.size() / 3u;
+        for (size_t i = 0; i < m.indices.size(); i += 3) {
+            const uint32_t i0 = m.indices[i], i1 = m.indices[i + 1], i2 = m.indices[i + 2];
+            if (i0 >= m.vertices.size() || i1 >= m.vertices.size() || i2 >= m.vertices.size()) {
+                std::cerr << "[FAIL] " << label << " has out-of-range index\n";
+                return false;
+            }
+            const glm::vec3 cr = glm::cross(m.vertices[i1].position - m.vertices[i0].position,
+                                            m.vertices[i2].position - m.vertices[i0].position);
+            if (glm::dot(cr, cr) < 1e-14f) {
+                std::cerr << "[FAIL] " << label << " has degenerate triangle\n";
+                return false;
+            }
+            const glm::vec3 avgN = m.vertices[i0].normal + m.vertices[i1].normal + m.vertices[i2].normal;
+            // LuEngine VK_FRONT_FACE_CLOCKWISE: dot(cross(p1-p0, p2-p0), outwardNormal) <= 0
+            if (glm::dot(cr, avgN) <= 0.05f) {
+                ++cwAligned;
+            }
+        }
+        if (cwAligned * 10u < triCount * 8u) {
+            std::cerr << "[FAIL] " << label << " failed CW winding check (" << cwAligned << "/" << triCount << ")\n";
+            return false;
+        }
+        return true;
+    }
+
+    bool validateFloraBuild(const std::string& label, const Lu::Flora::FloraBuildResult& res,
+                            bool expectWood, bool expectFoliage, bool expectBranches) {
+        if (!validateMesh(label + "::Wood", res.woodMesh, !expectWood)) return false;
+        if (!validateMesh(label + "::Foliage", res.foliageMesh, !expectFoliage)) return false;
+        if (res.woodSkinHints.size() != res.woodMesh.vertices.size()) {
+            std::cerr << "[FAIL] " << label << " woodSkinHints size mismatch\n";
+            return false;
+        }
+        if (res.foliageSkinHints.size() != res.foliageMesh.vertices.size()) {
+            std::cerr << "[FAIL] " << label << " foliageSkinHints size mismatch\n";
+            return false;
+        }
+        if (expectBranches) {
+            if (res.branches.empty()) {
+                std::cerr << "[FAIL] " << label << " missing branch hierarchy\n";
+                return false;
+            }
+            for (size_t i = 0; i < res.branches.size(); ++i) {
+                if (res.branches[i].parentBranch >= static_cast<int32_t>(i)) {
+                    std::cerr << "[FAIL] " << label << " branch parent ordering violated at " << i << "\n";
+                    return false;
+                }
+                if (res.branches[i].spine.size() < 2) {
+                    std::cerr << "[FAIL] " << label << " branch spine has < 2 nodes at " << i << "\n";
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+} // namespace
+
+int main() {
+    using namespace Lu::Flora;
+    std::cout << std::unitbuf;
+    std::cout << "=== LuEngine Phase 2: Lu::Flora Verification ===\n";
+
+    // 1. Verify all 4 tree species across LOD0 -> LOD1 -> LOD2
+    struct TreeCase { const char* name; TreeSpeciesDesc desc; uint32_t seed; };
+    const TreeCase treeCases[] = {
+        {"PineTree",    Species::pineTreeDesc(),    1001u},
+        {"OakTree",     Species::oakTreeDesc(),     2003u},
+        {"BirchTree",   Species::birchTreeDesc(),   3007u},
+        {"ElderWillow", Species::elderWillowDesc(), 4009u}
+    };
+
+    for (const auto& tc : treeCases) {
+        const FloraLodChain chain = buildTreeLodChain(tc.desc, tc.seed);
+        for (int l = 0; l < 3; ++l) {
+            FL_CHECK(validateFloraBuild(std::string(tc.name) + "_LOD" + std::to_string(l),
+                                        chain.lods[l], /*expectWood=*/true, /*expectFoliage=*/true, /*expectBranches=*/true),
+                     std::string("Tree validation failed for ") + tc.name);
+        }
+        const uint32_t t0 = chain.lods[0].totalTriangles();
+        const uint32_t t1 = chain.lods[1].totalTriangles();
+        const uint32_t t2 = chain.lods[2].totalTriangles();
+        std::cout << "  [Tree] " << tc.name
+                  << " branches(LOD0)=" << chain.lods[0].branches.size()
+                  << " tris[LOD0=" << t0 << ", LOD1=" << t1 << ", LOD2=" << t2 << "]"
+                  << " radius=" << chain.lods[0].bounds.radius << "m\n";
+        FL_CHECK(t0 > t1 && t1 > t2 && t2 > 20u,
+                 std::string("Non-monotonic LOD triangle reduction for ") + tc.name);
+    }
+
+    // 2. Verify realistic understory plants
+    {
+        const auto fern = Species::buildFernRosette(5101u, LodLevel::LOD0);
+        const auto bush = Species::buildWoodyBush(5203u, LodLevel::LOD0);
+        const auto flw  = Species::buildWildflowerCluster(5309u, {0.98f, 0.80f, 0.18f}, {0.55f, 0.28f, 0.06f}, LodLevel::LOD0);
+        const auto mush = Species::buildMushroomCluster(5413u, {0.76f, 0.16f, 0.11f}, LodLevel::LOD0);
+
+        FL_CHECK(validateFloraBuild("FernRosette", fern, false, true, true), "FernRosette invalid");
+        FL_CHECK(validateFloraBuild("WoodyBush",   bush, true,  true, true), "WoodyBush invalid");
+        FL_CHECK(validateFloraBuild("Wildflower",  flw,  true,  false, true), "Wildflower invalid");
+        FL_CHECK(validateFloraBuild("Mushroom",    mush, true,  false, true), "Mushroom invalid");
+        std::cout << "  [Plants] Fern=" << fern.totalTriangles()
+                  << " Bush=" << bush.totalTriangles()
+                  << " Wildflower=" << flw.totalTriangles()
+                  << " Mushroom=" << mush.totalTriangles() << " tris\n";
+    }
+
+    // 3. Verify sculpted natural rocks, logs & monoliths across LODs
+    {
+        const auto b0 = Rocks::buildCliffBoulder(6001u, {1.4f, 0.95f, 1.25f}, LodLevel::LOD0);
+        const auto b1 = Rocks::buildCliffBoulder(6001u, {1.4f, 0.95f, 1.25f}, LodLevel::LOD1);
+        const auto b2 = Rocks::buildCliffBoulder(6001u, {1.4f, 0.95f, 1.25f}, LodLevel::LOD2);
+        const auto peb  = Rocks::buildPebbleCluster(6103u, LodLevel::LOD0);
+        const auto log  = Rocks::buildFallenLog(6209u, 3.8f, 0.28f, LodLevel::LOD0);
+        const auto rune = Rocks::buildRuneStandingStone(6311u, 4.2f, LodLevel::LOD0);
+
+        FL_CHECK(validateMesh("BoulderLOD0", b0), "Boulder LOD0 invalid");
+        FL_CHECK(validateMesh("BoulderLOD1", b1), "Boulder LOD1 invalid");
+        FL_CHECK(validateMesh("BoulderLOD2", b2), "Boulder LOD2 invalid");
+        FL_CHECK(b0.triangleCount() > b1.triangleCount() && b1.triangleCount() > b2.triangleCount(),
+                 "Boulder LOD reduction must be monotonic");
+        FL_CHECK(validateMesh("PebbleCluster", peb), "PebbleCluster invalid");
+        FL_CHECK(validateMesh("FallenLog", log), "FallenLog invalid");
+        FL_CHECK(validateMesh("RuneStandingStone", rune), "RuneStandingStone invalid");
+        std::cout << "  [Rocks] Boulder[LOD0=" << b0.triangleCount()
+                  << ", LOD1=" << b1.triangleCount()
+                  << ", LOD2=" << b2.triangleCount()
+                  << "] Pebbles=" << peb.triangleCount()
+                  << " FallenLog=" << log.triangleCount()
+                  << " RuneStone=" << rune.triangleCount() << " tris\n";
+    }
+
+    std::cout << "[PASS] Phase 2 Lu::Flora verification succeeded!\n";
+    return 0;
+}
