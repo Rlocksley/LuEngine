@@ -51,45 +51,6 @@ namespace Flora {
         glm::vec3 mossTint{0.46f, 0.66f, 0.36f};
     };
 
-
-    enum class RockType : uint8_t {
-        GraniteBoulder = 0,
-        BasaltColumnCluster,
-        SedimentarySlab,
-        AlpineSlateShard,
-        RiverCobble,
-        TalusScree,
-        CrystalOutcrop,
-        StandingStoneRuin
-    };
-
-    struct RockDesc {
-        RockType type{RockType::GraniteBoulder};
-        glm::vec3 scale{1.4f, 0.95f, 1.25f};
-        int fracturePlanes{10};
-        float sharpCreaseBlend{0.48f};   // Blend toward face normal on sharp dihedral edges (>32 deg)
-        float strataFrequency{2.4f};     // For SedimentarySlab
-        float strataTerraceAmp{0.22f};
-        float dipAngleDeg{28.0f};        // For AlpineSlateShard / tilted beds
-        float mossAmount{0.48f};         // Upward-facing moss tint strength
-        float wetnessLineY{0.22f};       // For RiverCobble waterline darkening
-        glm::vec3 baseTint{0.82f, 0.82f, 0.84f};
-        glm::vec3 mossTint{0.58f, 0.78f, 0.46f};
-        glm::vec3 crystalTint{0.62f, 0.42f, 0.96f};
-        bool encodeWeatheringMask{false}; // If true, v.color = (creviceAO, topMoss, edgeWear, strata) for triplanar shader
-    };
-
-    struct BasaltClusterDesc {
-        int columnCount{12};
-        float minHeight{1.0f};
-        float maxHeight{4.2f};
-        float hexRadius{0.34f};
-        float clusterSpread{1.8f};
-        float topFractureTilt{0.18f};
-        glm::vec3 baseTint{0.42f, 0.44f, 0.48f};
-        glm::vec3 mossTint{0.46f, 0.66f, 0.36f};
-    };
-
 namespace Rocks {
 
     namespace Detail {
@@ -163,43 +124,7 @@ namespace Rocks {
                 const float l = glm::length(n);
                 n = (l > 1e-6f) ? (n / l) : glm::vec3(0.0f, 1.0f, 0.0f);
             }
-        // Emits a sculpted closed polyhedron with dihedral-aware sharp creases, crevice AO,
-        // moss-top & convex edge-wear modulation, and seamless triplanar-friendly UVs.
-        inline void finalizeSculptedRock(MeshData& out,
-                                         const std::vector<glm::vec3>& sculpted,
-                                         const std::vector<uint32_t>& rawIdx,
-                                         const glm::vec3& centerRef,
-                                         const glm::vec3& scale,
-                                         const RockDesc& desc) {
-            std::vector<glm::vec3> smoothN(sculpted.size(), glm::vec3(0.0f));
-            for (size_t i = 0; i < rawIdx.size(); i += 3) {
-                const glm::vec3& p0 = sculpted[rawIdx[i]];
-                const glm::vec3& p1 = sculpted[rawIdx[i + 1]];
-                const glm::vec3& p2 = sculpted[rawIdx[i + 2]];
-                glm::vec3 fn = glm::cross(p1 - p0, p2 - p0);
-                const glm::vec3 centroid = (p0 + p1 + p2) * (1.0f / 3.0f) - centerRef;
-                if (glm::dot(fn, centroid) < 0.0f) fn = -fn;
-                smoothN[rawIdx[i]]     += fn;
-                smoothN[rawIdx[i + 1]] += fn;
-                smoothN[rawIdx[i + 2]] += fn;
-            }
-            for (auto& n : smoothN) {
-                const float l = glm::length(n);
-                n = (l > 1e-6f) ? (n / l) : glm::vec3(0.0f, 1.0f, 0.0f);
-            }
 
-            // Estimate per-vertex radial curvature/convexity relative to average radius
-            float avgDist = 0.0f;
-            for (const auto& p : sculpted) avgDist += glm::length(p - centerRef);
-            avgDist = std::max(avgDist / std::max(static_cast<float>(sculpted.size()), 1.0f), 0.1f);
-
-            out.vertices.reserve(out.vertices.size() + rawIdx.size());
-            out.indices.reserve(out.indices.size() + rawIdx.size());
-            for (size_t i = 0; i < rawIdx.size(); i += 3) {
-                const uint32_t ia = rawIdx[i], ib = rawIdx[i + 1], ic = rawIdx[i + 2];
-                const glm::vec3& p0 = sculpted[ia];
-                const glm::vec3& p1 = sculpted[ib];
-                const glm::vec3& p2 = sculpted[ic];
             // Estimate per-vertex radial curvature/convexity relative to average radius
             float avgDist = 0.0f;
             for (const auto& p : sculpted) avgDist += glm::length(p - centerRef);
@@ -218,44 +143,7 @@ namespace Rocks {
                 fn = glm::normalize(fn);
                 const glm::vec3 outward = smoothN[ia] + smoothN[ib] + smoothN[ic];
                 if (glm::dot(fn, outward) < 0.0f) fn = -fn;
-                glm::vec3 fn = glm::cross(p1 - p0, p2 - p0);
-                if (glm::dot(fn, fn) < 1e-12f) continue;
-                fn = glm::normalize(fn);
-                const glm::vec3 outward = smoothN[ia] + smoothN[ib] + smoothN[ic];
-                if (glm::dot(fn, outward) < 0.0f) fn = -fn;
 
-                auto makeVert = [&](uint32_t idx, const glm::vec3& p) {
-                    // Dihedral-aware crisp crease: sharp facets (>32 deg from smoothN) snap crisply toward fn
-                    const float cosDihedral = std::clamp(glm::dot(smoothN[idx], fn), -1.0f, 1.0f);
-                    const float creaseFactor = Math::smoothstep(0.92f, 0.72f, cosDihedral);
-                    const float nBlend = std::clamp(desc.sharpCreaseBlend * (0.45f + 0.55f * creaseFactor), 0.0f, 0.92f);
-                    const glm::vec3 n = glm::normalize(glm::mix(smoothN[idx], fn, nBlend));
-
-                    const float relR = glm::length(p - centerRef) / avgDist;
-                    const float creviceAo = std::clamp(0.55f + 0.45f * Math::smoothstep(0.68f, 1.10f, relR), 0.30f, 1.0f);
-                    const float groundAo  = Math::smoothstep(-0.12f, 0.55f, p.y / std::max(scale.y, 0.2f));
-                    const float combinedAo = std::clamp(creviceAo * (0.72f + 0.28f * groundAo), 0.30f, 1.0f);
-                    const float topMoss   = Math::smoothstep(0.48f, 0.86f, n.y) * desc.mossAmount;
-                    const float edgeWear  = Math::smoothstep(0.82f, 0.62f, cosDihedral) * Math::smoothstep(0.92f, 1.18f, relR);
-                    const float strata    = 0.5f + 0.5f * std::sin(p.y * desc.strataFrequency * kTwoPi);
-
-                    glm::vec4 vCol;
-                    if (desc.encodeWeatheringMask) {
-                        vCol = glm::vec4(combinedAo, topMoss, edgeWear, strata);
-                    } else {
-                        glm::vec3 col = glm::mix(desc.baseTint, desc.mossTint, topMoss);
-                        col = glm::mix(col, col * 1.16f + glm::vec3(0.05f), edgeWear * 0.45f);
-                        col *= combinedAo;
-                        vCol = glm::vec4(col, 1.0f);
-                    }
-
-                    const glm::vec3 an = glm::abs(n);
-                    glm::vec2 uv;
-                    if (an.y >= an.x && an.y >= an.z)      uv = glm::vec2(p.x, p.z) * 0.55f;
-                    else if (an.x >= an.y && an.x >= an.z) uv = glm::vec2(p.z, p.y) * 0.55f;
-                    else                                   uv = glm::vec2(p.x, p.y) * 0.55f;
-                    return Lu::Vertex::Mesh{p, n, vCol, uv};
-                };
                 auto makeVert = [&](uint32_t idx, const glm::vec3& p) {
                     // Dihedral-aware crisp crease: sharp facets (>32 deg from smoothN) snap crisply toward fn
                     const float cosDihedral = std::clamp(glm::dot(smoothN[idx], fn), -1.0f, 1.0f);
