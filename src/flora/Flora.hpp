@@ -13,3 +13,4 @@
 #include "FloraInteraction.hpp"
 #include "FloraLod.hpp"
 #include "FloraSkeletonBuilder.hpp"
+#include "FloraBiome.hpp"

@@ -16,7 +16,7 @@ This document defines an **8-Phase architectural and implementation roadmap** (g
 | **Section II: Diverse Stones & Whole Cliffs** | Phase 3 | **`[DONE]`** | `examples/flora_section2_cliffs.cpp` (`lu_flora_section2_cliffs`) |
 | **Section III: Non-Tree Plants & AAA Grass** | Phases 4–5 | **`[DONE]`** | `examples/flora_section3_plants_grass.cpp` (`lu_flora_section3_plants_grass`) |
 | **Section IV: Living Flora Animation & Interaction** | Phases 6–7 | **`[DONE]`** | `examples/flora_section4_wind_interaction.cpp` (`lu_flora_section4_wind_interaction`) |
-| **Section V: PBR Standards, Biome Ecology & QA** | Phase 8 | **`[TODO]`** | `examples/flora_section5_biome.cpp` (`lu_flora_section5_biome`) |
+| **Section V: PBR Standards, Biome Ecology & QA** | Phase 8 | **`[DONE]`** | `examples/flora_section5_biome.cpp` (`lu_flora_section5_biome`) |
 
 ### Engineering Invariants & Bug-Fix Log (Must Preserve in Remaining Sections)
 
@@ -58,7 +58,7 @@ LuEngine/
 │   ├── FloraWindField.hpp           # [DONE] Unified CPU/GPU global wind, gust fronts, turbulence & wind-shadow volumes
 │   ├── FloraInteraction.hpp         # [DONE] World-space persistent Bend/Trample Map & viscoelastic recovery
 │   ├── FloraSkeletonBuilder.hpp     # [DONE] Multi-depth spring-rigged SkeletonAsset + directional recoil + chop hooks
-│   └── FloraBiome.hpp               # [TODO - Phase 8] Ecological placement rules, nurse logs, cliff-to-talus & canopy-shade layering
+│   └── FloraBiome.hpp               # [DONE] Unified PBR catalog, ecological placement rules, nurse logs, cliff-to-talus & canopy-shade layering
 ├── shader/
 │   ├── mesh_cliff_triplanar.frag    # [DONE] World-space triplanar PBR + Whiteout normals + VSM + atmosphere
 │   ├── flora_wind_pivot.glsl        # [DONE] Pivot-baked 4-tier arc-length-preserving GPU wind + normal rotation
@@ -70,7 +70,7 @@ LuEngine/
     ├── flora_section2_cliffs.cpp    # [DONE] Section II Visual 3D Showcase (lu_flora_section2_cliffs)
     ├── flora_section3_plants_grass.cpp    # [DONE] Section III Visual 3D Showcase (lu_flora_section3_plants_grass)
     ├── flora_section4_wind_interaction.cpp# [DONE] Section IV Visual 3D Showcase (lu_flora_section4_wind_interaction)
-    └── flora_section5_biome.cpp           # [TODO] Section V Visual 3D Showcase
+    └── flora_section5_biome.cpp           # [DONE] Section V Visual 3D Showcase (lu_flora_section5_biome)
 ```
 
 ---
@@ -242,13 +242,13 @@ This section upgrades both **GPU instanced wind** (`tree_wind.glsl`, `foliage_wi
 
 ---
 
-## Section V: PBR Material Standards, Ecological Biome Composition & Automated QA (Phase 8) `[TODO]`
+## Section V: PBR Material Standards, Ecological Biome Composition & Automated QA (Phase 8) `[DONE]`
 
 *(Note: Multi-LOD generation, impostors, and GPU-culling LOD selection are handled separately in `LODStrategy.md`.)*
 
 ---
 
-### Phase 8: PBR Vertex Standards, Ecological Biome Composition & Headless AAA QA `[TODO]`
+### Phase 8: PBR Vertex Standards, Ecological Biome Composition & Headless AAA QA `[DONE]`
 
 - **Sub-Phase 8.1 — Unified `Lu::Flora` ↔ `Lu::ProcTex` PBR Vertex & Material Contract**
   - Standardize vertex color, UV, and material channel packing across all trees, plants, grass clumps, rocks, and cliffs (AO, wetness/moss mask, edge-wear, wind hierarchy, subsurface thickness) and add a `Lu::Flora::registerDefaultCatalog(world)` helper wired cleanly to `Lu::ProcTex`.
@@ -265,7 +265,7 @@ This section upgrades both **GPU instanced wind** (`tree_wind.glsl`, `foliage_wi
     2. **Animation & Shadow Lockstep Audit:** Zero detached collars at gale wind, unit-length rotated normals, and verified persistent trample decay curves.
     3. **Biome Generation Determinism & Overlap Audit:** Zero illegal trunk/boulder overlaps and reproducible seeded scatter.
 
-### Section V Visual Showcase (`examples/flora_section5_biome.cpp` — `lu_flora_section5_biome`) `[TODO]`
+### Section V Visual Showcase (`examples/flora_section5_biome.cpp` — `lu_flora_section5_biome`) `[DONE]`
 
 - **Interactive 3D Alpine-to-Valley Living Biome** combining every single system from Sections I–V (watertight 10-species forests, SDF cliffs/arches/basalt toes, climbing vines, multi-species meadows with seed heads, pivot-baked storm wind, persistent trample trails, and ecological guild placement) with camera presets `1–5` and `--headless` QA validation.
 
@@ -282,4 +282,4 @@ This section upgrades both **GPU instanced wind** (`tree_wind.glsl`, `foliage_wi
 | **III. Plants & Grass** | **Phase 5** | `[DONE]` | Multi-blade grass clumps, seed panicles, 8+ grass species, multi-species `GrassField` + showcase | `FloraGrass.hpp`, `GrassModule.hpp`, `flora_section3_plants_grass.cpp` |
 | **IV. Living Animation** | **Phase 6** | `[DONE]` | Pivot-baked 4-tier GPU wind, normal rotation, unified gust/turbulence & VSM lockstep | `FloraWindField.hpp`, `flora_wind_pivot.glsl`, `multi_mesh_tree_wind.vert` |
 | **IV. Living Animation** | **Phase 7** | `[DONE]` | Persistent GPU Bend/Trample Map (spring-back trails), directional spring skeletons + showcase | `FloraInteraction.hpp`, `FloraSkeletonBuilder.hpp`, `flora_section4_wind_interaction.cpp` |
-| **V. Ecology & QA** | **Phase 8** | `[TODO]` | Unified PBR vertex/material contract, `FloraBiome.hpp` ecology, headless QA + biome showcase | `FloraBiome.hpp`, `flora_section5_biome.cpp` |
+| **V. Ecology & QA** | **Phase 8** | `[DONE]` | Unified PBR vertex/material contract, `FloraBiome.hpp` ecology, headless QA + biome showcase | `FloraBiome.hpp`, `flora_section5_biome.cpp` |

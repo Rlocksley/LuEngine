@@ -18,11 +18,13 @@ add_library(lu_flora STATIC
     FloraInteraction.hpp
     FloraLod.hpp
     FloraSkeletonBuilder.hpp
+    FloraBiome.hpp
 )
 
 target_include_directories(lu_flora PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ../core
+    ../proctex
 )
 
 target_link_libraries(lu_flora PUBLIC
@@ -30,4 +32,5 @@ target_link_libraries(lu_flora PUBLIC
     glm::glm
     flecs::flecs
     lu_core
+    lu_proctex
 )

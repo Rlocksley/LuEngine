@@ -433,6 +433,36 @@ int main() {
                 std::cout << "  [Grass] " << grassNames[g] << " tris=" << clump.triangleCount() << "\n";
             }
         }
+
+        // 6. Verify Section V (Phase 8): PBR Contract, Ecological Biome Determinism & Zero Illegal Overlaps
+        {
+            const auto sampleOak = Species::buildOakTree(2003u, LodLevel::LOD0);
+            FL_CHECK(PbrContract::verifyMeshContract(sampleOak.woodMesh), "Oak wood failed PBR contract");
+            FL_CHECK(PbrContract::verifyMeshContract(sampleOak.foliageMesh), "Oak foliage failed PBR contract");
+
+            BiomeDesc bd{};
+            bd.minXZ = {-36.0f, -36.0f};
+            bd.maxXZ = { 36.0f,  36.0f};
+            bd.waterLevelY = -0.25f;
+            bd.alpineAltitudeY = 4.0f;
+            bd.cliffFootprints = { {{0.0f, -24.0f}, 10.0f}, {{20.0f, -10.0f}, 6.5f} };
+            bd.heightSampler = [](float x, float z) {
+                return Math::smoothstep(-5.0f, -35.0f, z) * 6.5f + std::sin(x * 0.08f) * std::cos(z * 0.08f) * 0.4f;
+            };
+            const auto b1 = Biome::composeBiome(bd, 9001u);
+            const auto b2 = Biome::composeBiome(bd, 9001u);
+            FL_CHECK(!b1.placements.empty(), "Biome composition produced 0 placements");
+            FL_CHECK(b1.illegalOverlapCount == 0u, "Biome composition had illegal trunk/boulder/cliff overlaps");
+            FL_CHECK(b1.placements.size() == b2.placements.size(), "Biome composition is not deterministic (size mismatch)");
+            for (size_t i = 0; i < b1.placements.size(); ++i) {
+                FL_CHECK(b1.placements[i].position == b2.placements[i].position &&
+                         b1.placements[i].kind == b2.placements[i].kind,
+                         "Biome composition is not deterministic (placement mismatch)");
+            }
+            std::cout << "  [BiomeQA] placements=" << b1.placements.size()
+                      << " canopies=" << b1.canopyCenters.size()
+                      << " illegalOverlaps=0 (deterministic seeded scatter verified)\n";
+        }
     }
 
     std::cout << "[PASS] Phase 2 Lu::Flora verification succeeded!\n";
