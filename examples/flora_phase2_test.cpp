@@ -120,6 +120,60 @@ namespace {
         return openEdges;
     }
 
+    // Strict directed half-edge manifold check:
+    // Verifies EVERY directed edge (a -> b) has an exact opposite half-edge (b -> a).
+    // Catches BOTH open holes AND single backface-flipped triangles!
+    size_t countDirectedManifoldErrors(const Lu::Flora::MeshData& m) {
+        using PosKey = std::tuple<int64_t, int64_t, int64_t>;
+        std::map<PosKey, uint32_t> posToId;
+        std::vector<uint32_t> remap(m.vertices.size(), 0u);
+        uint32_t nextId = 0u;
+        for (size_t i = 0; i < m.vertices.size(); ++i) {
+            const auto& p = m.vertices[i].position;
+            const PosKey key{
+                static_cast<int64_t>(std::llround(p.x * 10000.0f)),
+                static_cast<int64_t>(std::llround(p.y * 10000.0f)),
+                static_cast<int64_t>(std::llround(p.z * 10000.0f))
+            };
+            auto it = posToId.find(key);
+            if (it == posToId.end()) {
+                posToId.emplace(key, nextId);
+                remap[i] = nextId++;
+            } else {
+                remap[i] = it->second;
+            }
+        }
+
+        std::unordered_map<uint64_t, int32_t> halfEdgeCount;
+        halfEdgeCount.reserve(m.indices.size());
+        auto addDirEdge = [&](uint32_t a, uint32_t b) {
+            if (a == b) return;
+            const uint64_t dk = (static_cast<uint64_t>(a) << 32) | static_cast<uint64_t>(b);
+            ++halfEdgeCount[dk];
+        };
+
+        for (size_t i = 0; i + 2 < m.indices.size(); i += 3) {
+            const uint32_t a = remap[m.indices[i]];
+            const uint32_t b = remap[m.indices[i + 1]];
+            const uint32_t c = remap[m.indices[i + 2]];
+            addDirEdge(a, b);
+            addDirEdge(b, c);
+            addDirEdge(c, a);
+        }
+
+        size_t mismatch = 0;
+        for (const auto& kv : halfEdgeCount) {
+            const uint32_t a = static_cast<uint32_t>(kv.first >> 32);
+            const uint32_t b = static_cast<uint32_t>(kv.first & 0xffffffffu);
+            const uint64_t opp = (static_cast<uint64_t>(b) << 32) | static_cast<uint64_t>(a);
+            const auto it = halfEdgeCount.find(opp);
+            if (it == halfEdgeCount.end() || it->second != kv.second) {
+                ++mismatch;
+            }
+        }
+        return mismatch;
+    }
+
     bool validateFloraBuild(const std::string& label, const Lu::Flora::FloraBuildResult& res,
                             bool expectWood, bool expectFoliage, bool expectBranches) {
         if (!validateMesh(label + "::Wood", res.woodMesh, !expectWood)) return false;
@@ -247,6 +301,60 @@ int main() {
                   << "] Pebbles=" << peb.triangleCount()
                   << " FallenLog=" << log.triangleCount()
                   << " RuneStone=" << rune.triangleCount() << " tris\n";
+    }
+
+    // 4. Verify Section II (Phase 3): all 8 Geological Stone Families + 4 Whole Procedural Cliff Formations
+    {
+        struct RockCase { const char* name; RockType type; };
+        const RockCase rockCases[] = {
+            {"GraniteBoulder",      RockType::GraniteBoulder},
+            {"BasaltColumnCluster", RockType::BasaltColumnCluster},
+            {"SedimentarySlab",     RockType::SedimentarySlab},
+            {"AlpineSlateShard",    RockType::AlpineSlateShard},
+            {"RiverCobble",         RockType::RiverCobble},
+            {"TalusScree",          RockType::TalusScree},
+            {"CrystalOutcrop",      RockType::CrystalOutcrop},
+            {"StandingStoneRuin",   RockType::StandingStoneRuin}
+        };
+        for (size_t i = 0; i < std::size(rockCases); ++i) {
+            RockDesc rd{};
+            rd.type = rockCases[i].type;
+            const auto r0 = Rocks::buildRock(rd, 7001u + static_cast<uint32_t>(i) * 19u, LodLevel::LOD0);
+            const auto r2 = Rocks::buildRock(rd, 7001u + static_cast<uint32_t>(i) * 19u, LodLevel::LOD2);
+            FL_CHECK(validateMesh(std::string("Rock_") + rockCases[i].name + "_LOD0", r0), "Rock LOD0 invalid");
+            FL_CHECK(validateMesh(std::string("Rock_") + rockCases[i].name + "_LOD2", r2), "Rock LOD2 invalid");
+            FL_CHECK(r0.triangleCount() > r2.triangleCount(),
+                     std::string("Rock LOD0 must exceed LOD2 for ") + rockCases[i].name);
+            std::cout << "  [Stone] " << rockCases[i].name
+                      << " tris[LOD0=" << r0.triangleCount() << ", LOD2=" << r2.triangleCount() << "]\n";
+        }
+
+        CliffDesc cd{};
+        const auto wall0  = Cliffs::buildCliffWall(cd, 8001u, LodLevel::LOD0);
+        const auto wall2  = Cliffs::buildCliffWall(cd, 8001u, LodLevel::LOD2);
+        const auto stack0 = Cliffs::buildSeaStack(cd, 8101u, LodLevel::LOD0);
+        const auto arch0  = Cliffs::buildRockArch(cd, 8201u, LodLevel::LOD0);
+        const auto mesa0  = Cliffs::buildMesaButte(cd, 8301u, LodLevel::LOD0);
+
+        FL_CHECK(validateMesh("CliffWall_LOD0", wall0.mesh), "CliffWall LOD0 invalid");
+        FL_CHECK(validateMesh("CliffWall_Collider", wall0.colliderMesh), "CliffWall collider invalid");
+        FL_CHECK(wall0.mesh.triangleCount() > wall2.mesh.triangleCount(), "CliffWall LOD reduction failed");
+        FL_CHECK(!wall0.talusAnchorPoints.empty(), "CliffWall missing talus anchors");
+        FL_CHECK(countDirectedManifoldErrors(wall0.mesh) == 0u, "CliffWall LOD0 must be directed-manifold watertight (0 holes, 0 flipped tris)");
+        FL_CHECK(validateMesh("SeaStack_LOD0", stack0.mesh), "SeaStack invalid");
+        FL_CHECK(countDirectedManifoldErrors(stack0.mesh) == 0u, "SeaStack must be directed-manifold watertight");
+        FL_CHECK(validateMesh("RockArch_LOD0", arch0.mesh), "RockArch invalid");
+        FL_CHECK(countDirectedManifoldErrors(arch0.mesh) == 0u, "RockArch must be directed-manifold watertight");
+        FL_CHECK(validateMesh("MesaButte_LOD0", mesa0.mesh), "MesaButte invalid");
+        FL_CHECK(countDirectedManifoldErrors(mesa0.mesh) == 0u, "MesaButte must be directed-manifold watertight");
+
+        std::cout << "  [Cliffs] Wall[LOD0=" << wall0.mesh.triangleCount()
+                  << ", LOD2=" << wall2.mesh.triangleCount()
+                  << ", collider=" << wall0.colliderMesh.triangleCount()
+                  << "] SeaStack=" << stack0.mesh.triangleCount()
+                  << " RockArch=" << arch0.mesh.triangleCount()
+                  << " MesaButte=" << mesa0.mesh.triangleCount()
+                  << " (all directed-manifold watertight, flippedOrOpenHalfEdges=0)\n";
     }
 
     std::cout << "[PASS] Phase 2 Lu::Flora verification succeeded!\n";

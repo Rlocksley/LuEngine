@@ -11,6 +11,7 @@ add_library(lu_flora STATIC
     FloraTreeGrammar.hpp
     FloraSpecies.hpp
     FloraRocks.hpp
+    FloraCliffs.hpp
     FloraLod.hpp
     FloraSkeletonBuilder.hpp
 )

@@ -6,5 +6,6 @@
 #include "FloraTreeGrammar.hpp"
 #include "FloraSpecies.hpp"
 #include "FloraRocks.hpp"
+#include "FloraCliffs.hpp"
 #include "FloraLod.hpp"
 #include "FloraSkeletonBuilder.hpp"

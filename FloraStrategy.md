@@ -196,7 +196,11 @@ This section overhauls `FloraRocks.hpp` from a single smoothed icosphere into a 
 
 ---
 
-### Section II Example: Coastal Basalt & Stratified Sandstone Cliff Formation
+### Section II Example: Coastal Basalt & Stratified Sandstone Cliff Formation (`examples/flora_section2_cliffs.cpp`) `[IMPLEMENTED]`
+
+**Runnable Visual 3D Showcase (`lu_flora_section2_cliffs`):**
+- Showcases a **34 m Stratified Sandstone Cliff Escarpment** (3D SDF + Dual Contouring with true overhangs, tilted bedding strata, vertical fissures, world-space triplanar shader `mesh_cliff_triplanar.frag`, basalt column toe stacks, auto-placed talus scree, and a rim-top Coastal Pine), plus a fly-through **Natural Carved Rock Arch**, a wave-undercut **Coastal Sea-Stack**, a **Highland Mesa Butte**, and a front **8-Family Stone Specimen Gallery**.
+- Camera presets: `1` (Overview), `2` (Cliff Overhang & Basalt Toe), `3` (Natural Rock Arch), `4` (Sea-Stack & Mesa), `5` (8-Family Stone Gallery).
 
 **Upgraded Section II API Example (`src/flora/FloraCliffs.hpp` & `src/flora/FloraRocks.hpp`):**
 
