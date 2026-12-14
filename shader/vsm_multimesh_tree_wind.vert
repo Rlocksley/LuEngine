@@ -3,7 +3,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_ARB_shader_draw_parameters : require
 #include "vsm_common.glsl"
-#include "tree_wind.glsl"
+#include "flora_wind_pivot.glsl"
 
 // VSM shadow vertex shader for GPU-wind-animated Full256 trees, bushes, ferns & flowers.
 // Uses tree_wind.glsl in 1:1 lockstep with multi_mesh_tree_wind.vert.
@@ -131,8 +131,8 @@ void main() {
     vec3 worldPos = (model * vec4(inPosition, 1.0)).xyz;
     vec3 dummyNormal = vec3(0.0, 1.0, 0.0);
 
-    // Exact same macro trunk & meso branch deformation as multi_mesh_tree_wind.vert
-    treeDeformVertex(worldPos, dummyNormal, instOriginWorld, inPosition, 0.0, vsmConfig.time, mp.params);
+    // 1:1 bitwise lockstep trunk, bough, trample & shockwave deformation with multi_mesh_tree_wind.vert
+    floraWindPivotDeform(worldPos, dummyNormal, instOriginWorld, inPosition, 0.0, vsmConfig.time, mp.params);
 
     vec4 atlasClip;
     vec4 clipDist;

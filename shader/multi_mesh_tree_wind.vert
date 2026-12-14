@@ -2,7 +2,7 @@
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_ARB_shader_draw_parameters : require
-#include "tree_wind.glsl"
+#include "flora_wind_pivot.glsl"
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
@@ -106,7 +106,7 @@ void main() {
 
     // Botanical cards have stem at v=1.0 and leaf tip at v=0.0
     float leafTipMask = clamp(1.0 - inTexCoord.y, 0.0, 1.0);
-    treeDeformVertex(worldPos, worldNormal, instOriginWorld, inPosition, leafTipMask, camera.time, mp.params);
+    floraWindPivotDeform(worldPos, worldNormal, instOriginWorld, inPosition, leafTipMask, camera.time, mp.params);
 
     gl_Position = camera.viewProjection * vec4(worldPos, 1.0);
     outWorldNormal = worldNormal;

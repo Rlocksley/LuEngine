@@ -14,6 +14,8 @@ add_library(lu_flora STATIC
     FloraCliffs.hpp
     FloraPlants.hpp
     FloraGrass.hpp
+    FloraWindField.hpp
+    FloraInteraction.hpp
     FloraLod.hpp
     FloraSkeletonBuilder.hpp
 )

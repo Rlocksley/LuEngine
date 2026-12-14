@@ -9,5 +9,7 @@
 #include "FloraCliffs.hpp"
 #include "FloraPlants.hpp"
 #include "FloraGrass.hpp"
+#include "FloraWindField.hpp"
+#include "FloraInteraction.hpp"
 #include "FloraLod.hpp"
 #include "FloraSkeletonBuilder.hpp"

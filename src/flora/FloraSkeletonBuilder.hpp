@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FloraTypes.hpp"
+#include "FloraInteraction.hpp"
 #include "AnimationLibrary.hpp"
 #include "Constant.hpp"
 #include "ResourceHelpers.hpp"
@@ -30,11 +31,130 @@ namespace Flora {
         std::vector<Lu::Vertex::Skeleton> foliageVertices{};
         std::vector<uint32_t> foliageIndices{};
 
-        // Per-bone metadata for procedural coupled-oscillator animation synthesis
+        // Per-bone metadata for procedural coupled-oscillator animation & Phase 7.2 spring physics
         std::vector<uint8_t> boneDepth{};
         std::vector<float> boneNormalizedT{};
         std::vector<float> bonePhase{};
         std::vector<glm::vec3> boneWorldBindPos{};
+        std::vector<float> boneStiffness{};   // Physical branch stiffness k ~ R^4 / L^3
+        std::vector<float> boneDamping{};     // Viscoelastic damping coefficient per bone
+    };
+
+    // Sub-Phase 7.2: Real-time directional spring-damper recoil solver blended over wind animation
+    struct DirectionalSpringRig {
+        std::vector<float> angleOffset{};      // Current angular deflection (rad) per bone
+        std::vector<float> angleVelocity{};    // Current angular velocity (rad/s) per bone
+        std::vector<glm::vec3> bendAxis{};     // World-space axis perpendicular to impact vector
+
+        void initFromSkeleton(const FloraSkeletonData& skel) {
+            const size_t n = skel.asset.nodes.size();
+            angleOffset.assign(n, 0.0f);
+            angleVelocity.assign(n, 0.0f);
+            bendAxis.assign(n, glm::vec3(1.0f, 0.0f, 0.0f));
+        }
+
+        // Excites exact affected branches away from an impact position/direction
+        void applyDirectionalImpact(const FloraSkeletonData& skel,
+                                    const glm::vec3& treeWorldPos,
+                                    const glm::vec3& impactWorldPos,
+                                    const glm::vec3& impactDir,
+                                    float radius,
+                                    float force) {
+            const size_t n = std::min(angleVelocity.size(), skel.boneWorldBindPos.size());
+            const glm::vec3 dir = (glm::length(impactDir) > 1e-4f) ? glm::normalize(impactDir) : glm::vec3(1.0f, 0.0f, 0.0f);
+            const glm::vec3 axis = glm::normalize(glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), dir) + glm::vec3(1e-5f, 0.0f, 0.0f));
+
+            for (size_t i = 1; i < n; ++i) {
+                const glm::vec3 boneWorld = treeWorldPos + skel.boneWorldBindPos[i];
+                const float dist = glm::length(boneWorld - impactWorldPos);
+                if (dist >= radius) continue;
+
+                const float falloff = 1.0f - Math::smoothstep(0.0f, radius, dist);
+                const float stiff = (i < skel.boneStiffness.size()) ? std::max(skel.boneStiffness[i], 0.35f) : 1.0f;
+                const float depthGain = (skel.boneDepth[i] == 0) ? 0.45f : (skel.boneDepth[i] == 1 ? 0.90f : 1.35f);
+                const float impulse = force * falloff * depthGain / std::sqrt(stiff);
+
+                bendAxis[i] = axis;
+                angleVelocity[i] = std::clamp(angleVelocity[i] + impulse * 4.5f, -6.5f, 6.5f);
+            }
+        }
+
+        // Couples a transient radial shockwave into the hero tree skeleton
+        void applyShockwave(const FloraSkeletonData& skel,
+                            const glm::vec3& treeWorldPos,
+                            const FloraImpulseEvent& ev) {
+            const glm::vec2 impXZ = ev.evaluateAt(glm::vec2(treeWorldPos.x, treeWorldPos.z));
+            const float mag = glm::length(impXZ);
+            if (mag <= 0.01f) return;
+            const glm::vec3 dir(impXZ.x / mag, 0.0f, impXZ.y / mag);
+            applyDirectionalImpact(skel, treeWorldPos, treeWorldPos + glm::vec3(0.0f, 2.5f, 0.0f), dir, 14.0f, mag * 0.65f);
+        }
+
+        // Integrates damped harmonic spring oscillators per bone (with seasonal stiffness multiplier)
+        void step(const FloraSkeletonData& skel, float dt, float seasonalStiffness = 1.0f) {
+            const float safeDt = std::clamp(dt, 0.0f, 0.05f);
+            const size_t n = std::min(angleOffset.size(), skel.boneStiffness.size());
+            for (size_t i = 1; i < n; ++i) {
+                const float k = skel.boneStiffness[i] * 28.0f * std::max(seasonalStiffness, 0.25f);
+                const float c = skel.boneDamping[i] * 3.4f;
+                const float accel = -k * angleOffset[i] - c * angleVelocity[i];
+                angleVelocity[i] += accel * safeDt;
+                angleOffset[i] = std::clamp(angleOffset[i] + angleVelocity[i] * safeDt, -0.65f, 0.65f);
+            }
+        }
+
+        // Returns per-bone overlay rotation quaternions ready to blend on top of wind poses
+        void evaluateOverlayRotations(std::vector<glm::quat>& outQuats) const {
+            outQuats.resize(angleOffset.size(), glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            for (size_t i = 1; i < angleOffset.size(); ++i) {
+                if (std::abs(angleOffset[i]) > 1e-5f) {
+                    outQuats[i] = glm::angleAxis(angleOffset[i], bendAxis[i]);
+                } else {
+                    outQuats[i] = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                }
+            }
+        }
+    };
+
+    // Sub-Phase 7.4: Breakable / Chop-Down Hero Tree Hook (ready for Jolt RigidBody handoff)
+    struct TreeChopState {
+        bool chopped{false};
+        float cutHeightY{0.65f};
+        glm::vec3 fallDirXZ{1.0f, 0.0f, 0.0f};
+        float fallAngleRad{0.0f};
+        float fallAngularVel{0.0f};
+        float canopyBounce{0.0f};
+
+        void triggerChop(const glm::vec3& dirXZ, float cutY = 0.65f) {
+            chopped = true;
+            cutHeightY = cutY;
+            const glm::vec2 d(dirXZ.x, dirXZ.z);
+            const glm::vec2 dn = (glm::length(d) > 1e-4f) ? glm::normalize(d) : glm::vec2(1.0f, 0.0f);
+            fallDirXZ = glm::vec3(dn.x, 0.0f, dn.y);
+            fallAngleRad = 0.02f;
+            fallAngularVel = 0.25f;
+            canopyBounce = 0.0f;
+        }
+
+        // Advances hinge-fall physics with gravity torque + elastic canopy ground bounce
+        glm::quat stepFallRotation(float dt) {
+            if (!chopped) return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+            const float safeDt = std::clamp(dt, 0.0f, 0.05f);
+            const float maxFall = kPi * 0.485f;
+            if (fallAngleRad < maxFall || std::abs(fallAngularVel) > 0.02f) {
+                const float gravTorque = 4.2f * std::sin(std::max(fallAngleRad, 0.08f));
+                fallAngularVel += gravTorque * safeDt;
+                fallAngleRad += fallAngularVel * safeDt;
+                if (fallAngleRad >= maxFall) {
+                    fallAngleRad = maxFall;
+                    fallAngularVel = -fallAngularVel * 0.24f; // Canopy ground bounce!
+                    canopyBounce = std::abs(fallAngularVel);
+                    if (std::abs(fallAngularVel) < 0.08f) fallAngularVel = 0.0f;
+                }
+            }
+            const glm::vec3 hingeAxis = glm::normalize(glm::vec3(-fallDirXZ.z, 0.0f, fallDirXZ.x));
+            return glm::angleAxis(fallAngleRad, hingeAxis);
+        }
     };
 
     struct WindClipPreset {
@@ -72,7 +192,8 @@ namespace Flora {
             const int nTrunk = std::clamp(trunkBoneCount, 2, std::min(8, clampedMax));
 
             auto addBone = [&](const std::string& bName, int32_t parentIdx,
-                               const glm::vec3& worldPos, uint8_t depth, float normT, float phase) -> uint32_t {
+                               const glm::vec3& worldPos, uint8_t depth, float normT, float phase,
+                               float radius = 0.12f, float length = 1.5f) -> uint32_t {
                 const uint32_t idx = static_cast<uint32_t>(out.asset.nodes.size());
                 Lu::Core::SkeletonNode node{};
                 node.name = bName;
@@ -84,12 +205,20 @@ namespace Flora {
                 node.rest.scale    = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
                 node.inverseBind   = glm::translate(glm::mat4(1.0f), -worldPos);
 
+                // Phase 7.2: Physical cantilever stiffness k ~ R^4 / L^3
+                const float r = std::max(radius, 0.015f);
+                const float l = std::max(length, 0.35f);
+                const float kGeom = std::clamp((r * r * r * r) / (l * l * l) * 3200.0f, 0.30f, 4.5f);
+                const float damp = (depth == 0) ? 1.15f : (depth == 1 ? 0.85f : 0.65f);
+
                 out.asset.nodeByName[bName] = idx;
                 out.asset.nodes.push_back(std::move(node));
                 out.boneDepth.push_back(depth);
                 out.boneNormalizedT.push_back(normT);
                 out.bonePhase.push_back(phase);
                 out.boneWorldBindPos.push_back(worldPos);
+                out.boneStiffness.push_back(kGeom);
+                out.boneDamping.push_back(damp);
                 return idx;
             };
 
@@ -123,8 +252,10 @@ namespace Flora {
                         const glm::vec3 p0 = sampleSpinePos(br, 0.05f);
                         const glm::vec3 p1 = sampleSpinePos(br, 0.58f);
                         const float phase = static_cast<float>(b) * kGoldenAngleRad;
-                        const uint32_t b0 = addBone("Bough_" + std::to_string(b) + "_0", trunkIdx, p0, 1, 0.25f, phase);
-                        const uint32_t b1 = addBone("Bough_" + std::to_string(b) + "_1", static_cast<int32_t>(b0), p1, 2, 0.85f, phase + 0.65f);
+                        const float bRad = std::max(br.baseRadius, 0.03f);
+                        const float bLen = std::max(br.totalLength, 0.6f);
+                        const uint32_t b0 = addBone("Bough_" + std::to_string(b) + "_0", trunkIdx, p0, 1, 0.25f, phase, bRad, bLen);
+                        const uint32_t b1 = addBone("Bough_" + std::to_string(b) + "_1", static_cast<int32_t>(b0), p1, 2, 0.85f, phase + 0.65f, bRad * 0.55f, bLen * 0.55f);
                         branchRig[b].bone0 = static_cast<int32_t>(b0);
                         branchRig[b].bone1 = static_cast<int32_t>(b1);
                     }

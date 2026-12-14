@@ -1,6 +1,8 @@
 #ifndef FOLIAGE_WIND_GLSL
 #define FOLIAGE_WIND_GLSL
 
+#include "flora_trample_map.glsl"
+
 // Shared Foliage48 rolling wind field, cantilever bend, and interactive trampling.
 // Included by both multi_mesh_foliage_compact.vert (main pass) and
 // vsm_multimesh_foliage_compact.vert (VSM shadow pass) so blade geometry and shadows stay 1:1 locked.
@@ -92,9 +94,10 @@ void foliageDeformBlade(
     windTheta = clamp(windTheta, -0.35, 1.28);
     foliageBendAlongDir(p, n, localWindDir, windTheta);
 
-    // 3. Interactive character / entity trampling (params[2..5] = vec4(worldPos.xyz, radius), params[6].x = strength)
+    // 3. Interactive character / entity trampling (params[2..4] or [2..5] = vec4(worldPos.xyz, radius), params[6].x = strength)
     float trampleStrength = (params[6].x > 0.0) ? params[6].x : 1.15;
-    for (int ti = 2; ti <= 5; ++ti) {
+    int maxTramplerSlot = (params[6].w > 0.001) ? 4 : 5;
+    for (int ti = 2; ti <= maxTramplerSlot; ++ti) {
         vec4 tr = params[ti];
         if (tr.w <= 0.001) continue;
         vec3 delta = baseWorld - tr.xyz;
@@ -108,6 +111,15 @@ void foliageDeformBlade(
             float trampleTheta = clamp(push * 1.38 * pow(h, 1.35), 0.0, 1.42);
             foliageBendAlongDir(p, n, pushDir, trampleTheta);
         }
+    }
+
+    // 4. Phase 7.3: Radial shockwave impulse wave (params[5] = (originX, originZ, waveRad, ringW), params[6].w = peakForce)
+    vec2 shockXZ = evaluateRadialShockwave(baseWorld.xz, params);
+    float shockMag = length(shockXZ);
+    if (shockMag > 0.001) {
+        vec2 shockDir = shockXZ / shockMag;
+        float shockTheta = clamp(shockMag * 1.18 * pow(h, 1.25), 0.0, 1.42);
+        foliageBendAlongDir(p, n, shockDir, shockTheta);
     }
 }
 

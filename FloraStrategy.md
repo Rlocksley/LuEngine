@@ -15,7 +15,7 @@ This document defines an **8-Phase architectural and implementation roadmap** (g
 | **Section I: Trees & Watertight Splines** | Phases 1–2 | **`[DONE]`** | `examples/flora_section1_trees.cpp` (`lu_flora_section1_trees`) |
 | **Section II: Diverse Stones & Whole Cliffs** | Phase 3 | **`[DONE]`** | `examples/flora_section2_cliffs.cpp` (`lu_flora_section2_cliffs`) |
 | **Section III: Non-Tree Plants & AAA Grass** | Phases 4–5 | **`[DONE]`** | `examples/flora_section3_plants_grass.cpp` (`lu_flora_section3_plants_grass`) |
-| **Section IV: Living Flora Animation & Interaction** | Phases 6–7 | **`[TODO]`** | `examples/flora_section4_wind_interaction.cpp` (`lu_flora_section4_wind_interaction`) |
+| **Section IV: Living Flora Animation & Interaction** | Phases 6–7 | **`[DONE]`** | `examples/flora_section4_wind_interaction.cpp` (`lu_flora_section4_wind_interaction`) |
 | **Section V: PBR Standards, Biome Ecology & QA** | Phase 8 | **`[TODO]`** | `examples/flora_section5_biome.cpp` (`lu_flora_section5_biome`) |
 
 ### Engineering Invariants & Bug-Fix Log (Must Preserve in Remaining Sections)
@@ -55,21 +55,21 @@ LuEngine/
 │   ├── FloraCliffs.hpp              # [DONE] 3D SDF + Dual Contouring cliffs, overhangs, arches, sea-stacks, mesas + colliders
 │   ├── FloraPlants.hpp              # [DONE] Composable non-tree plant grammars (Shrubs, Ferns, Vines/Ivy, Flowers, Aquatic, Fungi, Arid)
 │   ├── FloraGrass.hpp               # [DONE] Multi-blade clumps, seed panicles, 8 grass/groundcover species
-│   ├── FloraWindField.hpp           # [TODO - Phase 6] Unified CPU/GPU global wind, gust fronts, turbulence & wind-shadow volumes
-│   ├── FloraInteraction.hpp         # [TODO - Phase 7] World-space persistent Bend/Trample Map & viscoelastic recovery
-│   ├── FloraSkeletonBuilder.hpp     # [UPGRADE - Phase 7] Multi-depth spring-rigged SkeletonAsset + directional recoil
+│   ├── FloraWindField.hpp           # [DONE] Unified CPU/GPU global wind, gust fronts, turbulence & wind-shadow volumes
+│   ├── FloraInteraction.hpp         # [DONE] World-space persistent Bend/Trample Map & viscoelastic recovery
+│   ├── FloraSkeletonBuilder.hpp     # [DONE] Multi-depth spring-rigged SkeletonAsset + directional recoil + chop hooks
 │   └── FloraBiome.hpp               # [TODO - Phase 8] Ecological placement rules, nurse logs, cliff-to-talus & canopy-shade layering
 ├── shader/
 │   ├── mesh_cliff_triplanar.frag    # [DONE] World-space triplanar PBR + Whiteout normals + VSM + atmosphere
-│   ├── flora_wind_pivot.glsl        # [TODO - Phase 6] Pivot-baked 4-tier arc-length-preserving GPU wind + normal rotation
-│   ├── flora_trample_map.glsl       # [TODO - Phase 7] Persistent world-space bend-map sampling & spring-back update
-│   ├── multi_mesh_tree_wind.vert    # [UPGRADE - Phase 6] Upgraded instanced tree/plant shader (pivot wind + bend map)
-│   └── vsm_multimesh_tree_wind.vert # [UPGRADE - Phase 6] 1:1 lockstep VSM shadow pass for upgraded pivot wind
+│   ├── flora_wind_pivot.glsl        # [DONE] Pivot-baked 4-tier arc-length-preserving GPU wind + normal rotation
+│   ├── flora_trample_map.glsl       # [DONE] Persistent world-space bend-map sampling & spring-back update
+│   ├── multi_mesh_tree_wind.vert    # [DONE] Upgraded instanced tree/plant shader (pivot wind + bend map + shockwaves)
+│   └── vsm_multimesh_tree_wind.vert # [DONE] 1:1 lockstep VSM shadow pass for upgraded pivot wind
 └── examples/
     ├── flora_section1_trees.cpp     # [DONE] Section I Visual 3D Showcase (lu_flora_section1_trees)
     ├── flora_section2_cliffs.cpp    # [DONE] Section II Visual 3D Showcase (lu_flora_section2_cliffs)
     ├── flora_section3_plants_grass.cpp    # [DONE] Section III Visual 3D Showcase (lu_flora_section3_plants_grass)
-    ├── flora_section4_wind_interaction.cpp# [TODO] Section IV Visual 3D Showcase
+    ├── flora_section4_wind_interaction.cpp# [DONE] Section IV Visual 3D Showcase (lu_flora_section4_wind_interaction)
     └── flora_section5_biome.cpp           # [TODO] Section V Visual 3D Showcase
 ```
 
@@ -191,13 +191,13 @@ Lu::Flora::MeshData cloverPatch = Lu::Flora::Grass::buildClump(Lu::Flora::Grass:
 
 ---
 
-## Section IV: Next-Generation Living Flora Animation & World Interaction (Phases 6–7) `[TODO]`
+## Section IV: Next-Generation Living Flora Animation & World Interaction (Phases 6–7) `[DONE]`
 
 This section upgrades both **GPU instanced wind** (`tree_wind.glsl`, `foliage_wind.glsl`) and **skeletal hero flora animation** (`FloraSkeletonBuilder.hpp`) to deliver physically grounded motion with **accurate rotated lighting normals, traveling gusts, and persistent character/physics interaction**.
 
 ---
 
-### Phase 6: Pivot-Baked Hierarchical GPU Wind, Normal Recalculation & Coherent Gust Fields `[TODO]`
+### Phase 6: Pivot-Baked Hierarchical GPU Wind, Normal Recalculation & Coherent Gust Fields `[DONE]`
 
 - **Sub-Phase 6.1 — Pivot-Baked Vertex Encoding (SpeedTree / Pivot Painter Architecture)**
   - Pack hierarchical branch pivot metadata during `Lu::Flora` mesh generation (via per-branch pivot SSBO / vertex attributes indexed by `branchIndex`): Level 0 Trunk pivot, Level 1 Primary Bough attachment pivot + axis + phase, Level 2–3 Limb/Twig pivot + leaf flutter weight.
@@ -215,7 +215,7 @@ This section upgrades both **GPU instanced wind** (`tree_wind.glsl`, `foliage_wi
 
 ---
 
-### Phase 7: Persistent Interactive Trampling, Directional Skeletal Physics & Environmental Dynamics `[TODO]`
+### Phase 7: Persistent Interactive Trampling, Directional Skeletal Physics & Environmental Dynamics `[DONE]`
 
 - **Sub-Phase 7.1 — World-Space Persistent GPU Bend / Trample Map (`FloraInteraction.hpp`, `shader/flora_trample_map.glsl`)**
   - Replace the 4-sphere instantaneous trampling limit with a **camera-centered scrolling 2D `RG16F` Storage Texture** (`512×512` covering `64 m × 64 m` around the player):
@@ -233,7 +233,7 @@ This section upgrades both **GPU instanced wind** (`tree_wind.glsl`, `foliage_wi
 
 ---
 
-### Section IV Visual Showcase (`examples/flora_section4_wind_interaction.cpp` — `lu_flora_section4_wind_interaction`) `[TODO]`
+### Section IV Visual Showcase (`examples/flora_section4_wind_interaction.cpp` — `lu_flora_section4_wind_interaction`) `[DONE]`
 
 - **Interactive 3D Storm & Trample Playground** featuring:
   - A playable/orbiting trampler orb & fly-camera interactor leaving **persistent viscoelastic trails** through tall wheatgrass, ferns, and wildflowers,
@@ -280,6 +280,6 @@ This section upgrades both **GPU instanced wind** (`tree_wind.glsl`, `foliage_wi
 | **II. Stones & Cliffs** | **Phase 3** | `[DONE]` | 8 geological stone types + SDF/Dual-Contouring whole cliffs, triplanar PBR + showcase | `FloraRocks.hpp`, `FloraCliffs.hpp`, `mesh_cliff_triplanar.frag`, `flora_section2_cliffs.cpp` |
 | **III. Plants & Grass** | **Phase 4** | `[DONE]` | Composable non-tree plant grammar (shrubs, ferns, surface vines, flowers, aquatic, fungi, arid) | `FloraPlants.hpp` |
 | **III. Plants & Grass** | **Phase 5** | `[DONE]` | Multi-blade grass clumps, seed panicles, 8+ grass species, multi-species `GrassField` + showcase | `FloraGrass.hpp`, `GrassModule.hpp`, `flora_section3_plants_grass.cpp` |
-| **IV. Living Animation** | **Phase 6** | `[TODO]` | Pivot-baked 4-tier GPU wind, normal rotation, unified gust/turbulence & VSM lockstep | `FloraWindField.hpp`, `flora_wind_pivot.glsl`, `multi_mesh_tree_wind.vert` |
-| **IV. Living Animation** | **Phase 7** | `[TODO]` | Persistent GPU Bend/Trample Map (spring-back trails), directional spring skeletons + showcase | `FloraInteraction.hpp`, `FloraSkeletonBuilder.hpp`, `flora_section4_wind_interaction.cpp` |
+| **IV. Living Animation** | **Phase 6** | `[DONE]` | Pivot-baked 4-tier GPU wind, normal rotation, unified gust/turbulence & VSM lockstep | `FloraWindField.hpp`, `flora_wind_pivot.glsl`, `multi_mesh_tree_wind.vert` |
+| **IV. Living Animation** | **Phase 7** | `[DONE]` | Persistent GPU Bend/Trample Map (spring-back trails), directional spring skeletons + showcase | `FloraInteraction.hpp`, `FloraSkeletonBuilder.hpp`, `flora_section4_wind_interaction.cpp` |
 | **V. Ecology & QA** | **Phase 8** | `[TODO]` | Unified PBR vertex/material contract, `FloraBiome.hpp` ecology, headless QA + biome showcase | `FloraBiome.hpp`, `flora_section5_biome.cpp` |

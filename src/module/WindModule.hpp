@@ -29,6 +29,10 @@ namespace Component {
         float macroFreq{0.055f};
         WindPreset preset{WindPreset::Breezy};
         float clock{0.0f};
+        // Phase 6.4 & 7.3: Raindrop impulses & active radial shockwave synced to GPU wind shaders
+        float rainIntensity{0.0f};
+        glm::vec4 shockwaveParams{0.0f}; // (originX, originZ, currentRadius, ringWidth)
+        float shockwaveForce{0.0f};
 
         void applyPreset(WindPreset p) {
             preset = p;
@@ -68,6 +72,7 @@ namespace Component {
         float flutterAmp{0.045f};     // 0.0 for wood trunks, >0 for foliage canopies
         float heightNorm{7.0f};       // Approximate tree/plant height in meters
         float trampleStrength{0.0f};  // >0 for low plants (ferns, bushes, wildflowers)
+        float windShadowFactor{1.0f}; // Phase 6.3: <1.0 when sheltered in cliff leeward wake
     };
 
     // Attach to any procedural SkeletonMesh tree/bush entity using a WindLocomotion AnimationGraph.
@@ -113,6 +118,20 @@ namespace Module {
                     });
                 });
 
+            // 1b. Inject active radial shockwave into GrassChunk MultiMeshParams after Grass::WindAndTrampling
+            world.system<Component::MultiMeshParams, const Component::GrassChunkTag>("WindShockwaveGrassSync")
+                .kind(flecs::PostUpdate)
+                .each([](flecs::iter& it, size_t i, Component::MultiMeshParams& mp, const Component::GrassChunkTag&) {
+                    const auto& ws = it.world().get<Component::WindState>();
+                    if (ws.shockwaveForce > 0.001f) {
+                        mp.params[5] = ws.shockwaveParams;
+                        mp.params[6].w = ws.shockwaveForce;
+                    } else {
+                        mp.params[6].w = 0.0f;
+                    }
+                    it.entity(i).modified<Component::MultiMeshParams>();
+                });
+
             // 2. Drive procedural SkeletonMesh trees & interactive brush recoil
             world.system<const Component::Transform, Component::AnimationStateMachine, Component::WindSkeletonTreeTag>("WindSkeletonFloraUpdate")
                 .kind(flecs::OnUpdate)
@@ -150,16 +169,20 @@ namespace Module {
 
                     mp.params[0] = glm::vec4(dir.x, dir.y, ws.strength, ws.speed);
                     mp.params[1] = glm::vec4(ws.macroFreq, tag.branchAmp, tag.flutterAmp, tag.heightNorm);
-                    mp.params[6].x = tag.trampleStrength;
+                    mp.params[6] = glm::vec4(tag.trampleStrength, tag.windShadowFactor, ws.rainIntensity, ws.shockwaveForce);
 
+                    const int maxSlot = (ws.shockwaveForce > 0.001f) ? 4 : 5;
                     for (int t = 2; t <= 5; ++t) mp.params[t] = glm::vec4(0.0f);
                     if (tag.trampleStrength > 0.001f) {
                         int slot = 2;
                         tramplerQuery.each([&](const Component::Transform& tr, const Component::GrassTrampler& gt) {
-                            if (slot <= 5) {
+                            if (slot <= maxSlot) {
                                 mp.params[slot++] = glm::vec4(tr.position.x, tr.position.y, tr.position.z, gt.radius);
                             }
                         });
+                    }
+                    if (ws.shockwaveForce > 0.001f) {
+                        mp.params[5] = ws.shockwaveParams;
                     }
 
                     it.entity(i).add<Component::MultiMeshParamsDirty>();
