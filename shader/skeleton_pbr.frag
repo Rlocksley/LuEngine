@@ -1,5 +1,6 @@
 #version 460
 #extension GL_EXT_nonuniform_qualifier : require
+#include "vsm_sample.glsl"
 
 layout(location = 0) in vec3 inWorldNormal;
 layout(location = 1) in vec4 inColor;
@@ -47,8 +48,8 @@ struct Light {
     vec4 params;
     uint type;
     uint transformId;
-    uint pad0;
-    uint pad1;
+    uint vsmId;
+    uint shadowFlags;
 };
 
 layout(set = 0, binding = 0) uniform CameraBuffer {
@@ -87,6 +88,21 @@ layout(set = 0, binding = 5) readonly buffer MeshBuffer {
 } meshes;
 
 layout(set = 0, binding = 6) uniform sampler2D textureArray[];
+
+layout(set = 0, binding = 8) uniform VsmConfigBuffer {
+    VsmConfigGpu vsmConfig;
+};
+
+layout(set = 0, binding = 9) readonly buffer VsmProjectionBuffer {
+    VsmProjectionData vsmProjections[];
+};
+
+layout(set = 0, binding = 10) readonly buffer VsmPageTableBuffer {
+    uvec2 vsmPageTable[];
+};
+
+layout(set = 0, binding = 11) uniform sampler2D vsmStaticAtlas;
+layout(set = 0, binding = 12) uniform sampler2D vsmDynamicAtlas;
 
 #define TILE_WIDTH 16u
 #define TILE_HEIGHT 16u
@@ -165,7 +181,92 @@ vec3 evaluateLight(
         max(4.0 * nDotV * nDotL, 1e-5);
     vec3 diffuseWeight = (1.0 - fresnel) * (1.0 - metallic);
     vec3 diffuse = diffuseWeight * albedo / PI;
-    vec3 radiance = light.color.rgb * light.color.a * attenuation;
+
+    float shadow = 1.0;
+    if (vsmConfig.enabled != 0u && light.vsmId != 0xFFFFFFFFu && light.vsmId < vsmConfig.activeVsmCount) {
+        uint mapCount = (light.shadowFlags >> 8) & 0xFFu;
+        uint selectedVsmId = 0xFFFFFFFFu;
+        vec2 vsmUv = vec2(0.0);
+        float vsmNdcZ = 1.0;
+        vec3 geomNormal = normalize(inWorldNormal);
+
+        if (light.type == 2u) {
+            for (uint level = 0u; level < mapCount; ++level) {
+                uint candId = light.vsmId + level;
+                if (candId >= vsmConfig.activeVsmCount) break;
+                VsmProjectionData candProj = vsmProjections[candId];
+                vec2 candUv;
+                float candZ;
+                if (projectToVsm(inWorldPos, geomNormal, toLight, candProj, candUv, candZ)) {
+                    if (candUv.x >= 0.02 && candUv.x <= 0.98 && candUv.y >= 0.02 && candUv.y <= 0.98) {
+                        uint dim = vsmConfig.virtualPagesDim;
+                        uvec2 vPage = min(uvec2(candUv * float(dim)), uvec2(dim - 1u));
+                        uvec2 tPage = vsmToroidalPage(vPage, candProj.pageOffsetFlags.xy, dim);
+                        uvec2 pt = vsmPageTable[candProj.meta.z + tPage.y * dim + tPage.x];
+                        bool hasPhys = ((pt.x & 0xFFFFu) != VSM_INVALID_PHYS_PAGE) ||
+                                       (((pt.x & VSM_FLAG_HAS_DYNAMIC) != 0u) && ((pt.y & 0xFFFFu) != VSM_INVALID_PHYS_PAGE));
+                        if (hasPhys) {
+                            selectedVsmId = candId;
+                            vsmUv = candUv;
+                            vsmNdcZ = candZ;
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if (light.type == 1u) {
+            VsmProjectionData candProj = vsmProjections[light.vsmId];
+            if (projectToVsm(inWorldPos, geomNormal, toLight, candProj, vsmUv, vsmNdcZ)) {
+                selectedVsmId = light.vsmId;
+            }
+        } else if (light.type == 0u && mapCount == 6u) {
+            uint face = vsmSelectPointFace(inWorldPos - lightPosition);
+            uint faceVsmId = light.vsmId + face;
+            if (faceVsmId < vsmConfig.activeVsmCount) {
+                VsmProjectionData candProj = vsmProjections[faceVsmId];
+                if (projectToVsm(inWorldPos, geomNormal, toLight, candProj, vsmUv, vsmNdcZ)) {
+                    selectedVsmId = faceVsmId;
+                }
+            }
+        }
+
+        if (selectedVsmId != 0xFFFFFFFFu) {
+            VsmProjectionData proj = vsmProjections[selectedVsmId];
+            uint dim = vsmConfig.virtualPagesDim;
+            float virtualRes = float(dim * vsmConfig.pageSize);
+            float filterTexels = clamp(2.25 + proj.shadowParams.x * 16.0, 2.0, 5.0);
+            float filterRadiusUv = filterTexels / virtualRes;
+
+            float rotAngle = vsmInterleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
+            float s = sin(rotAngle);
+            float c = cos(rotAngle);
+            mat2 rot = mat2(c, -s, s, c);
+
+            float sum = 0.0;
+            for (int tap = 0; tap < 16; ++tap) {
+                vec2 offsetUv = (rot * VSM_POISSON_16[tap]) * filterRadiusUv;
+                vec2 tapUv = vsmUv + offsetUv;
+                if (tapUv.x < 0.0 || tapUv.x > 1.0 || tapUv.y < 0.0 || tapUv.y > 1.0) {
+                    sum += 1.0;
+                    continue;
+                }
+                uvec2 vPage = min(uvec2(tapUv * float(dim)), uvec2(dim - 1u));
+                uvec2 tPage = vsmToroidalPage(vPage, proj.pageOffsetFlags.xy, dim);
+                uvec2 ptEntry = vsmPageTable[proj.meta.z + tPage.y * dim + tPage.x];
+                sum += sampleVsmTap(tapUv, vsmNdcZ, proj.shadowParams.z, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
+            }
+            shadow = sum * (1.0 / 16.0);
+
+            if (light.type != 2u) {
+                float camDist = length(inWorldPos - camera.camPos.xyz);
+                float maxDist = max(proj.lightPosAndMaxDist.w, 1.0);
+                float fade = smoothstep(maxDist * 0.85, maxDist, camDist);
+                shadow = mix(shadow, 1.0, fade);
+            }
+        }
+    }
+
+    vec3 radiance = light.color.rgb * light.color.a * attenuation * shadow;
     return (diffuse + specular) * radiance * nDotL;
 }
 

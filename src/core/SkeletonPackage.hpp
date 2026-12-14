@@ -16,6 +16,7 @@
 #include "GeometryPackage.hpp"
 #include "LightPackage.hpp"
 #include "TexturePackage.hpp"
+#include "VirtualShadowPackage.hpp"
 #include "PipelineConfig.hpp"
 #include "AnimationLibrary.hpp"
 #include "TripleBuffers.hpp"
@@ -132,7 +133,8 @@ namespace Lu{
         public:
             SkeletonPackage(const CameraPackage& camera, const LightPackage& lights,
                 const TransformPackage& transforms, const TexturePackage& textures,
-                const GeometryPackage<Vertex::Skeleton>& geometry)
+                const GeometryPackage<Vertex::Skeleton>& geometry,
+                const VirtualShadowPackage& vsm)
                 : meshInstanceBuffer(MAX_ECS_REQUESTS_PROCESSED_PER_FRAME*MAX_FRAMES_IN_FLIGHT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
                 meshBuffer(MAX_SKELETON_MESHES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
                 indirectBufferDepth(MAX_SKELETON_MESHES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
@@ -170,8 +172,12 @@ namespace Lu{
                 createTransferPipe();
                 createCullPipe(camera, transforms, geometry);
                 createDepthPipe(camera, transforms);
-                createDrawDescriptorSet(camera, lights, transforms, textures);
+                createDrawDescriptorSet(camera, lights, transforms, textures, vsm);
             }
+
+            const SlotBuffer<SkeletonMesh>& getMeshBuffer() const { return meshBuffer; }
+            const SlotBuffer<SkeletonInstance>& getSkeletonBuffer() const { return skeletonBuffer; }
+            uint32_t getMeshBufferSize() const { return meshBuffer.size(); }
 
             // ------------------------------------------------------------------------------------
             //  pipelines
@@ -256,7 +262,8 @@ namespace Lu{
             }
 
             void createDrawDescriptorSet(const CameraPackage& camera, const LightPackage& lights,
-                                         const TransformPackage& transforms, const TexturePackage& textures){
+                                         const TransformPackage& transforms, const TexturePackage& textures,
+                                         const VirtualShadowPackage& vsm){
                 drawDescrSet
                 .addUniformBuffer(0, camera.getCameraBuffer(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
                 .addUniformBuffer(1, lights.getLightCountBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
@@ -266,6 +273,11 @@ namespace Lu{
                 .addStorageBuffer(5, meshBuffer, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
                 .addTextureArray(6, textures.getTextureArray(), VK_SHADER_STAGE_FRAGMENT_BIT)
                 .addStorageBuffer(7, skeletonBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addUniformBuffer(8, vsm.getConfigBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addStorageBuffer(9, vsm.getProjectionBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addStorageBuffer(10, vsm.getPageTableBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addSampledImage(11, vsm.getNearestSampler(), vsm.getStaticAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addSampledImage(12, vsm.getNearestSampler(), vsm.getDynamicAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
                 .build();
             }
 

@@ -184,13 +184,57 @@ vec3 evaluateLight(
 
     float shadow = 1.0;
     if (vsmConfig.enabled != 0u && light.vsmId != 0xFFFFFFFFu && light.vsmId < vsmConfig.activeVsmCount) {
-        VsmProjectionData proj = vsmProjections[light.vsmId];
-        vec2 vsmUv;
-        float vsmNdcZ;
-        if (projectToVsm(inWorldPos, normalize(inWorldNormal), toLight, proj, vsmUv, vsmNdcZ)) {
+        uint mapCount = (light.shadowFlags >> 8) & 0xFFu;
+        uint selectedVsmId = 0xFFFFFFFFu;
+        vec2 vsmUv = vec2(0.0);
+        float vsmNdcZ = 1.0;
+        vec3 geomNormal = normalize(inWorldNormal);
+
+        if (light.type == 2u) {
+            // Directional Clipmaps: pick finest covering level whose page is resident
+            for (uint level = 0u; level < mapCount; ++level) {
+                uint candId = light.vsmId + level;
+                if (candId >= vsmConfig.activeVsmCount) break;
+                VsmProjectionData candProj = vsmProjections[candId];
+                vec2 candUv;
+                float candZ;
+                if (projectToVsm(inWorldPos, geomNormal, toLight, candProj, candUv, candZ)) {
+                    if (candUv.x >= 0.02 && candUv.x <= 0.98 && candUv.y >= 0.02 && candUv.y <= 0.98) {
+                        uint dim = vsmConfig.virtualPagesDim;
+                        uvec2 vPage = min(uvec2(candUv * float(dim)), uvec2(dim - 1u));
+                        uvec2 tPage = vsmToroidalPage(vPage, candProj.pageOffsetFlags.xy, dim);
+                        uvec2 pt = vsmPageTable[candProj.meta.z + tPage.y * dim + tPage.x];
+                        bool hasPhys = ((pt.x & 0xFFFFu) != VSM_INVALID_PHYS_PAGE) ||
+                                       (((pt.x & VSM_FLAG_HAS_DYNAMIC) != 0u) && ((pt.y & 0xFFFFu) != VSM_INVALID_PHYS_PAGE));
+                        if (hasPhys) {
+                            selectedVsmId = candId;
+                            vsmUv = candUv;
+                            vsmNdcZ = candZ;
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if (light.type == 1u) {
+            VsmProjectionData candProj = vsmProjections[light.vsmId];
+            if (projectToVsm(inWorldPos, geomNormal, toLight, candProj, vsmUv, vsmNdcZ)) {
+                selectedVsmId = light.vsmId;
+            }
+        } else if (light.type == 0u && mapCount == 6u) {
+            uint face = vsmSelectPointFace(inWorldPos - lightPosition);
+            uint faceVsmId = light.vsmId + face;
+            if (faceVsmId < vsmConfig.activeVsmCount) {
+                VsmProjectionData candProj = vsmProjections[faceVsmId];
+                if (projectToVsm(inWorldPos, geomNormal, toLight, candProj, vsmUv, vsmNdcZ)) {
+                    selectedVsmId = faceVsmId;
+                }
+            }
+        }
+
+        if (selectedVsmId != 0xFFFFFFFFu) {
+            VsmProjectionData proj = vsmProjections[selectedVsmId];
             uint dim = vsmConfig.virtualPagesDim;
             float virtualRes = float(dim * vsmConfig.pageSize);
-            // Filter radius in virtual UV: ~2.5 texels, gently scaled by light sourceRadius
             float filterTexels = clamp(2.25 + proj.shadowParams.x * 16.0, 2.0, 5.0);
             float filterRadiusUv = filterTexels / virtualRes;
 
@@ -207,11 +251,20 @@ vec3 evaluateLight(
                     sum += 1.0;
                     continue;
                 }
-                uvec2 pageXY = min(uvec2(tapUv * float(dim)), uvec2(dim - 1u));
-                uvec2 ptEntry = vsmPageTable[proj.meta.z + pageXY.y * dim + pageXY.x];
+                uvec2 vPage = min(uvec2(tapUv * float(dim)), uvec2(dim - 1u));
+                uvec2 tPage = vsmToroidalPage(vPage, proj.pageOffsetFlags.xy, dim);
+                uvec2 ptEntry = vsmPageTable[proj.meta.z + tPage.y * dim + tPage.x];
                 sum += sampleVsmTap(tapUv, vsmNdcZ, proj.shadowParams.z, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
             }
             shadow = sum * (1.0 / 16.0);
+
+            // Smooth distance fade for local lights
+            if (light.type != 2u) {
+                float camDist = length(inWorldPos - camera.camPos.xyz);
+                float maxDist = max(proj.lightPosAndMaxDist.w, 1.0);
+                float fade = smoothstep(maxDist * 0.85, maxDist, camDist);
+                shadow = mix(shadow, 1.0, fade);
+            }
         }
     }
 

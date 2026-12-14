@@ -129,7 +129,7 @@ namespace Lu {
                           cfg.maxVerticesPerSkeletonMesh,
                           cfg.maxIndicesPerSkeletonMesh,
                           cfg.maxSkeletonMeshInfos),
-                      skeleton(camera, lights, transform, texture, skeletonGeometry),
+                      skeleton(camera, lights, transform, texture, skeletonGeometry, vsm),
                       camera2D(),
                       transform2D(),
                       clip2D(),
@@ -145,6 +145,7 @@ namespace Lu {
                       transparent2D(),
                       oit() {
                     vsm.bindMeshBuffer(mesh.getMeshBuffer());
+                    vsm.bindSkeletonBuffers(skeleton.getMeshBuffer(), skeleton.getSkeletonBuffer(), skeletonGeometry);
                 }
             };
 

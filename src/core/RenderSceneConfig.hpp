@@ -16,10 +16,10 @@ namespace Lu {
 
         struct VsmConfig {
             VsmQualityPreset preset{VsmQualityPreset::High};
-            uint32_t staticPoolPagesX{32};     // 32x32 = 1024 pages (4096x4096 D32_SFLOAT = 64 MB)
+            uint32_t staticPoolPagesX{64};     // 64x32 = 2048 pages (8192x4096 D32_SFLOAT)
             uint32_t staticPoolPagesY{32};
-            uint32_t dynamicPoolPagesX{32};    // 32x16 = 512 pages (4096x2048 D32_SFLOAT = 32 MB)
-            uint32_t dynamicPoolPagesY{16};
+            uint32_t dynamicPoolPagesX{32};    // 32x32 = 1024 pages (4096x4096 D32_SFLOAT)
+            uint32_t dynamicPoolPagesY{32};
             uint32_t virtualPagesDim{VSM_VIRTUAL_PAGES_DIM};
             uint32_t maxVirtualMaps{VSM_MAX_VIRTUAL_MAPS};
 
@@ -37,20 +37,20 @@ namespace Lu {
                         c.maxVirtualMaps = 0;
                         break;
                     case VsmQualityPreset::Low:
-                        c.staticPoolPagesX = 16; c.staticPoolPagesY = 16;  // 256 pages (16 MB)
-                        c.dynamicPoolPagesX = 16; c.dynamicPoolPagesY = 16; // 256 pages (16 MB)
+                        c.staticPoolPagesX = 32; c.staticPoolPagesY = 16;  // 512 pages
+                        c.dynamicPoolPagesX = 16; c.dynamicPoolPagesY = 16; // 256 pages
                         break;
                     case VsmQualityPreset::Medium:
-                        c.staticPoolPagesX = 32; c.staticPoolPagesY = 16;  // 512 pages (32 MB)
-                        c.dynamicPoolPagesX = 32; c.dynamicPoolPagesY = 16; // 512 pages (32 MB)
+                        c.staticPoolPagesX = 32; c.staticPoolPagesY = 32;  // 1024 pages
+                        c.dynamicPoolPagesX = 32; c.dynamicPoolPagesY = 16; // 512 pages
                         break;
                     case VsmQualityPreset::High:
-                        c.staticPoolPagesX = 32; c.staticPoolPagesY = 32;  // 1024 pages (64 MB)
-                        c.dynamicPoolPagesX = 32; c.dynamicPoolPagesY = 16; // 512 pages (32 MB)
+                        c.staticPoolPagesX = 64; c.staticPoolPagesY = 32;  // 2048 pages
+                        c.dynamicPoolPagesX = 32; c.dynamicPoolPagesY = 32; // 1024 pages
                         break;
                     case VsmQualityPreset::Ultra:
-                        c.staticPoolPagesX = 32; c.staticPoolPagesY = 40;  // 1280 pages (80 MB)
-                        c.dynamicPoolPagesX = 32; c.dynamicPoolPagesY = 24; // 768 pages (48 MB)
+                        c.staticPoolPagesX = 64; c.staticPoolPagesY = 48;  // 3072 pages
+                        c.dynamicPoolPagesX = 64; c.dynamicPoolPagesY = 24; // 1536 pages
                         break;
                 }
                 return c;

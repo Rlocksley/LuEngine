@@ -1,0 +1,252 @@
+#version 460
+#include "vsm_common.glsl"
+
+#define MAX_BONES_PER_SKELETON 128u
+#define MATS_PER_SKELETON (2u * MAX_BONES_PER_SKELETON)
+const float SKELETON_CULL_PADDING = 1.5;
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct Transform {
+    mat4 model;
+    mat4 normal;
+    vec4 scale;
+    vec4 rotation;
+    vec4 position;
+};
+
+struct MeshInfo {
+    uint indexCount;
+    uint firstIndex;
+    uint vertexCount;
+    int  vertexOffset;
+    vec4 boundingSphere; // xyz = local center, w = radius
+};
+
+struct Material {
+    uvec4 texturesIds;
+    vec4 albedo;
+    vec4 ambient;
+    vec4 emission;
+    float roughness;
+    float metallic;
+    uint emissionTextureId;
+    uint pad0;
+};
+
+struct SkeletonMesh {
+    Material material;
+    uint transformId;
+    uint pipelineId;
+    uint meshInfoId;
+    uint skeletonId;
+    uint nodeIndex;     // 0xFFFFFFFF = deformed, otherwise attached to this node
+    uint valid;
+    uint localTransformId;
+    uint pad1;
+};
+
+struct DrawIndexedIndirectCommand {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int  vertexOffset;
+    uint firstInstance;
+};
+
+layout(push_constant) uniform PushConstants {
+    uint meshCount;
+} pc;
+
+layout(set = 0, binding = 0) uniform VsmConfigBuffer {
+    VsmConfigGpu vsmConfig;
+};
+
+layout(set = 0, binding = 1) readonly buffer VsmProjectionBuffer {
+    VsmProjectionData projections[];
+};
+
+layout(set = 0, binding = 2) buffer VsmPageTableBuffer {
+    uvec2 pageTable[];
+};
+
+layout(set = 0, binding = 3) readonly buffer VsmPageHzbBuffer {
+    uint pageHzb[];
+};
+
+layout(set = 0, binding = 4) readonly buffer TransformBuffer {
+    Transform transforms[];
+};
+
+layout(set = 0, binding = 5) readonly buffer MeshInfoBuffer {
+    MeshInfo meshInfos[];
+};
+
+layout(set = 0, binding = 6) readonly buffer SkeletonMeshBuffer {
+    SkeletonMesh meshes[];
+};
+
+layout(set = 0, binding = 7) readonly buffer SkeletonBuffer {
+    mat4 data[];
+} skeletons;
+
+layout(set = 0, binding = 8) writeonly buffer SkeletonIndirectBuffer {
+    DrawIndexedIndirectCommand skeletonIndirect[];
+};
+
+layout(set = 0, binding = 9) writeonly buffer SkeletonDrawDataBuffer {
+    VsmDrawInstanceData skeletonDrawData[];
+};
+
+layout(set = 0, binding = 10) writeonly buffer DynamicCopyListBuffer {
+    uvec2 dynamicCopyList[];
+};
+
+layout(set = 0, binding = 11) buffer VsmCountersBuffer {
+    VsmCountersGpu counters;
+};
+
+bool sphereInFrustum(vec4 sphere, VsmProjectionData proj) {
+    int planeCount = (proj.meta.y == 2u) ? 5 : 6;
+    for (int i = 0; i < planeCount; ++i) {
+        if (dot(proj.frustumPlanes[i], vec4(sphere.xyz, 1.0)) < -sphere.w) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool hzbAnyFlag(uint hzbBase, uvec2 minP, uvec2 maxP, uint requiredFlag) {
+    if ((pageHzb[hzbBase + VSM_HZB_ROOT_OFFSET] & requiredFlag) == 0u) return false;
+
+    uvec2 span = maxP - minP + uvec2(1u);
+    uint maxSpan = max(span.x, span.y);
+
+    uint mip = 1u;
+    uint mipOffset = 0u;
+    uint mipDim = 8u;
+    if (maxSpan <= 2u)       { mip = 1u; mipOffset = 0u;  mipDim = 8u; }
+    else if (maxSpan <= 4u)  { mip = 2u; mipOffset = 64u; mipDim = 4u; }
+    else if (maxSpan <= 8u)  { mip = 3u; mipOffset = 80u; mipDim = 2u; }
+    else                     { return true; }
+
+    uvec2 cMin = minP >> mip;
+    uvec2 cMax = min(maxP >> mip, uvec2(mipDim - 1u));
+    uint flags = 0u;
+    for (uint y = cMin.y; y <= cMax.y; ++y) {
+        for (uint x = cMin.x; x <= cMax.x; ++x) {
+            flags |= pageHzb[hzbBase + mipOffset + y * mipDim + x];
+        }
+    }
+    return (flags & requiredFlag) != 0u;
+}
+
+void main() {
+    uint meshId = gl_GlobalInvocationID.x;
+    if (meshId >= pc.meshCount) return;
+
+    SkeletonMesh mesh = meshes[meshId];
+    if (mesh.valid == 0u) return;
+
+    MeshInfo info = meshInfos[mesh.meshInfoId];
+    if (info.indexCount == 0u) return;
+
+    Transform worldT = transforms[mesh.transformId];
+    Transform localT = transforms[mesh.localTransformId];
+    mat4 fullModel = worldT.model * localT.model;
+    float radiusScale = SKELETON_CULL_PADDING;
+    if (mesh.nodeIndex != 0xFFFFFFFFu) {
+        uint base = mesh.skeletonId * MATS_PER_SKELETON;
+        fullModel = fullModel * skeletons.data[base + MAX_BONES_PER_SKELETON + mesh.nodeIndex];
+        radiusScale = 1.05;
+    }
+
+    vec3 worldCenter = (fullModel * vec4(info.boundingSphere.xyz, 1.0)).xyz;
+    float sx = length(fullModel[0].xyz);
+    float sy = length(fullModel[1].xyz);
+    float sz = length(fullModel[2].xyz);
+    float worldRadius = info.boundingSphere.w * max(sx, max(sy, sz)) * radiusScale;
+    vec4 worldSphere = vec4(worldCenter, worldRadius);
+
+    uint dim = vsmConfig.virtualPagesDim;
+    uint totalDynamicPages = vsmConfig.dynamicPoolPagesX * vsmConfig.dynamicPoolPagesY;
+
+    for (uint vsmId = 0u; vsmId < vsmConfig.activeVsmCount; ++vsmId) {
+        VsmProjectionData proj = projections[vsmId];
+        if ((pageHzb[proj.meta.w + VSM_HZB_ROOT_OFFSET] & VSM_FLAG_REQUESTED) == 0u) continue;
+        if (!sphereInFrustum(worldSphere, proj)) continue;
+
+        vec2 uvMin = vec2(1e9);
+        vec2 uvMax = vec2(-1e9);
+        bool anyValid = false;
+        for (int cz = -1; cz <= 1; cz += 2) {
+            for (int cy = -1; cy <= 1; cy += 2) {
+                for (int cx = -1; cx <= 1; cx += 2) {
+                    vec3 corner = worldCenter + vec3(float(cx), float(cy), float(cz)) * worldRadius;
+                    vec4 clip = proj.viewProj * vec4(corner, 1.0);
+                    if (clip.w <= 1e-4) {
+                        uvMin = vec2(0.0);
+                        uvMax = vec2(1.0);
+                        anyValid = true;
+                    } else {
+                        vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
+                        uvMin = min(uvMin, uv);
+                        uvMax = max(uvMax, uv);
+                        anyValid = true;
+                    }
+                }
+            }
+        }
+        if (!anyValid) continue;
+        if (uvMax.x < 0.0 || uvMin.x > 1.0 || uvMax.y < 0.0 || uvMin.y > 1.0) continue;
+
+        uvMin = clamp(uvMin, vec2(0.0), vec2(1.0));
+        uvMax = clamp(uvMax, vec2(0.0), vec2(1.0));
+
+        uvec2 minP = min(uvec2(floor(uvMin * float(dim))), uvec2(dim - 1u));
+        uvec2 maxP = min(uvec2(floor(uvMax * float(dim))), uvec2(dim - 1u));
+
+        if (!hzbAnyFlag(proj.meta.w, minP, maxP, VSM_FLAG_REQUESTED)) continue;
+
+        for (uint py = minP.y; py <= maxP.y; ++py) {
+            for (uint px = minP.x; px <= maxP.x; ++px) {
+                uvec2 tPage = vsmToroidalPage(uvec2(px, py), proj.pageOffsetFlags.xy, dim);
+                uint pageIdx = proj.meta.z + tPage.y * dim + tPage.x;
+                uint ptX = pageTable[pageIdx].x;
+                if ((ptX & VSM_FLAG_REQUESTED) == 0u) continue;
+
+                // Skeletons always route to the Dynamic Overlay Pool (zero static cache invalidation!)
+                uint prevFlags = atomicOr(pageTable[pageIdx].x, VSM_FLAG_HAS_DYNAMIC);
+                if ((prevFlags & VSM_FLAG_HAS_DYNAMIC) == 0u) {
+                    uint dynPhys = atomicAdd(counters.dynamicAllocCount, 1u);
+                    if (dynPhys < totalDynamicPages) {
+                        pageTable[pageIdx].y = dynPhys;
+                        uint copySlot = atomicAdd(counters.copyTileCmd.instanceCount, 1u);
+                        if (copySlot < totalDynamicPages) {
+                            uint staticPhys = prevFlags & 0xFFFFu;
+                            dynamicCopyList[copySlot] = uvec2(dynPhys, staticPhys);
+                        }
+                    }
+                }
+
+                uint drawSlot = atomicAdd(counters.skeletonDrawCount, 1u);
+                if (drawSlot >= VSM_MAX_DRAWS_PER_PASS) continue;
+
+                DrawIndexedIndirectCommand cmd;
+                cmd.indexCount = info.indexCount;
+                cmd.instanceCount = 1u;
+                cmd.firstIndex = info.firstIndex;
+                cmd.vertexOffset = info.vertexOffset;
+                cmd.firstInstance = drawSlot;
+                skeletonIndirect[drawSlot] = cmd;
+
+                VsmDrawInstanceData dd;
+                dd.objectId = meshId;
+                dd.vsmId = vsmId;
+                dd.virtualPageXY = (py << 16) | px;
+                dd.physicalPageXY = 0u;
+                skeletonDrawData[drawSlot] = dd;
+            }
+        }
+    }
+}

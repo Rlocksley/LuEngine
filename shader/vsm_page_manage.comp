@@ -59,9 +59,9 @@ void main() {
     }
 
     if (!keepResident) {
-        // Evict unrequested physical page if older than 2 frames (hysteresis prevents thrashing on tiny camera jitter)
+        // Evict unrequested physical pages on the next frame so moving lights and scrolled clipmaps recycle immediately
         uint age = vsmConfig.frameNumber - meta.lastUsedFrame;
-        if (age >= 2u || vsmId >= vsmConfig.activeVsmCount) {
+        if (age >= 1u || vsmId >= vsmConfig.activeVsmCount) {
             if (vsmId < vsmConfig.activeVsmCount && pageX < dim && pageY < dim) {
                 uint vIdx = vsmId * pagesPerMap + pageY * dim + pageX;
                 uint cur = pageTable[vIdx].x;

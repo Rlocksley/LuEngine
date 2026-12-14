@@ -35,9 +35,11 @@ struct VsmProjectionData {
     mat4 proj;
     mat4 viewProj;
     vec4 frustumPlanes[6];
-    uvec4 meta;            // x=lightIndex, y=mapType, z=pageTableOffset, w=hzbOffset
-    ivec4 pageOffsetFlags; // xy=scrollOffset, z=virtualPagesDim, w=flags (BIT0=invalidateAll, BIT1=dynamicLight)
-    vec4 shadowParams;     // x=sourceRadius, y=normalBias, z=depthBias, w=texelWorldSize
+    uvec4 meta;               // x=lightIndex, y=mapType(0=point,1=spot,2=dir), z=pageTableOffset, w=hzbOffset
+    ivec4 pageOffsetFlags;    // xy=toroidalScrollOffset, z=virtualPagesDim, w=flags (BIT0=invalidateAll, BIT1=dynamicLight, BIT2=toroidal)
+    ivec4 scrollDelta;        // xy=scrollDelta (newOrigin - prevOrigin), z=clipmapLevelOrFace, w=0
+    vec4 shadowParams;        // x=sourceRadius, y=normalBias, z=depthBias, w=texelWorldSize
+    vec4 lightPosAndMaxDist;  // xyz=lightWorldPos, w=maxShadowDistance
 };
 
 struct VsmPhysicalPageMeta {
@@ -69,9 +71,23 @@ struct VsmCountersGpu {
     uint dynamicAllocCount;
     uint staticDrawCount;
     uint dynamicDrawCount;
+    uint skeletonDrawCount;
     uint pad0;
     uint pad1;
-    uint pad2;
 };
+
+// Maps a virtual page coordinate (px, py) to its toroidal pageTable slot using scrollOffset (dim must be power-of-2).
+uvec2 vsmToroidalPage(uvec2 virtualPage, ivec2 scrollOffset, uint dim) {
+    int mask = int(dim - 1u);
+    return uvec2((ivec2(virtualPage) + scrollOffset) & mask);
+}
+
+// Selects cubemap face 0..5 matching kCubeFaceDirs (+X, -X, +Y, -Y, +Z, -Z).
+uint vsmSelectPointFace(vec3 fromLight) {
+    vec3 a = abs(fromLight);
+    if (a.x >= a.y && a.x >= a.z) return (fromLight.x >= 0.0) ? 0u : 1u;
+    if (a.y >= a.x && a.y >= a.z) return (fromLight.y >= 0.0) ? 2u : 3u;
+    return (fromLight.z >= 0.0) ? 4u : 5u;
+}
 
 #endif

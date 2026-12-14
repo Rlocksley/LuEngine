@@ -211,10 +211,11 @@ void main() {
 
         if (!hzbAnyFlag(proj.meta.w, minP, maxP, requiredFlag)) continue;
 
-        // Emit one indirect draw per overlapped dirty/requested page
+        // Emit one indirect draw per overlapped dirty/requested page (toroidal pageTable slot)
         for (uint py = minP.y; py <= maxP.y; ++py) {
             for (uint px = minP.x; px <= maxP.x; ++px) {
-                uint pageIdx = proj.meta.z + py * dim + px;
+                uvec2 tPage = vsmToroidalPage(uvec2(px, py), proj.pageOffsetFlags.xy, dim);
+                uint pageIdx = proj.meta.z + tPage.y * dim + tPage.x;
                 uint ptX = pageTable[pageIdx].x;
                 if ((ptX & requiredFlag) == 0u) continue;
 

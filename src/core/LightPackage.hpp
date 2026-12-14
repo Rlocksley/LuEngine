@@ -104,15 +104,16 @@ namespace Lu{
 
             void createLight(LightEntity entity, const Component::Light& light, const uint32_t transformId,
                              const uint32_t vsmId = 0xFFFFFFFFu,
-                             const Component::ShadowSettings& shadowSettings = {}) {
+                             const Component::ShadowSettings& shadowSettings = {},
+                             const uint32_t vsmMapCount = 0u) {
                 const auto it = std::find(lightEntities.begin(), lightEntities.end(), entity);
                 if(it == lightEntities.end()) {
                     LU_ASSERT(lights.size() < MAX_LIGHTS,
                         "LightPackage", "createLight", "Light capacity exceeded.")
-                    lights.push_back(Light(light, transformId, vsmId, shadowSettings));
+                    lights.push_back(Light(light, transformId, vsmId, shadowSettings, vsmMapCount));
                     lightEntities.push_back(entity);
                 } else {
-                    lights[static_cast<size_t>(it - lightEntities.begin())] = Light(light, transformId, vsmId, shadowSettings);
+                    lights[static_cast<size_t>(it - lightEntities.begin())] = Light(light, transformId, vsmId, shadowSettings, vsmMapCount);
                 }
                 ++revision;
             }

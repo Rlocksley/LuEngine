@@ -1,18 +1,22 @@
 #version 460
 #include "vsm_common.glsl"
 
-// One 8x8 workgroup per active VSM builds the 4-level HZB (8x8 -> 4x4 -> 2x2 -> 1x1) for a 16x16 page table.
+// One 8x8 workgroup per active VSM builds the 4-level virtual-space HZB (8x8 -> 1x1) by reading pageTable toroidally.
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform VsmConfigBuffer {
     VsmConfigGpu vsmConfig;
 };
 
-layout(set = 0, binding = 1) readonly buffer VsmPageTableBuffer {
+layout(set = 0, binding = 1) readonly buffer VsmProjectionBuffer {
+    VsmProjectionData projections[];
+};
+
+layout(set = 0, binding = 2) readonly buffer VsmPageTableBuffer {
     uvec2 pageTable[];
 };
 
-layout(set = 0, binding = 2) writeonly buffer VsmPageHzbBuffer {
+layout(set = 0, binding = 3) writeonly buffer VsmPageHzbBuffer {
     uint pageHzb[];
 };
 
@@ -20,8 +24,9 @@ shared uint s_mip1[8 * 8];
 shared uint s_mip2[4 * 4];
 shared uint s_mip3[2 * 2];
 
-uint extractFlags(uint ptX) {
-    return ptX & (VSM_FLAG_REQUESTED | VSM_FLAG_STATIC_DIRTY);
+uint readVirtualFlags(uint ptBase, ivec2 scrollOffset, uint dim, uint vx, uint vy) {
+    uvec2 tPage = vsmToroidalPage(uvec2(vx, vy), scrollOffset, dim);
+    return pageTable[ptBase + tPage.y * dim + tPage.x].x & (VSM_FLAG_REQUESTED | VSM_FLAG_STATIC_DIRTY);
 }
 
 void main() {
@@ -29,18 +34,20 @@ void main() {
     if (vsmId >= vsmConfig.activeVsmCount) return;
 
     uint dim = vsmConfig.virtualPagesDim; // 16
-    uint ptBase = vsmId * dim * dim;
-    uint hzbBase = vsmId * VSM_HZB_STRIDE;
+    VsmProjectionData proj = projections[vsmId];
+    uint ptBase = proj.meta.z;
+    uint hzbBase = proj.meta.w;
+    ivec2 scrollOffset = proj.pageOffsetFlags.xy;
 
     uint lx = gl_LocalInvocationID.x; // 0..7
     uint ly = gl_LocalInvocationID.y; // 0..7
 
     // Mip 1 (8x8): offset 0
     {
-        uint p00 = extractFlags(pageTable[ptBase + (ly * 2u + 0u) * dim + (lx * 2u + 0u)].x);
-        uint p10 = extractFlags(pageTable[ptBase + (ly * 2u + 0u) * dim + (lx * 2u + 1u)].x);
-        uint p01 = extractFlags(pageTable[ptBase + (ly * 2u + 1u) * dim + (lx * 2u + 0u)].x);
-        uint p11 = extractFlags(pageTable[ptBase + (ly * 2u + 1u) * dim + (lx * 2u + 1u)].x);
+        uint p00 = readVirtualFlags(ptBase, scrollOffset, dim, lx * 2u + 0u, ly * 2u + 0u);
+        uint p10 = readVirtualFlags(ptBase, scrollOffset, dim, lx * 2u + 1u, ly * 2u + 0u);
+        uint p01 = readVirtualFlags(ptBase, scrollOffset, dim, lx * 2u + 0u, ly * 2u + 1u);
+        uint p11 = readVirtualFlags(ptBase, scrollOffset, dim, lx * 2u + 1u, ly * 2u + 1u);
         uint f = p00 | p10 | p01 | p11;
         s_mip1[ly * 8u + lx] = f;
         pageHzb[hzbBase + ly * 8u + lx] = f;

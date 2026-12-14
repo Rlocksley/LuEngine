@@ -104,13 +104,14 @@ namespace Lu {
                         p.multiMesh.destroyMultiMesh(req.entity);
                     },
                     [&](const EcsRequest::CreateLight& req) {
-                        const uint32_t vsmId = p.vsm.registerOrUpdateLight(req.entity, req.light, req.shadowSettings);
+                        const auto [vsmId, vsmMapCount] = p.vsm.registerOrUpdateLight(req.entity, req.light, req.shadowSettings);
                         p.lights.createLight(
                             req.entity,
                             req.light,
                             p.transform.getTransformId(req.parent),
                             vsmId,
-                            req.shadowSettings
+                            req.shadowSettings,
+                            vsmMapCount
                         );
                     },
                     [&](const EcsRequest::DestroyLight& req) {
@@ -442,7 +443,12 @@ namespace Lu {
                     VK_ACCESS_SHADER_WRITE_BIT,
                     VK_ACCESS_SHADER_READ_BIT
                 );
-                p.vsm.execute(frameIndex, p.meshGeometry, p.mesh.getMeshBufferSize(), cmd);
+                p.vsm.execute(
+                    frameIndex,
+                    p.meshGeometry, p.mesh.getMeshBufferSize(),
+                    p.skeletonGeometry, p.skeleton.getMeshBufferSize(),
+                    cmd
+                );
             }
 
             beginRendereringBarrier(cmd);

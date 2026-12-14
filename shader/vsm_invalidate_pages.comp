@@ -28,8 +28,8 @@ void main() {
 
     uint vsmId = idx / pagesPerMap;
     uint localIdx = idx - vsmId * pagesPerMap;
-    uint pageY = localIdx / dim;
-    uint pageX = localIdx - pageY * dim;
+    uint tY = localIdx / dim;
+    uint tX = localIdx - tY * dim;
 
     VsmProjectionData proj = projections[vsmId];
     uvec2 entry = pageTable[idx];
@@ -38,13 +38,29 @@ void main() {
     uint staticBits = entry.x & ~(VSM_FLAG_REQUESTED | VSM_FLAG_STATIC_DIRTY | VSM_FLAG_HAS_DYNAMIC);
     entry.y = VSM_INVALID_PHYS_PAGE;
 
-    // If light projection changed or global invalidation requested, invalidate cached static depth
+    // Full invalidation (light moved/rotated/global invalidation)
     bool invalidate = (proj.pageOffsetFlags.w & 1) != 0;
+
+    // Phase 7.2: Toroidal edge-strip invalidation for directional clipmaps.
+    // Only invalidate toroidal slots that wrapped onto newly exposed world space!
+    if (!invalidate && (proj.pageOffsetFlags.w & 4) != 0 && (proj.scrollDelta.x != 0 || proj.scrollDelta.y != 0)) {
+        int idim = int(dim);
+        int mask = idim - 1;
+        ivec2 vPage = (ivec2(int(tX), int(tY)) - proj.pageOffsetFlags.xy) & mask;
+        ivec2 prevVPage = vPage + proj.scrollDelta.xy;
+        if (prevVPage.x < 0 || prevVPage.x >= idim || prevVPage.y < 0 || prevVPage.y >= idim) {
+            invalidate = true;
+        }
+    }
 
     // Localized invalidation against mutated static bounding spheres
     if (!invalidate && vsmConfig.invalidationCount > 0u && (staticBits & VSM_FLAG_STATIC_VALID) != 0u) {
-        vec2 pageMinUV = vec2(pageX, pageY) / float(dim);
-        vec2 pageMaxUV = vec2(pageX + 1u, pageY + 1u) / float(dim);
+        int mask = int(dim - 1u);
+        ivec2 vPage = ((proj.pageOffsetFlags.w & 4) != 0)
+            ? ((ivec2(int(tX), int(tY)) - proj.pageOffsetFlags.xy) & mask)
+            : ivec2(int(tX), int(tY));
+        vec2 pageMinUV = vec2(vPage) / float(dim);
+        vec2 pageMaxUV = vec2(vPage + ivec2(1)) / float(dim);
 
         for (uint i = 0u; i < vsmConfig.invalidationCount; ++i) {
             vec4 sph = invalidationSpheres[i];

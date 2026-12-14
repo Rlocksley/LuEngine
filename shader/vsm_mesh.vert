@@ -77,7 +77,8 @@ void main() {
     uint dim = vsmConfig.virtualPagesDim;
     uint pageX = dd.virtualPageXY & 0xFFFFu;
     uint pageY = dd.virtualPageXY >> 16;
-    uint pageIdx = proj.meta.z + pageY * dim + pageX;
+    uvec2 tPage = vsmToroidalPage(uvec2(pageX, pageY), proj.pageOffsetFlags.xy, dim);
+    uint pageIdx = proj.meta.z + tPage.y * dim + tPage.x;
     uvec2 pt = pageTable[pageIdx];
 
     uint physIdx = (pc.poolInfo.z == 0u) ? (pt.x & 0xFFFFu) : (pt.y & 0xFFFFu);

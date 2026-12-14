@@ -13,7 +13,7 @@ struct Light {
     uint type;
     uint transformId;
     uint vsmId;
-    uint shadowFlags;
+    uint shadowFlags; // BIT0=CastShadows, BIT1=StaticCacheEnabled, bits[8..15]=vsmMapCount
 };
 
 layout(set = 0, binding = 0) uniform CameraBuffer {
@@ -57,6 +57,17 @@ layout(set = 0, binding = 7) uniform LightCountBuffer {
     uint count;
 } lightCountBuffer;
 
+void markVirtualPage(uint vsmId, vec2 lUv) {
+    VsmProjectionData proj = projections[vsmId];
+    uint dim = vsmConfig.virtualPagesDim;
+    uvec2 vPage = min(uvec2(lUv * float(dim)), uvec2(dim - 1u));
+    uvec2 tPage = vsmToroidalPage(vPage, proj.pageOffsetFlags.xy, dim);
+    uint pageIdx = proj.meta.z + tPage.y * dim + tPage.x;
+    if ((pageTable[pageIdx].x & VSM_FLAG_REQUESTED) == 0u) {
+        atomicOr(pageTable[pageIdx].x, VSM_FLAG_REQUESTED);
+    }
+}
+
 void main() {
     if (vsmConfig.enabled == 0u || vsmConfig.activeVsmCount == 0u) return;
 
@@ -67,24 +78,20 @@ void main() {
 
     float depth = texelFetch(depthMap, pixelPos, 0).r;
     if (depth >= 1.0) {
-        return; // Sky / background pixel
+        return;
     }
 
-    // Reconstruct world position from depth prepass
     vec2 uv = (vec2(pixelPos) + vec2(0.5)) / camera.screenSize;
     vec2 ndc = uv * 2.0 - 1.0;
     vec4 worldH = vsmConfig.invCameraViewProj * vec4(ndc, depth, 1.0);
     if (abs(worldH.w) < 1e-6) return;
     vec3 worldPos = worldH.xyz / worldH.w;
+    float camDist = length(worldPos - camera.camPos.xyz);
 
-    // Iterate only over lights visible in this 16x16 Forward+ tile
     uint tilesX = (uint(camera.screenSize.x) + TILE_WIDTH - 1u) / TILE_WIDTH;
     uint tileIndex = gl_WorkGroupID.y * tilesX + gl_WorkGroupID.x;
     uint tileBase = tileIndex * (MAX_LIGHTS_PER_TILE + 1u);
     uint lightCount = min(tileLightIndices.lightIndices[tileBase], MAX_LIGHTS_PER_TILE);
-
-    uint dim = vsmConfig.virtualPagesDim;
-    uint pagesPerMap = dim * dim;
 
     for (uint i = 0u; i < lightCount; ++i) {
         uint lightIndex = tileLightIndices.lightIndices[tileBase + 1u + i];
@@ -92,23 +99,51 @@ void main() {
 
         Light l = lightData.lights[lightIndex];
         if (l.vsmId == 0xFFFFFFFFu || l.vsmId >= vsmConfig.activeVsmCount) continue;
+        uint mapCount = (l.shadowFlags >> 8) & 0xFFu;
+        if (mapCount == 0u) continue;
 
-        VsmProjectionData proj = projections[l.vsmId];
-        vec4 clip = proj.viewProj * vec4(worldPos, 1.0);
-        if (clip.w <= 1e-5) continue;
+        if (l.type == 2u) {
+            // Phase 7: Directional Clipmaps — pick the finest level covering worldPos
+            for (uint level = 0u; level < mapCount; ++level) {
+                uint vsmId = l.vsmId + level;
+                if (vsmId >= vsmConfig.activeVsmCount) break;
+                VsmProjectionData proj = projections[vsmId];
+                vec4 clip = proj.viewProj * vec4(worldPos, 1.0);
+                if (clip.w <= 1e-5) continue;
+                vec3 lNdc = clip.xyz / clip.w;
+                if (abs(lNdc.x) <= 0.96 && abs(lNdc.y) <= 0.96 && lNdc.z > 0.0 && lNdc.z < 1.0) {
+                    markVirtualPage(vsmId, lNdc.xy * 0.5 + 0.5);
+                    break;
+                }
+            }
+        } else if (l.type == 1u) {
+            // Phase 8.1: SpotLight perspective virtual map
+            VsmProjectionData proj = projections[l.vsmId];
+            if (camDist > proj.lightPosAndMaxDist.w) continue;
+            vec4 clip = proj.viewProj * vec4(worldPos, 1.0);
+            if (clip.w <= 1e-5) continue;
+            vec3 lNdc = clip.xyz / clip.w;
+            if (abs(lNdc.x) <= 1.0 && abs(lNdc.y) <= 1.0 && lNdc.z > 0.0 && lNdc.z < 1.0) {
+                markVirtualPage(l.vsmId, lNdc.xy * 0.5 + 0.5);
+            }
+        } else if (l.type == 0u && mapCount == 6u) {
+            // Phase 8.2: PointLight 6-face virtual cubemap (only marks the single active face!)
+            VsmProjectionData baseProj = projections[l.vsmId];
+            if (camDist > baseProj.lightPosAndMaxDist.w) continue;
+            vec3 fromLight = worldPos - baseProj.lightPosAndMaxDist.xyz;
+            if (length(fromLight) >= l.params.x) continue;
 
-        vec3 lNdc = clip.xyz / clip.w;
-        // Reverse-Z: valid depth in [0, 1]
-        if (lNdc.x < -1.0 || lNdc.x > 1.0 || lNdc.y < -1.0 || lNdc.y > 1.0 || lNdc.z < 0.0 || lNdc.z > 1.0) {
-            continue;
-        }
+            uint face = vsmSelectPointFace(fromLight);
+            uint faceVsmId = l.vsmId + face;
+            if (faceVsmId >= vsmConfig.activeVsmCount) continue;
 
-        vec2 lUv = lNdc.xy * 0.5 + 0.5;
-        uvec2 pageXY = min(uvec2(lUv * float(dim)), uvec2(dim - 1u));
-        uint pageIdx = proj.meta.z + pageXY.y * dim + pageXY.x;
-
-        if ((pageTable[pageIdx].x & VSM_FLAG_REQUESTED) == 0u) {
-            atomicOr(pageTable[pageIdx].x, VSM_FLAG_REQUESTED);
+            VsmProjectionData proj = projections[faceVsmId];
+            vec4 clip = proj.viewProj * vec4(worldPos, 1.0);
+            if (clip.w <= 1e-5) continue;
+            vec3 lNdc = clip.xyz / clip.w;
+            if (abs(lNdc.x) <= 1.0 && abs(lNdc.y) <= 1.0 && lNdc.z > 0.0 && lNdc.z < 1.0) {
+                markVirtualPage(faceVsmId, lNdc.xy * 0.5 + 0.5);
+            }
         }
     }
 }

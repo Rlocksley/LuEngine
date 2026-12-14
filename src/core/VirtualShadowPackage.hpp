@@ -17,7 +17,9 @@
 #include "Vertex.hpp"
 #include "flecs.h"
 
+#include <array>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Lu {
@@ -47,45 +49,46 @@ namespace Lu {
             uint32_t _pad0{0};
         };
 
-        // Per-virtual-shadow-map projection and metadata.
+        // Per-virtual-shadow-map projection and metadata (1 per spot, 6 per directional clipmap, 6 per point cubemap).
         struct VsmProjectionData {
             glm::mat4 view{1.0f};
             glm::mat4 proj{1.0f};
             glm::mat4 viewProj{1.0f};
             glm::vec4 frustumPlanes[6]{};
-            glm::uvec4 meta{0u};           // x=lightIndex, y=mapType(0=point,1=spot,2=dir), z=pageTableOffset, w=hzbOffset
-            glm::ivec4 pageOffsetFlags{0}; // xy=scrollOffset, z=virtualPagesDim, w=flags (BIT0=invalidateAll, BIT1=dynamicLight)
-            glm::vec4 shadowParams{0.0f};  // x=sourceRadius, y=normalBias, z=depthBias, w=texelWorldSize
+            glm::uvec4 meta{0u};             // x=lightIndex, y=mapType(0=point,1=spot,2=dir), z=pageTableOffset, w=hzbOffset
+            glm::ivec4 pageOffsetFlags{0};   // xy=toroidalScrollOffset, z=virtualPagesDim, w=flags (BIT0=invalidateAll, BIT1=dynamicLight, BIT2=toroidalScroll)
+            glm::ivec4 scrollDelta{0};       // xy=scrollDelta (newOrigin - prevOrigin), z=clipmapLevelOrFace, w=0
+            glm::vec4 shadowParams{0.0f};    // x=sourceRadius, y=normalBias, z=depthBias, w=texelWorldSize
+            glm::vec4 lightPosAndMaxDist{0.0f}; // xyz=lightWorldPos, w=maxShadowDistance
         };
 
         // Metadata for one physical page in the Static physical pool (LRU cache management).
         struct VsmPhysicalPageMeta {
             uint32_t ownerVsmId{0xFFFFFFFFu};
-            uint32_t ownerPageXY{0xFFFFFFFFu}; // packed (y << 16) | x
+            uint32_t ownerPageXY{0xFFFFFFFFu}; // packed (tY << 16) | tX (toroidal slot)
             uint32_t lastUsedFrame{0};
             uint32_t state{0};                 // 0 = FREE, 1 = STATIC_CACHED
         };
 
-        // Per-draw metadata consumed by vsm_mesh.vert via gl_InstanceIndex (= firstInstance).
+        // Per-draw metadata consumed by vsm_mesh.vert & vsm_skeleton.vert via gl_InstanceIndex (= firstInstance).
         struct VsmDrawInstanceData {
-            uint32_t objectId{0};       // MeshId in MeshBuffer
+            uint32_t objectId{0};       // MeshId or SkeletonMeshId
             uint32_t vsmId{0};          // Index in VsmProjectionData[]
-            uint32_t virtualPageXY{0};  // packed (pageY << 16) | pageX
-            uint32_t physicalPageXY{0}; // packed (physY << 16) | physX
+            uint32_t virtualPageXY{0};  // packed (pageY << 16) | pageX (virtual page coords)
+            uint32_t physicalPageXY{0}; // unused (resolved lock-free from pageTable in vertex shader)
         };
 
         // Global GPU atomic counters + indirect draw commands for tile-clear and tile-copy.
         struct VsmCountersGpu {
-            // VkDrawIndirectCommand for clearing dirty static tiles (vertexCount=3, instanceCount=dirtyCount)
             VkDrawIndirectCommand clearTileCmd{3, 0, 0, 0};
-            // VkDrawIndirectCommand for copying static->dynamic tiles (vertexCount=3, instanceCount=dynamicCount)
             VkDrawIndirectCommand copyTileCmd{3, 0, 0, 0};
             uint32_t freeStaticCount{0};
             uint32_t freeStaticHead{0};
             uint32_t dynamicAllocCount{0};
             uint32_t staticDrawCount{0};
             uint32_t dynamicDrawCount{0};
-            uint32_t _pad[3]{0, 0, 0};
+            uint32_t skeletonDrawCount{0};
+            uint32_t _pad[2]{0, 0};
         };
 
         // World-space bounding sphere of a mutated static entity (triggers localized static page invalidation).
@@ -113,8 +116,9 @@ namespace Lu {
 
             bool isEnabled() const { return config.enabled(); }
 
-            // Assigns or updates a VSM slot for a shadow-casting light; returns vsmId (or UINT32_MAX if disabled/non-shadow).
-            uint32_t registerOrUpdateLight(
+            // Assigns or updates contiguous VSM slot(s) for a shadow-casting light.
+            // Returns {baseVsmId, mapCount} ({UINT32_MAX, 0} if disabled/non-shadow).
+            std::pair<uint32_t, uint32_t> registerOrUpdateLight(
                 flecs::entity_t entity,
                 const Component::Light& light,
                 const Component::ShadowSettings& settings);
@@ -124,10 +128,14 @@ namespace Lu {
             void pushStaticInvalidation(const glm::vec3& center, float radius);
             void invalidateAllStaticPages();
 
-            // Must be called once after MeshPackage is constructed so vsm_cull_mesh and vsm_mesh can bind MeshBuffer.
+            // Must be called once after MeshPackage / SkeletonPackage are constructed.
             void bindMeshBuffer(const IBufferResource& meshBuffer);
+            void bindSkeletonBuffers(
+                const IBufferResource& skeletonMeshBuffer,
+                const IBufferResource& skeletonMatrixBuffer,
+                const GeometryPackage<Vertex::Skeleton>& skeletonGeometry);
 
-            // Recomputes VsmProjectionData for active shadow lights (directional/spot) and stages GPU buffers.
+            // Recomputes VsmProjectionData for active shadow lights (directional clipmaps, spot, 6-face point cubemaps).
             void prepareFrame(
                 uint32_t frameIndex,
                 const CameraPackage& camera,
@@ -137,11 +145,13 @@ namespace Lu {
             // Copies uniform/projection/invalidation data to GPU (called inside RenderScene::recordCopyAndTransfer).
             void copy(uint32_t frameIndex, const Command& cmd);
 
-            // Executes Phases 4, 5, and 6 on the GPU (after depth prepass + light_cull, before main opaque pass).
+            // Executes Phases 4-9 on the GPU (after depth prepass + light_cull, before main opaque pass).
             void execute(
                 uint32_t frameIndex,
                 const GeometryPackage<Vertex::Mesh>& meshGeometry,
                 uint32_t meshBufferSize,
+                const GeometryPackage<Vertex::Skeleton>& skeletonGeometry,
+                uint32_t skeletonMeshBufferSize,
                 const Command& cmd);
 
             void onSwapchainRecreated();
@@ -157,12 +167,22 @@ namespace Lu {
         private:
             struct ShadowLightRecord {
                 flecs::entity_t entity{0};
-                uint32_t vsmId{0};
+                uint32_t baseVsmId{0};
+                uint32_t mapCount{0};
                 Component::Light light{};
                 Component::ShadowSettings settings{};
-                glm::mat4 prevViewProj{0.0f};
-                bool hasPrevViewProj{false};
+                // Per-submap cached state (up to 6 clipmap levels or 6 cubemap faces)
+                std::array<glm::mat4, 6> prevViewProj{};
+                std::array<glm::ivec2, 6> prevPageOrigin{};
+                std::array<bool, 6> hasPrevState{};
+                glm::vec3 prevLightDir{0.0f};
+                float prevZSnap{0.0f};
+                bool hasPrevDirState{false};
             };
+
+            uint32_t allocateVsmRange(uint32_t count);
+            void freeVsmRange(uint32_t base, uint32_t count);
+            void recomputeActiveVsmUpperBound();
 
             void createSamplers();
             void createAtlases();
@@ -198,11 +218,12 @@ namespace Lu {
             uint32_t frameCounter{0};
             bool atlasesInitialized{false};
             bool meshBufferBound{false};
+            bool skeletonBuffersBound{false};
             bool pendingInvalidateAll{false};
 
             std::unordered_map<flecs::entity_t, ShadowLightRecord> shadowLights;
-            std::vector<uint32_t> freeVsmIds;
-            uint32_t nextVsmId{0};
+            std::vector<bool> slotOccupied;
+            uint32_t activeVsmUpperBound{0};
             std::vector<VsmInvalidationSphere> pendingInvalidations;
 
             // Samplers & Physical Page Pool Atlases (1x1 dummy when Disabled)
@@ -229,12 +250,14 @@ namespace Lu {
             BufferGpu<VsmDrawInstanceData> staticDrawDataBuffer;
             BufferGpu<VkDrawIndexedIndirectCommand> dynamicIndirectBuffer;
             BufferGpu<VsmDrawInstanceData> dynamicDrawDataBuffer;
+            BufferGpu<VkDrawIndexedIndirectCommand> skeletonIndirectBuffer;
+            BufferGpu<VsmDrawInstanceData> skeletonDrawDataBuffer;
 
-            // Cached references for deferred meshBuffer binding
+            // Cached references for deferred binding
             const TransformPackage* transformRef{nullptr};
             const GeometryPackage<Vertex::Mesh>* meshGeometryRef{nullptr};
 
-            // Compute Pipelines (Phases 4, 5, 6)
+            // Compute Pipelines (Phases 4, 5, 6, 9)
             DescriptorSet invalidateDescrSet{};
             ComputePipeline invalidatePipe{};
 
@@ -253,7 +276,10 @@ namespace Lu {
             DescriptorSet cullMeshDescrSet{};
             ComputePipeline cullMeshPipe{};
 
-            // Graphics Pipelines (Phase 6: tile clear, tile copy, mesh shadow raster)
+            DescriptorSet cullSkeletonDescrSet{};
+            ComputePipeline cullSkeletonPipe{};
+
+            // Graphics Pipelines (Phase 6 & 9: tile clear, tile copy, mesh & skeleton shadow raster)
             DescriptorSet clearTileDescrSet{};
             GraphicsPipeline<Vertex::Glyph> clearTilePipe{};
 
@@ -263,6 +289,9 @@ namespace Lu {
             DescriptorSet staticMeshRasterDescrSet{};
             DescriptorSet dynamicMeshRasterDescrSet{};
             GraphicsPipeline<Vertex::Mesh> meshRasterPipe{};
+
+            DescriptorSet skeletonRasterDescrSet{};
+            GraphicsPipeline<Vertex::Skeleton> skeletonRasterPipe{};
         };
 
     } // namespace Core

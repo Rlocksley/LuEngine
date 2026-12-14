@@ -35,6 +35,24 @@ namespace Lu {
             uint32_t safeDrawCount(const VsmConfig& cfg) {
                 return cfg.enabled() ? VSM_MAX_DRAWS_PER_PASS : kMinBufElems;
             }
+
+            // 6 cubemap face directions and non-collinear up vectors (matches selectPointCubemapFace in GLSL)
+            constexpr glm::vec3 kCubeFaceDirs[6] = {
+                glm::vec3( 1.0f,  0.0f,  0.0f), // 0: +X
+                glm::vec3(-1.0f,  0.0f,  0.0f), // 1: -X
+                glm::vec3( 0.0f,  1.0f,  0.0f), // 2: +Y
+                glm::vec3( 0.0f, -1.0f,  0.0f), // 3: -Y
+                glm::vec3( 0.0f,  0.0f,  1.0f), // 4: +Z
+                glm::vec3( 0.0f,  0.0f, -1.0f)  // 5: -Z
+            };
+            constexpr glm::vec3 kCubeFaceUps[6] = {
+                glm::vec3(0.0f, 1.0f,  0.0f),
+                glm::vec3(0.0f, 1.0f,  0.0f),
+                glm::vec3(0.0f, 0.0f, -1.0f),
+                glm::vec3(0.0f, 0.0f,  1.0f),
+                glm::vec3(0.0f, 1.0f,  0.0f),
+                glm::vec3(0.0f, 1.0f,  0.0f)
+            };
         } // namespace
 
         VirtualShadowPackage::VirtualShadowPackage(
@@ -44,6 +62,7 @@ namespace Lu {
             const TransformPackage& transforms,
             const GeometryPackage<Vertex::Mesh>& meshGeometry)
             : config(vsmConfig),
+              slotOccupied(vsmConfig.enabled() ? vsmConfig.maxVirtualMaps : 0u, false),
               configBuffer(1, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT),
               projectionBuffer(
                   vsmConfig.enabled() ? std::max(1u, vsmConfig.maxVirtualMaps) : 1u,
@@ -77,7 +96,7 @@ namespace Lu {
                   nullptr, 1u),
               countersBuffer(
                   1u,
-                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                   nullptr, 1u),
               staticIndirectBuffer(
                   safeDrawCount(vsmConfig),
@@ -92,6 +111,14 @@ namespace Lu {
                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                   nullptr, 1u),
               dynamicDrawDataBuffer(
+                  safeDrawCount(vsmConfig),
+                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                  nullptr, 1u),
+              skeletonIndirectBuffer(
+                  safeDrawCount(vsmConfig),
+                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                  nullptr, 1u),
+              skeletonDrawDataBuffer(
                   safeDrawCount(vsmConfig),
                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                   nullptr, 1u),
@@ -113,6 +140,42 @@ namespace Lu {
                 vkDestroySampler(vkDevice, nearestSampler, nullptr);
                 nearestSampler = VK_NULL_HANDLE;
             }
+        }
+
+        uint32_t VirtualShadowPackage::allocateVsmRange(uint32_t count) {
+            if (count == 0u || count > slotOccupied.size()) return 0xFFFFFFFFu;
+            uint32_t run = 0u;
+            for (uint32_t i = 0u; i < static_cast<uint32_t>(slotOccupied.size()); ++i) {
+                if (!slotOccupied[i]) {
+                    ++run;
+                    if (run == count) {
+                        const uint32_t base = i + 1u - count;
+                        for (uint32_t j = 0u; j < count; ++j) slotOccupied[base + j] = true;
+                        recomputeActiveVsmUpperBound();
+                        return base;
+                    }
+                } else {
+                    run = 0u;
+                }
+            }
+            return 0xFFFFFFFFu;
+        }
+
+        void VirtualShadowPackage::freeVsmRange(uint32_t base, uint32_t count) {
+            for (uint32_t j = 0u; j < count; ++j) {
+                if (base + j < slotOccupied.size()) {
+                    slotOccupied[base + j] = false;
+                }
+            }
+            recomputeActiveVsmUpperBound();
+        }
+
+        void VirtualShadowPackage::recomputeActiveVsmUpperBound() {
+            uint32_t top = 0u;
+            for (uint32_t i = 0u; i < static_cast<uint32_t>(slotOccupied.size()); ++i) {
+                if (slotOccupied[i]) top = i + 1u;
+            }
+            activeVsmUpperBound = top;
         }
 
         void VirtualShadowPackage::createSamplers() {
@@ -152,16 +215,13 @@ namespace Lu {
             Command cmd{};
             cmd.begin();
 
-            // Initialize page table: every uint32 = 0x0000FFFFu (staticPhysIdx=0xFFFF, flags=0, dynPhysIdx=0xFFFF)
             vkCmdFillBuffer(cmd.vkCommandBuffer, pageTableBuffer.getVkBuffer(0), 0, VK_WHOLE_SIZE, VSM_INVALID_PHYS_PAGE);
-            // Initialize physical page metadata to 0 (state = 0 = FREE)
             vkCmdFillBuffer(cmd.vkCommandBuffer, physicalMetaBuffer.getVkBuffer(0), 0, VK_WHOLE_SIZE, 0u);
             vkCmdFillBuffer(cmd.vkCommandBuffer, pageHzbBuffer.getVkBuffer(0), 0, VK_WHOLE_SIZE, 0u);
 
             VsmCountersGpu initCounters{};
             vkCmdUpdateBuffer(cmd.vkCommandBuffer, countersBuffer.getVkBuffer(0), 0, sizeof(VsmCountersGpu), &initCounters);
 
-            // Clear both atlases to reverse-Z far (0.0f) and transition to DEPTH_STENCIL_READ_ONLY_OPTIMAL
             recordImageBarrier(
                 cmd.vkCommandBuffer, staticAtlas.vkImage,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -210,7 +270,6 @@ namespace Lu {
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
 
-            // Upload initial disabled/default config to both frames in flight
             VsmConfigGpu initCfg{};
             initCfg.enabled = config.enabled() ? 1u : 0u;
             initCfg.virtualPagesDim = std::max(1u, config.virtualPagesDim);
@@ -243,10 +302,10 @@ namespace Lu {
         void VirtualShadowPackage::createComputePipelines(
             const CameraPackage& camera,
             const LightPackage& lights,
-            const TransformPackage& transforms,
+            const TransformPackage& /*transforms*/,
             const GeometryPackage<Vertex::Mesh>& /*meshGeometry*/)
         {
-            // 1. Invalidate & per-frame flag reset
+            // 1. Invalidate & per-frame flag reset (with toroidal edge-strip invalidation)
             invalidateDescrSet
                 .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(1, projectionBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -260,7 +319,7 @@ namespace Lu {
                     .computeShader = "shader/vsm_invalidate_pages.comp.spv"
                 });
 
-            // 2. Tile-aware screen-space page marking (Phase 4)
+            // 2. Tile-aware screen-space page marking (Clipmaps + Spot + 6-face Point Cubemap)
             markPagesDescrSet
                 .addUniformBuffer(0, camera.getCameraBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
                 .addUniformBuffer(1, configBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -281,7 +340,7 @@ namespace Lu {
                     .computeShader = "shader/vsm_mark_pages.comp.spv"
                 });
 
-            // 3. Physical page pool LRU management (Phase 5.2)
+            // 3. Physical page pool LRU management
             pageManageDescrSet
                 .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(1, pageTableBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -296,7 +355,7 @@ namespace Lu {
                     .computeShader = "shader/vsm_page_manage.comp.spv"
                 });
 
-            // 4. Physical page allocator (Phase 5.3)
+            // 4. Physical page allocator
             allocPagesDescrSet
                 .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(1, pageTableBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -312,11 +371,12 @@ namespace Lu {
                     .computeShader = "shader/vsm_alloc_pages.comp.spv"
                 });
 
-            // 5. Page-Table HZB builder (Phase 5.4)
+            // 5. Page-Table HZB builder (reads toroidally -> outputs contiguous virtual HZB)
             buildHzbDescrSet
                 .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
-                .addStorageBuffer(1, pageTableBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
-                .addStorageBuffer(2, pageHzbBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(1, projectionBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(2, pageTableBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(3, pageHzbBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .build();
             buildHzbPipe.create(
                 buildHzbDescrSet.getVkPipelineLayout(),
@@ -324,12 +384,9 @@ namespace Lu {
                     .name = "vsm_build_page_hzb",
                     .computeShader = "shader/vsm_build_page_hzb.comp.spv"
                 });
-
-            (void)transforms;
         }
 
         void VirtualShadowPackage::createRasterPipelines(const TransformPackage& /*transforms*/) {
-            // Clear dirty static tiles pipeline
             clearTileDescrSet
                 .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_VERTEX_BIT)
                 .addStorageBuffer(1, dirtyStaticPageList, VK_SHADER_STAGE_VERTEX_BIT)
@@ -349,7 +406,6 @@ namespace Lu {
                 clearTilePipe.create(clearTileDescrSet.getVkPipelineLayout(), false, cfg);
             }
 
-            // Copy static -> dynamic tiles pipeline
             copyTileDescrSet
                 .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
                 .addStorageBuffer(1, dynamicCopyList, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
@@ -380,7 +436,6 @@ namespace Lu {
             LU_ASSERT(transformRef != nullptr && meshGeometryRef != nullptr,
                 "VirtualShadowPackage", "bindMeshBuffer", "Package references are null.")
 
-            // Compute: vsm_cull_mesh.comp (Phase 6.1)
             cullMeshDescrSet
                 .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(1, projectionBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -405,7 +460,6 @@ namespace Lu {
                     .computeShader = "shader/vsm_cull_mesh.comp.spv"
                 });
 
-            // Graphics: vsm_mesh.vert (Static & Dynamic descriptor sets share identical layout)
             staticMeshRasterDescrSet
                 .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_VERTEX_BIT)
                 .addStorageBuffer(1, projectionBuffer, VK_SHADER_STAGE_VERTEX_BIT)
@@ -439,60 +493,126 @@ namespace Lu {
             rasterCfg.dynamicViewportScissor = true;
             rasterCfg.depthClampEnable = true;
             rasterCfg.depthBiasEnable = true;
-            rasterCfg.depthBiasConstantFactor = -1.5f; // Negative in Reverse-Z pushes depth slightly farther
+            rasterCfg.depthBiasConstantFactor = -1.5f;
             rasterCfg.depthBiasSlopeFactor = -1.75f;
             meshRasterPipe.create(staticMeshRasterDescrSet.getVkPipelineLayout(), true/*depthVertexMode*/, rasterCfg);
 
             meshBufferBound = true;
         }
 
-        uint32_t VirtualShadowPackage::registerOrUpdateLight(
+        void VirtualShadowPackage::bindSkeletonBuffers(
+            const IBufferResource& skeletonMeshBuffer,
+            const IBufferResource& skeletonMatrixBuffer,
+            const GeometryPackage<Vertex::Skeleton>& skeletonGeometry)
+        {
+            if (!config.enabled() || skeletonBuffersBound) return;
+            LU_ASSERT(transformRef != nullptr,
+                "VirtualShadowPackage", "bindSkeletonBuffers", "TransformPackage reference is null.")
+
+            // Phase 9.1: Skeleton shadow culling compute pipeline
+            cullSkeletonDescrSet
+                .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(1, projectionBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(2, pageTableBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(3, pageHzbBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(4, transformRef->getTransformBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(5, skeletonGeometry.getGeometryInfoBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(6, skeletonMeshBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(7, skeletonMatrixBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(8, skeletonIndirectBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(9, skeletonDrawDataBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(10, dynamicCopyList, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(11, countersBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t))
+                .build();
+
+            cullSkeletonPipe.create(
+                cullSkeletonDescrSet.getVkPipelineLayout(),
+                ComputePipelineConfig{
+                    .name = "vsm_cull_skeleton",
+                    .computeShader = "shader/vsm_cull_skeleton.comp.spv"
+                });
+
+            // Phase 9.2: Skinned hardware shadow rasterization pipeline
+            skeletonRasterDescrSet
+                .addUniformBuffer(0, configBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(1, projectionBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(2, transformRef->getTransformBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(3, skeletonMeshBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(4, skeletonMatrixBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(5, skeletonDrawDataBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(6, pageTableBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::uvec4))
+                .build();
+
+            InternalGraphicsPipelineConfig skelCfg{};
+            skelCfg.vertexShader = "shader/vsm_skeleton.vert.spv";
+            skelCfg.cullMode = VK_CULL_MODE_BACK_BIT;
+            skelCfg.frontFace = VK_FRONT_FACE_CLOCKWISE;
+            skelCfg.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+            skelCfg.depthTestEnable = true;
+            skelCfg.depthWriteEnable = true;
+            skelCfg.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL; // Reverse-Z
+            skelCfg.hasColorAttachments = false;
+            skelCfg.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
+            skelCfg.dynamicViewportScissor = true;
+            skelCfg.depthClampEnable = true;
+            skelCfg.depthBiasEnable = true;
+            skelCfg.depthBiasConstantFactor = -1.5f;
+            skelCfg.depthBiasSlopeFactor = -1.75f;
+            skeletonRasterPipe.create(skeletonRasterDescrSet.getVkPipelineLayout(), true/*depthVertexMode*/, skelCfg);
+
+            skeletonBuffersBound = true;
+        }
+
+        std::pair<uint32_t, uint32_t> VirtualShadowPackage::registerOrUpdateLight(
             flecs::entity_t entity,
             const Component::Light& light,
             const Component::ShadowSettings& settings)
         {
             if (!config.enabled() || !light.castShadows) {
                 unregisterLight(entity);
-                return 0xFFFFFFFFu;
+                return {0xFFFFFFFFu, 0u};
             }
 
-            // Phases 1-6 support Directional and Spot lights (1 virtual map each); Point cubemaps arrive in Phase 8.
-            if (light.type == LightType::Point) {
-                unregisterLight(entity);
-                return 0xFFFFFFFFu;
+            uint32_t neededMaps = 1u;
+            if (light.type == LightType::Directional) {
+                neededMaps = VSM_DIR_CLIPMAP_LEVELS; // 6 toroidal clipmap levels
+            } else if (light.type == LightType::Point) {
+                neededMaps = 6u; // 6 virtual cubemap faces
             }
 
             auto it = shadowLights.find(entity);
             if (it != shadowLights.end()) {
-                it->second.light = light;
-                it->second.settings = settings;
-                return it->second.vsmId;
+                if (it->second.mapCount == neededMaps) {
+                    it->second.light = light;
+                    it->second.settings = settings;
+                    return {it->second.baseVsmId, it->second.mapCount};
+                }
+                // Light type changed -> reallocate contiguous range
+                freeVsmRange(it->second.baseVsmId, it->second.mapCount);
+                shadowLights.erase(it);
             }
 
-            uint32_t vsmId = 0xFFFFFFFFu;
-            if (!freeVsmIds.empty()) {
-                vsmId = freeVsmIds.back();
-                freeVsmIds.pop_back();
-            } else if (nextVsmId < config.maxVirtualMaps) {
-                vsmId = nextVsmId++;
-            } else {
-                return 0xFFFFFFFFu;
+            const uint32_t baseVsmId = allocateVsmRange(neededMaps);
+            if (baseVsmId == 0xFFFFFFFFu) {
+                return {0xFFFFFFFFu, 0u};
             }
 
             ShadowLightRecord rec{};
             rec.entity = entity;
-            rec.vsmId = vsmId;
+            rec.baseVsmId = baseVsmId;
+            rec.mapCount = neededMaps;
             rec.light = light;
             rec.settings = settings;
-            rec.hasPrevViewProj = false;
             shadowLights[entity] = rec;
-            return vsmId;
+            return {baseVsmId, neededMaps};
         }
 
         void VirtualShadowPackage::unregisterLight(flecs::entity_t entity) {
             auto it = shadowLights.find(entity);
             if (it == shadowLights.end()) return;
-            freeVsmIds.push_back(it->second.vsmId);
+            freeVsmRange(it->second.baseVsmId, it->second.mapCount);
             shadowLights.erase(it);
         }
 
@@ -514,7 +634,6 @@ namespace Lu {
             glm::mat4 m(0.0f);
             m[0][0] = 1.0f / halfExtent;
             m[1][1] = -1.0f / halfExtent; // Vulkan Y-down
-            // Reverse-Z: z_view = -nearPlane -> 1.0, z_view = -farPlane -> 0.0
             const float invRange = 1.0f / (farPlane - nearPlane);
             m[2][2] = invRange;
             m[3][2] = farPlane * invRange;
@@ -588,6 +707,7 @@ namespace Lu {
                 ShadowLightRecord& rec = recIt->second;
 
                 const Transform& lt = transforms.getTransformById(gpuLight.transformId);
+                const glm::vec3 lightPos = glm::vec3(lt.position);
                 glm::vec3 lightDir = glm::vec3(lt.model * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f));
                 const float dirLen = glm::length(lightDir);
                 lightDir = (dirLen > 1e-5f) ? (lightDir / dirLen) : glm::vec3(0.0f, -1.0f, 0.0f);
@@ -596,86 +716,188 @@ namespace Lu {
                     ? glm::vec3(0.0f, 0.0f, 1.0f)
                     : glm::vec3(0.0f, 1.0f, 0.0f);
 
-                VsmProjectionData p{};
-                float texelWorldSize = 0.01f;
-
                 if (gpuLight.type == static_cast<uint32_t>(LightType::Directional)) {
-                    // Phase 6 single-level directional virtual map (48m x 48m snapped to page grid; Phase 7 expands to clipmaps).
-                    const float worldSpan = 48.0f;
-                    const float halfExtent = worldSpan * 0.5f;
-                    const float halfDepth = 100.0f;
-                    const float pageWorldSize = worldSpan / static_cast<float>(dim);
-                    texelWorldSize = worldSpan / static_cast<float>(dim * VSM_PAGE_SIZE);
-
-                    // Center ahead of camera and snap X/Y to page grid and Z to a 32m step so the
-                    // orthographic projection stays bit-for-bit identical between snaps (zero shadow swimming or Z drift).
-                    const glm::vec3 focusWorld = glm::vec3(cam.camPos) + glm::vec3(cam.camDir) * 12.0f;
+                    // Phase 7: 6-level toroidal Directional Clipmaps (12m, 24m, 48m, 96m, 192m, 384m)
                     const glm::mat4 baseView = glm::lookAtRH(glm::vec3(0.0f), lightDir, up);
-                    const glm::vec3 camLightSpace = glm::vec3(baseView * glm::vec4(focusWorld, 1.0f));
-                    constexpr float zSnapStep = 32.0f;
-                    const glm::vec3 snappedLightSpace(
-                        std::floor(camLightSpace.x / pageWorldSize) * pageWorldSize,
-                        std::floor(camLightSpace.y / pageWorldSize) * pageWorldSize,
-                        std::floor(camLightSpace.z / zSnapStep) * zSnapStep);
-                    const glm::vec3 snappedWorldCenter = glm::vec3(glm::inverse(baseView) * glm::vec4(snappedLightSpace, 1.0f));
+                    const glm::mat4 invBaseView = glm::inverse(baseView);
+                    const glm::vec3 camLS = glm::vec3(baseView * glm::vec4(glm::vec3(cam.camPos), 1.0f));
 
-                    p.view = glm::lookAtRH(snappedWorldCenter - lightDir * halfDepth, snappedWorldCenter, up);
-                    p.proj = makeReverseZOrtho(halfExtent, 0.0f, halfDepth * 2.0f);
+                    constexpr float zSnapStep = 64.0f;
+                    const float snappedZ = std::floor(camLS.z / zSnapStep) * zSnapStep;
+
+                    const bool dirOrZChanged = !rec.hasPrevDirState ||
+                        glm::length(lightDir - rec.prevLightDir) > 1e-5f ||
+                        std::abs(snappedZ - rec.prevZSnap) > 1e-3f;
+                    if (dirOrZChanged || !rec.settings.staticCacheEnabled || pendingInvalidateAll) {
+                        rec.prevLightDir = lightDir;
+                        rec.prevZSnap = snappedZ;
+                        rec.hasPrevDirState = true;
+                    }
+
+                    for (uint32_t level = 0u; level < rec.mapCount; ++level) {
+                        const uint32_t vsmId = rec.baseVsmId + level;
+                        if (vsmId >= config.maxVirtualMaps) break;
+
+                        const float worldSpan = 12.0f * static_cast<float>(1u << level); // 12m .. 384m
+                        const float halfExtent = worldSpan * 0.5f;
+                        const float halfDepth = std::max(120.0f, worldSpan * 0.75f);
+                        const float pageWorldSize = worldSpan / static_cast<float>(dim);
+                        const float texelWorldSize = worldSpan / static_cast<float>(dim * VSM_PAGE_SIZE);
+
+                        const glm::ivec2 currOrigin(
+                            static_cast<int32_t>(std::floor(camLS.x / pageWorldSize)),
+                            static_cast<int32_t>(std::floor(camLS.y / pageWorldSize)));
+
+                        const glm::vec3 snappedLS(
+                            static_cast<float>(currOrigin.x) * pageWorldSize,
+                            static_cast<float>(currOrigin.y) * pageWorldSize,
+                            snappedZ);
+                        const glm::vec3 snappedWorldCenter = glm::vec3(invBaseView * glm::vec4(snappedLS, 1.0f));
+
+                        VsmProjectionData p{};
+                        p.view = glm::lookAtRH(snappedWorldCenter - lightDir * halfDepth, snappedWorldCenter, up);
+                        p.proj = makeReverseZOrtho(halfExtent, 0.0f, halfDepth * 2.0f);
+                        p.viewProj = p.proj * p.view;
+                        extractFrustumPlanes(p.viewProj, p.frustumPlanes);
+
+                        glm::ivec2 delta(0, 0);
+                        bool fullInvalidate = dirOrZChanged || !rec.hasPrevState[level] ||
+                            !rec.settings.staticCacheEnabled || pendingInvalidateAll;
+                        if (!fullInvalidate) {
+                            delta = currOrigin - rec.prevPageOrigin[level];
+                            if (std::abs(delta.x) >= static_cast<int32_t>(dim) ||
+                                std::abs(delta.y) >= static_cast<int32_t>(dim)) {
+                                fullInvalidate = true;
+                            }
+                        }
+                        rec.prevPageOrigin[level] = currOrigin;
+                        rec.prevViewProj[level] = p.viewProj;
+                        rec.hasPrevState[level] = true;
+
+                        uint32_t mapFlags = 4u; // BIT2 = toroidal scroll enabled
+                        if (fullInvalidate) mapFlags |= 1u;
+                        if (!rec.settings.staticCacheEnabled) mapFlags |= 2u;
+
+                        p.meta = glm::uvec4(
+                            static_cast<uint32_t>(lightIdx),
+                            gpuLight.type,
+                            vsmId * pagesPerMap,
+                            vsmId * VSM_HZB_STRIDE);
+                        // Note: makeReverseZOrtho flips Y (m[1][1] < 0), so +currOrigin.y shifts vPage.y by +1.
+                        // Negating Y in scrollOffset/scrollDelta makes (vPage + scrollOffset) world-invariant in both X and Y!
+                        p.pageOffsetFlags = glm::ivec4(currOrigin.x, -currOrigin.y, static_cast<int32_t>(dim), static_cast<int32_t>(mapFlags));
+                        p.scrollDelta = glm::ivec4(delta.x, -delta.y, static_cast<int32_t>(level), 0);
+                        p.shadowParams = glm::vec4(
+                            rec.settings.sourceRadius,
+                            rec.settings.normalBias,
+                            rec.settings.depthBias,
+                            texelWorldSize);
+                        p.lightPosAndMaxDist = glm::vec4(lightPos, rec.settings.maxShadowDistance);
+
+                        projections[vsmId] = p;
+                        maxActiveVsm = std::max(maxActiveVsm, vsmId + 1u);
+                    }
                 } else if (gpuLight.type == static_cast<uint32_t>(LightType::Spot)) {
-                    const glm::vec3 pos = glm::vec3(lt.position);
+                    // Phase 8.1: Perspective SpotLight VSM
+                    const uint32_t vsmId = rec.baseVsmId;
                     const float radius = std::max(0.5f, rec.light.radius);
                     const float outerCone = std::clamp(rec.light.outerCutoff, 0.05f, 1.45f);
                     const float nearPlane = std::max(0.05f, radius * 0.005f);
-                    p.view = glm::lookAtRH(pos, pos + lightDir, up);
+                    const float texelWorldSize = (2.0f * radius * std::tan(outerCone)) / static_cast<float>(dim * VSM_PAGE_SIZE);
+
+                    VsmProjectionData p{};
+                    p.view = glm::lookAtRH(lightPos, lightPos + lightDir, up);
                     p.proj = makeReverseZPerspective(outerCone * 2.0f, 1.0f, nearPlane, radius);
-                    texelWorldSize = (2.0f * radius * std::tan(outerCone)) / static_cast<float>(dim * VSM_PAGE_SIZE);
-                } else {
-                    continue;
-                }
+                    p.viewProj = p.proj * p.view;
+                    extractFrustumPlanes(p.viewProj, p.frustumPlanes);
 
-                p.viewProj = p.proj * p.view;
-                extractFrustumPlanes(p.viewProj, p.frustumPlanes);
-
-                // Detect if light projection changed since last cached rasterization -> invalidate static pages.
-                // Only update prevViewProj when invalidating so tiny per-frame deltas can never silently drift.
-                bool projChanged = !rec.hasPrevViewProj;
-                if (!projChanged) {
-                    float maxDiff = 0.0f;
-                    for (int c = 0; c < 4; ++c) {
-                        for (int r = 0; r < 4; ++r) {
-                            maxDiff = std::max(maxDiff, std::abs(p.viewProj[c][r] - rec.prevViewProj[c][r]));
-                        }
+                    bool projChanged = !rec.hasPrevState[0];
+                    if (!projChanged) {
+                        float maxDiff = 0.0f;
+                        for (int c = 0; c < 4; ++c)
+                            for (int r = 0; r < 4; ++r)
+                                maxDiff = std::max(maxDiff, std::abs(p.viewProj[c][r] - rec.prevViewProj[0][c][r]));
+                        projChanged = (maxDiff > 1e-7f);
                     }
-                    projChanged = (maxDiff > 1e-7f);
-                }
-                if (projChanged || !rec.settings.staticCacheEnabled || pendingInvalidateAll) {
-                    rec.prevViewProj = p.viewProj;
-                    rec.hasPrevViewProj = true;
-                }
+                    if (projChanged || !rec.settings.staticCacheEnabled || pendingInvalidateAll) {
+                        rec.prevViewProj[0] = p.viewProj;
+                        rec.hasPrevState[0] = true;
+                    }
 
-                uint32_t mapFlags = 0u;
-                if (projChanged || !rec.settings.staticCacheEnabled || pendingInvalidateAll) {
-                    mapFlags |= 1u; // BIT0 = invalidate all static pages of this vsmId
-                }
-                if (!rec.settings.staticCacheEnabled) {
-                    mapFlags |= 2u; // BIT1 = dynamic light
-                }
+                    uint32_t mapFlags = 0u;
+                    if (projChanged || !rec.settings.staticCacheEnabled || pendingInvalidateAll) mapFlags |= 1u;
+                    if (!rec.settings.staticCacheEnabled) mapFlags |= 2u;
 
-                const uint32_t vsmId = gpuLight.vsmId;
-                p.meta = glm::uvec4(
-                    static_cast<uint32_t>(lightIdx),
-                    gpuLight.type,
-                    vsmId * pagesPerMap,
-                    vsmId * VSM_HZB_STRIDE);
-                p.pageOffsetFlags = glm::ivec4(0, 0, static_cast<int32_t>(dim), static_cast<int32_t>(mapFlags));
-                p.shadowParams = glm::vec4(
-                    rec.settings.sourceRadius,
-                    rec.settings.normalBias,
-                    rec.settings.depthBias,
-                    texelWorldSize);
+                    p.meta = glm::uvec4(
+                        static_cast<uint32_t>(lightIdx),
+                        gpuLight.type,
+                        vsmId * pagesPerMap,
+                        vsmId * VSM_HZB_STRIDE);
+                    p.pageOffsetFlags = glm::ivec4(0, 0, static_cast<int32_t>(dim), static_cast<int32_t>(mapFlags));
+                    p.scrollDelta = glm::ivec4(0, 0, 0, 0);
+                    p.shadowParams = glm::vec4(
+                        rec.settings.sourceRadius,
+                        rec.settings.normalBias,
+                        rec.settings.depthBias,
+                        texelWorldSize);
+                    p.lightPosAndMaxDist = glm::vec4(lightPos, rec.settings.maxShadowDistance);
 
-                projections[vsmId] = p;
-                maxActiveVsm = std::max(maxActiveVsm, vsmId + 1u);
+                    projections[vsmId] = p;
+                    maxActiveVsm = std::max(maxActiveVsm, vsmId + 1u);
+                } else if (gpuLight.type == static_cast<uint32_t>(LightType::Point)) {
+                    // Phase 8.2: 6-Face Virtual Cubemap PointLight VSM
+                    const float radius = std::max(0.5f, rec.light.radius);
+                    const float nearPlane = std::max(0.05f, radius * 0.005f);
+                    // 92 deg FOV gives a 1 deg guard band across cubemap seams for clean PCF filtering
+                    const float faceFov = glm::radians(92.0f);
+                    const float texelWorldSize = (2.0f * radius) / static_cast<float>(dim * VSM_PAGE_SIZE);
+                    const glm::mat4 faceProj = makeReverseZPerspective(faceFov, 1.0f, nearPlane, radius);
+
+                    for (uint32_t face = 0u; face < 6u; ++face) {
+                        const uint32_t vsmId = rec.baseVsmId + face;
+                        if (vsmId >= config.maxVirtualMaps) break;
+
+                        VsmProjectionData p{};
+                        p.view = glm::lookAtRH(lightPos, lightPos + kCubeFaceDirs[face], kCubeFaceUps[face]);
+                        p.proj = faceProj;
+                        p.viewProj = p.proj * p.view;
+                        extractFrustumPlanes(p.viewProj, p.frustumPlanes);
+
+                        bool projChanged = !rec.hasPrevState[face];
+                        if (!projChanged) {
+                            float maxDiff = 0.0f;
+                            for (int c = 0; c < 4; ++c)
+                                for (int r = 0; r < 4; ++r)
+                                    maxDiff = std::max(maxDiff, std::abs(p.viewProj[c][r] - rec.prevViewProj[face][c][r]));
+                            projChanged = (maxDiff > 1e-7f);
+                        }
+                        if (projChanged || !rec.settings.staticCacheEnabled || pendingInvalidateAll) {
+                            rec.prevViewProj[face] = p.viewProj;
+                            rec.hasPrevState[face] = true;
+                        }
+
+                        uint32_t mapFlags = 0u;
+                        if (projChanged || !rec.settings.staticCacheEnabled || pendingInvalidateAll) mapFlags |= 1u;
+                        if (!rec.settings.staticCacheEnabled) mapFlags |= 2u;
+
+                        p.meta = glm::uvec4(
+                            static_cast<uint32_t>(lightIdx),
+                            gpuLight.type,
+                            vsmId * pagesPerMap,
+                            vsmId * VSM_HZB_STRIDE);
+                        p.pageOffsetFlags = glm::ivec4(0, 0, static_cast<int32_t>(dim), static_cast<int32_t>(mapFlags));
+                        p.scrollDelta = glm::ivec4(0, 0, static_cast<int32_t>(face), 0);
+                        p.shadowParams = glm::vec4(
+                            rec.settings.sourceRadius,
+                            rec.settings.normalBias,
+                            rec.settings.depthBias,
+                            texelWorldSize);
+                        p.lightPosAndMaxDist = glm::vec4(lightPos, rec.settings.maxShadowDistance);
+
+                        projections[vsmId] = p;
+                        maxActiveVsm = std::max(maxActiveVsm, vsmId + 1u);
+                    }
+                }
             }
 
             VsmConfigGpu cfgGpu{};
@@ -690,7 +912,7 @@ namespace Lu {
             cfgGpu.dynamicPoolPagesY = config.dynamicPoolPagesY;
             cfgGpu.frameNumber = frameCounter;
             cfgGpu.invalidationCount = static_cast<uint32_t>(pendingInvalidations.size());
-            cfgGpu.filterMode = 0u; // Phase 6: crisp 1-tap verification (PCF/SMRT in Phase 11)
+            cfgGpu.filterMode = 1u; // Rotated Poisson PCF
 
             configBuffer.clearCpu(frameIndex);
             configBuffer.push_back(frameIndex, cfgGpu);
@@ -726,13 +948,15 @@ namespace Lu {
             uint32_t frameIndex,
             const GeometryPackage<Vertex::Mesh>& meshGeometry,
             uint32_t meshBufferSize,
+            const GeometryPackage<Vertex::Skeleton>& skeletonGeometry,
+            uint32_t skeletonMeshBufferSize,
             const Command& cmd)
         {
             if (!config.enabled() || !meshBufferBound || shadowLights.empty()) {
                 return;
             }
 
-            const uint32_t activeVsmCount = std::min(nextVsmId, config.maxVirtualMaps);
+            const uint32_t activeVsmCount = std::min(activeVsmUpperBound, config.maxVirtualMaps);
             if (activeVsmCount == 0u) return;
 
             const uint32_t dim = config.virtualPagesDim;
@@ -740,9 +964,7 @@ namespace Lu {
             const uint32_t totalStaticPages = config.totalStaticPages();
             VkCommandBuffer cb = cmd.vkCommandBuffer;
 
-            // -----------------------------------------------------------------
-            // 1. Invalidate dirty static pages & clear per-frame request flags
-            // -----------------------------------------------------------------
+            // 1. Invalidate dirty static pages (incl. toroidal clipmap edge strips) & clear per-frame flags
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, invalidatePipe.getVkPipeline());
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                 invalidateDescrSet.getVkPipelineLayout(), 0, 1,
@@ -753,9 +975,7 @@ namespace Lu {
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 
-            // -----------------------------------------------------------------
-            // 2. Phase 4: Tile-aware screen-space page marking
-            // -----------------------------------------------------------------
+            // 2. Tile-aware screen-space page marking (Clipmaps, Spot, 6-Face Point Cubemaps)
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, markPagesPipe.getVkPipeline());
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                 markPagesDescrSet.getVkPipelineLayout(), 0, 1,
@@ -765,7 +985,6 @@ namespace Lu {
                 (vkExtent2D.height + TILE_HEIGHT - 1u) / TILE_HEIGHT,
                 1u);
 
-            // Reset GPU counters inline before page management
             VsmCountersGpu zeroCounters{};
             vkCmdUpdateBuffer(cb, countersBuffer.getVkBuffer(0), 0, sizeof(VsmCountersGpu), &zeroCounters);
 
@@ -775,9 +994,7 @@ namespace Lu {
                 VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 
-            // -----------------------------------------------------------------
-            // 3. Phase 5.2: Physical page pool LRU management
-            // -----------------------------------------------------------------
+            // 3. Physical page pool LRU management
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pageManagePipe.getVkPipeline());
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                 pageManageDescrSet.getVkPipelineLayout(), 0, 1,
@@ -788,9 +1005,7 @@ namespace Lu {
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 
-            // -----------------------------------------------------------------
-            // 4. Phase 5.3: Allocate static physical pages for misses
-            // -----------------------------------------------------------------
+            // 4. Allocate static physical pages for misses
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, allocPagesPipe.getVkPipeline());
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                 allocPagesDescrSet.getVkPipelineLayout(), 0, 1,
@@ -801,9 +1016,7 @@ namespace Lu {
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 
-            // -----------------------------------------------------------------
-            // 5. Phase 5.4: Build Page-Table HZB (1 workgroup of 16x16 per vsmId)
-            // -----------------------------------------------------------------
+            // 5. Build Page-Table HZB (reads toroidally -> contiguous virtual HZB)
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, buildHzbPipe.getVkPipeline());
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                 buildHzbDescrSet.getVkPipelineLayout(), 0, 1,
@@ -814,9 +1027,7 @@ namespace Lu {
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 
-            // -----------------------------------------------------------------
-            // 6. Phase 6.1: GPU-driven shadow mesh culling & page binning
-            // -----------------------------------------------------------------
+            // 6A. GPU-driven shadow culling for MeshPackage (Static & Dynamic)
             if (meshBufferSize > 0u) {
                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cullMeshPipe.getVkPipeline());
                 vkCmdPushConstants(cb, cullMeshDescrSet.getVkPipelineLayout(),
@@ -825,6 +1036,17 @@ namespace Lu {
                     cullMeshDescrSet.getVkPipelineLayout(), 0, 1,
                     &cullMeshDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
                 vkCmdDispatch(cb, (meshBufferSize + 63u) / 64u, 1u, 1u);
+            }
+
+            // 6B. Phase 9.1: GPU-driven shadow culling for SkeletonPackage (always Dynamic overlay)
+            if (skeletonBuffersBound && skeletonMeshBufferSize > 0u) {
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cullSkeletonPipe.getVkPipeline());
+                vkCmdPushConstants(cb, cullSkeletonDescrSet.getVkPipelineLayout(),
+                    VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t), &skeletonMeshBufferSize);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
+                    cullSkeletonDescrSet.getVkPipelineLayout(), 0, 1,
+                    &cullSkeletonDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
+                vkCmdDispatch(cb, (skeletonMeshBufferSize + 63u) / 64u, 1u, 1u);
             }
 
             recordMemoryBarrier(cb,
@@ -837,9 +1059,7 @@ namespace Lu {
             const VkBuffer ib = meshGeometry.getIndexBuffer();
             const VkDeviceSize vbOffset = 0;
 
-            // -----------------------------------------------------------------
-            // 7. Phase 6.2 & 6.3A: Static Physical Atlas Pass (Clear dirty tiles + Raster static meshes)
-            // -----------------------------------------------------------------
+            // 7. Static Physical Atlas Pass (Clear dirty static tiles + Raster static meshes)
             recordImageBarrier(cb, staticAtlas.vkImage,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -869,14 +1089,12 @@ namespace Lu {
                 vkCmdSetViewport(cb, 0, 1, &vp);
                 vkCmdSetScissor(cb, 0, 1, &sc);
 
-                // Clear only dirty static 128x128 tiles to 0.0f (reverse-Z far)
                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, clearTilePipe.getVkPipeline());
                 vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
                     clearTileDescrSet.getVkPipelineLayout(), 0, 1,
                     &clearTileDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
                 vkCmdDrawIndirect(cb, countersBuffer.getVkBuffer(0), offsetof(VsmCountersGpu, clearTileCmd), 1u, sizeof(VkDrawIndirectCommand));
 
-                // Rasterize static meshes into dirty static tiles
                 if (meshBufferSize > 0u) {
                     const glm::uvec4 staticPush(config.staticPoolPagesX, config.staticPoolPagesY, 0u, 0u);
                     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshRasterPipe.getVkPipeline());
@@ -906,9 +1124,7 @@ namespace Lu {
                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                 VK_ACCESS_SHADER_READ_BIT);
 
-            // -----------------------------------------------------------------
-            // 8. Phase 6.2 & 6.3B: Dynamic Physical Atlas Pass (Copy Static->Dynamic + Raster dynamic meshes)
-            // -----------------------------------------------------------------
+            // 8. Dynamic Physical Atlas Pass (Copy Static->Dynamic + Dynamic Meshes + Skinned Skeletons)
             recordImageBarrier(cb, dynamicAtlas.vkImage,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -938,16 +1154,15 @@ namespace Lu {
                 vkCmdSetViewport(cb, 0, 1, &vp);
                 vkCmdSetScissor(cb, 0, 1, &sc);
 
-                // Copy cached static depth -> dynamic tiles for pages touched by dynamic casters
                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, copyTilePipe.getVkPipeline());
                 vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
                     copyTileDescrSet.getVkPipelineLayout(), 0, 1,
                     &copyTileDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
                 vkCmdDrawIndirect(cb, countersBuffer.getVkBuffer(0), offsetof(VsmCountersGpu, copyTileCmd), 1u, sizeof(VkDrawIndirectCommand));
 
-                // Rasterize dynamic meshes into dynamic tiles
+                const glm::uvec4 dynPush(config.dynamicPoolPagesX, config.dynamicPoolPagesY, 1u, 0u);
+
                 if (meshBufferSize > 0u) {
-                    const glm::uvec4 dynPush(config.dynamicPoolPagesX, config.dynamicPoolPagesY, 1u, 0u);
                     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshRasterPipe.getVkPipeline());
                     vkCmdPushConstants(cb, dynamicMeshRasterDescrSet.getVkPipelineLayout(),
                         VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::uvec4), &dynPush);
@@ -960,6 +1175,26 @@ namespace Lu {
                         cb,
                         dynamicIndirectBuffer.getVkBuffer(0), 0,
                         countersBuffer.getVkBuffer(0), offsetof(VsmCountersGpu, dynamicDrawCount),
+                        VSM_MAX_DRAWS_PER_PASS,
+                        sizeof(VkDrawIndexedIndirectCommand));
+                }
+
+                // Phase 9.2: Skinned Skeleton shadow rasterization into the same Dynamic Physical Atlas pass
+                if (skeletonBuffersBound && skeletonMeshBufferSize > 0u) {
+                    const VkBuffer skelVb = skeletonGeometry.getVertexBuffer();
+                    const VkBuffer skelIb = skeletonGeometry.getIndexBuffer();
+                    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, skeletonRasterPipe.getVkPipeline());
+                    vkCmdPushConstants(cb, skeletonRasterDescrSet.getVkPipelineLayout(),
+                        VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::uvec4), &dynPush);
+                    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        skeletonRasterDescrSet.getVkPipelineLayout(), 0, 1,
+                        &skeletonRasterDescrSet.getVkDescriptorSet(frameIndex), 0, nullptr);
+                    vkCmdBindVertexBuffers(cb, 0, 1, &skelVb, &vbOffset);
+                    vkCmdBindIndexBuffer(cb, skelIb, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdDrawIndexedIndirectCount(
+                        cb,
+                        skeletonIndirectBuffer.getVkBuffer(0), 0,
+                        countersBuffer.getVkBuffer(0), offsetof(VsmCountersGpu, skeletonDrawCount),
                         VSM_MAX_DRAWS_PER_PASS,
                         sizeof(VkDrawIndexedIndirectCommand));
                 }
