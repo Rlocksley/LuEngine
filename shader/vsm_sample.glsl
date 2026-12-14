@@ -3,6 +3,30 @@
 
 #include "vsm_common.glsl"
 
+// 16-tap Poisson disk offsets in [-1, 1]^2 for smooth, anti-aliased PCF shadow edges
+const vec2 VSM_POISSON_16[16] = vec2[](
+    vec2(-0.94201624, -0.39906216),
+    vec2( 0.94558609, -0.76890725),
+    vec2(-0.09418410, -0.92938870),
+    vec2( 0.34495938,  0.29387760),
+    vec2(-0.91588581,  0.45771432),
+    vec2(-0.81544232, -0.87912464),
+    vec2(-0.38277543,  0.27676845),
+    vec2( 0.97484398,  0.75648379),
+    vec2( 0.44323325, -0.97511554),
+    vec2( 0.53742981, -0.47373420),
+    vec2(-0.26496911, -0.41893023),
+    vec2( 0.79197514,  0.19090188),
+    vec2(-0.24188840,  0.99706507),
+    vec2(-0.81409955,  0.91437590),
+    vec2( 0.19984126,  0.78641367),
+    vec2( 0.14383161, -0.14100790)
+);
+
+float vsmInterleavedGradientNoise(vec2 fragCoord) {
+    return fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
+}
+
 // Projects a normal-offset world position into VSM UV + Reverse-Z NDC depth.
 // Returns false if outside the virtual map frustum.
 bool projectToVsm(
@@ -15,7 +39,7 @@ bool projectToVsm(
 ) {
     float nDotL = clamp(dot(worldNormal, toLight), 0.0, 1.0);
     float slopeScale = clamp(1.0 - nDotL, 0.0, 1.0);
-    vec3 biasedPos = worldPos + worldNormal * (proj.shadowParams.w * (1.25 + 2.0 * slopeScale) * max(proj.shadowParams.y, 0.25));
+    vec3 biasedPos = worldPos + worldNormal * (proj.shadowParams.w * (1.25 + 2.25 * slopeScale) * max(proj.shadowParams.y, 0.25));
 
     vec4 clip = proj.viewProj * vec4(biasedPos, 1.0);
     if (clip.w <= 1e-5) {
@@ -34,12 +58,12 @@ bool projectToVsm(
     return true;
 }
 
-// Evaluates 1-tap VSM shadow visibility (1.0 = lit, 0.0 = shadowed) given a resolved page table entry.
-float sampleVsmPhysical(
+// Single-tap physical atlas depth comparison (1.0 = lit, 0.0 = shadowed).
+float sampleVsmTap(
     vec2 uv,
     float ndcZ,
+    float bias,
     VsmConfigGpu cfg,
-    VsmProjectionData proj,
     uvec2 ptEntry,
     sampler2D staticAtlas,
     sampler2D dynamicAtlas
@@ -67,7 +91,7 @@ float sampleVsmPhysical(
     }
 
     // Reverse-Z: 1.0 = near, 0.0 = far
-    return (ndcZ + proj.shadowParams.z >= sampledDepth) ? 1.0 : 0.0;
+    return (ndcZ + bias >= sampledDepth) ? 1.0 : 0.0;
 }
 
 #endif

@@ -189,9 +189,29 @@ vec3 evaluateLight(
         float vsmNdcZ;
         if (projectToVsm(inWorldPos, normalize(inWorldNormal), toLight, proj, vsmUv, vsmNdcZ)) {
             uint dim = vsmConfig.virtualPagesDim;
-            uvec2 pageXY = min(uvec2(vsmUv * float(dim)), uvec2(dim - 1u));
-            uvec2 ptEntry = vsmPageTable[proj.meta.z + pageXY.y * dim + pageXY.x];
-            shadow = sampleVsmPhysical(vsmUv, vsmNdcZ, vsmConfig, proj, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
+            float virtualRes = float(dim * vsmConfig.pageSize);
+            // Filter radius in virtual UV: ~2.5 texels, gently scaled by light sourceRadius
+            float filterTexels = clamp(2.25 + proj.shadowParams.x * 16.0, 2.0, 5.0);
+            float filterRadiusUv = filterTexels / virtualRes;
+
+            float rotAngle = vsmInterleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
+            float s = sin(rotAngle);
+            float c = cos(rotAngle);
+            mat2 rot = mat2(c, -s, s, c);
+
+            float sum = 0.0;
+            for (int tap = 0; tap < 16; ++tap) {
+                vec2 offsetUv = (rot * VSM_POISSON_16[tap]) * filterRadiusUv;
+                vec2 tapUv = vsmUv + offsetUv;
+                if (tapUv.x < 0.0 || tapUv.x > 1.0 || tapUv.y < 0.0 || tapUv.y > 1.0) {
+                    sum += 1.0;
+                    continue;
+                }
+                uvec2 pageXY = min(uvec2(tapUv * float(dim)), uvec2(dim - 1u));
+                uvec2 ptEntry = vsmPageTable[proj.meta.z + pageXY.y * dim + pageXY.x];
+                sum += sampleVsmTap(tapUv, vsmNdcZ, proj.shadowParams.z, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
+            }
+            shadow = sum * (1.0 / 16.0);
         }
     }
 
