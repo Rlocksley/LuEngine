@@ -148,7 +148,7 @@ Build a creative, botanically accurate C++20 3D geometry library (`src/flora/`) 
 
 ---
 
-### Phase 3: AAA Lighting, Virtual Shadow Maps (VSM), Sun & Sphere Sky/Horizon Atmosphere
+### Phase 3: AAA Lighting, Virtual Shadow Maps (VSM), Sun & Sphere Sky/Horizon Atmosphere `[DONE]`
 
 Transform the scene's lighting and sky from flat golden-hour tinting into a cohesive, physically grounded AAA outdoor lighting pipeline leveraging LuEngine's existing Vulkan 1.3 **Virtual Shadow Mapping (VSM)** infrastructure.
 
@@ -191,7 +191,7 @@ Transform the scene's lighting and sky from flat golden-hour tinting into a cohe
 
 ---
 
-### Phase 4: Living Flora Animation — Procedural `SkeletonMesh` Rigging & GPU Vertex-Shader Wind
+### Phase 4: Living Flora Animation — Procedural `SkeletonMesh` Rigging & GPU Vertex-Shader Wind `[DONE]`
 
 Bring the entire forest and understory to life using a **two-tier procedural animation architecture**: true skeletal animation (`SkeletonMesh` + procedural `AnimationClip`s) for hero/foreground trees and interactive plants, paired with lockstep GPU vertex-shader wind for thousands of instanced `MultiMesh` trees and understory plants across the open world.
 

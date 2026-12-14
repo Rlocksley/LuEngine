@@ -12,6 +12,7 @@ add_library(lu_flora STATIC
     FloraSpecies.hpp
     FloraRocks.hpp
     FloraLod.hpp
+    FloraSkeletonBuilder.hpp
 )
 
 target_include_directories(lu_flora PUBLIC

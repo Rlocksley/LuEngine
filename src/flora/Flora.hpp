@@ -7,3 +7,4 @@
 #include "FloraSpecies.hpp"
 #include "FloraRocks.hpp"
 #include "FloraLod.hpp"
+#include "FloraSkeletonBuilder.hpp"

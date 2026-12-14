@@ -15,9 +15,10 @@
 //     Virtual Shadow Mapping (VSM) with Static/Dynamic dual-cache + PCSS/SMRT.
 //
 // Controls:
-//   WASD + Mouse : Fly Camera
+//   WASD + Mouse : Fly Camera (carries GrassTrampler to brush grass/ferns/skeletal bushes!)
 //   T / Y        : Scrub Time-of-Day backward / forward (Dawn -> Noon -> Sunset)
 //   C            : Toggle automatic Day/Night Sun Cycle
+//   G            : Cycle Wind Preset (Calm -> Breezy -> Stormy) across Grass, Skeleton Trees & Forest
 //   1 - 5        : VSM Debug Overlays (1=Off, 2=Clipmap, 3=Cache, 4=Grid, 5=Atlas)
 //   F            : Cycle VSM Shadow Filter (SMRT -> 16-tap PCF -> 1-tap Hard)
 //
@@ -31,6 +32,7 @@
 #include "ProcTex.hpp"
 #include "Flora.hpp"
 #include "AtmosphereModule.hpp"
+#include "WindModule.hpp"
 #include "FlyingCamera.hpp"
 #include "GrassModule.hpp"
 #include "FireVfxModule.hpp"
@@ -118,16 +120,18 @@ namespace Showcase {
             world.import<Lu::Module::FlyingCamera>();
             world.import<Lu::Module::Atmosphere>();
             world.import<Lu::Module::Grass>();
+            world.import<Lu::Module::Wind>();
             world.import<Lu::Module::FireVfx>();
 
-            printf("\n=== LuEngine Fantasy v2 Showcase (Phases 1-3: ProcTex + Flora + Atmosphere + VSM) ===\n");
-            printf("  WASD + Mouse : Fly Camera\n");
+            printf("\n=== LuEngine Fantasy v2 Showcase (Phases 1-4: ProcTex + Flora + Atmosphere + VSM + Living Wind) ===\n");
+            printf("  WASD + Mouse : Fly Camera (fly near hero bushes/grass to brush them!)\n");
             printf("  T / Y        : Scrub Time-of-Day (Dawn -> Golden Hour -> Noon -> Sunset -> Night)\n");
             printf("  C            : Toggle Automatic Day/Night Cycle\n");
+            printf("  G            : Cycle Wind Preset (Calm -> Breezy -> Stormy)\n");
             printf("  1 - 5        : VSM Debug Overlay (1=Off, 2=Clipmaps, 3=Cache, 4=Grid, 5=Atlas)\n");
             printf("  F            : Cycle VSM Filter (SMRT Contact-Hardening -> 16-tap PCF -> 1-tap)\n\n");
 
-            // ---- 1. Pipelines (Phase 3 AAA PBR + Foliage Alpha-Cutout + SSS + VSM + Fog) ----
+            // ---- 1. Pipelines (Phases 3 & 4: AAA PBR + Foliage SSS + Skeleton Flora + GPU Tree Wind) ----
             const flecs::entity opaqueAtmoPipe = Lu::Assets::registerMeshPipe(world, Lu::GraphicsPipelineConfig{
                 .name = "MeshPipe::ShowcaseOpaqueAtmo",
                 .capacity = 2048,
@@ -144,6 +148,22 @@ namespace Showcase {
                 .vsmCullMode = VK_CULL_MODE_NONE
             });
 
+            const flecs::entity skelWoodPipe = Lu::Assets::registerSkeletonPipe(world, Lu::GraphicsPipelineConfig{
+                .name = "SkeletonPipe::ShowcaseFloraWood",
+                .capacity = 1024,
+                .vertexShader = "shader/skeleton_basic.vert.spv",
+                .fragmentShader = "shader/skeleton_pbr_atmo.frag.spv"
+            });
+
+            const flecs::entity skelFoliagePipe = Lu::Assets::registerSkeletonPipe(world, Lu::GraphicsPipelineConfig{
+                .name = "SkeletonPipe::ShowcaseFloraFoliage",
+                .capacity = 1024,
+                .vertexShader = "shader/skeleton_basic.vert.spv",
+                .fragmentShader = "shader/skeleton_pbr_atmo.frag.spv",
+                .cullMode = VK_CULL_MODE_NONE,
+                .vsmCullMode = VK_CULL_MODE_NONE
+            });
+
             const flecs::entity mmOpaquePipe = Lu::Assets::registerMultiMeshPipe(world, Lu::GraphicsPipelineConfig{
                 .name = "MultiMeshPipe::ShowcaseOpaquePbr",
                 .capacity = 256,
@@ -151,12 +171,21 @@ namespace Showcase {
                 .fragmentShader = "shader/multi_mesh_pbr_foliage.frag.spv"
             });
 
-            const flecs::entity mmFoliagePipe = Lu::Assets::registerMultiMeshPipe(world, Lu::GraphicsPipelineConfig{
-                .name = "MultiMeshPipe::ShowcaseFoliagePbr",
+            const flecs::entity mmWindWoodPipe = Lu::Assets::registerMultiMeshPipe(world, Lu::GraphicsPipelineConfig{
+                .name = "MultiMeshPipe::ShowcaseWindWoodPbr",
                 .capacity = 256,
-                .vertexShader = "shader/multi_mesh_basic.vert.spv",
+                .vertexShader = "shader/multi_mesh_tree_wind.vert.spv",
+                .fragmentShader = "shader/multi_mesh_pbr_foliage.frag.spv",
+                .vsmVertexShader = "shader/vsm_multimesh_tree_wind.vert.spv"
+            });
+
+            const flecs::entity mmWindFoliagePipe = Lu::Assets::registerMultiMeshPipe(world, Lu::GraphicsPipelineConfig{
+                .name = "MultiMeshPipe::ShowcaseWindFoliagePbr",
+                .capacity = 256,
+                .vertexShader = "shader/multi_mesh_tree_wind.vert.spv",
                 .fragmentShader = "shader/multi_mesh_pbr_foliage.frag.spv",
                 .cullMode = VK_CULL_MODE_NONE,
+                .vsmVertexShader = "shader/vsm_multimesh_tree_wind.vert.spv",
                 .vsmCullMode = VK_CULL_MODE_NONE
             });
 
@@ -237,7 +266,47 @@ namespace Showcase {
             const auto fallenLogMesh = Lu::Flora::registerRockMesh(world, "Flora::FallenLog", Lu::Flora::Rocks::buildFallenLog(6209u, 4.2f, 0.30f));
             const auto runeStoneMesh = Lu::Flora::registerRockMesh(world, "Flora::RuneStone", Lu::Flora::Rocks::buildRuneStandingStone(6311u, 4.4f));
 
-            // ---- 5. Hero Grove Framing the Sunlit Clearing (Static VSM Casters) ----
+            // ---- 5. Phase 4: Procedural SkeletonMesh Hero Grove (Swaying in Wind + VSM Dynamic Shadows!) ----
+            const auto skelOakPrefab = Lu::Flora::SkeletonBuilder::registerProceduralFloraSkeleton(
+                world, Lu::Flora::SkeletonBuilder::buildFloraSkeleton("HeroOakSkel", oakBuild, 4, 32),
+                matOakBark, matOakLeaf, skelWoodPipe, skelFoliagePipe, "HeroOakWindGraph");
+            const auto skelPinePrefab = Lu::Flora::SkeletonBuilder::registerProceduralFloraSkeleton(
+                world, Lu::Flora::SkeletonBuilder::buildFloraSkeleton("HeroPineSkel", pineBuild, 4, 38),
+                matPineBark, matPineLeaf, skelWoodPipe, skelFoliagePipe, "HeroPineWindGraph");
+            const auto skelBirchPrefab = Lu::Flora::SkeletonBuilder::registerProceduralFloraSkeleton(
+                world, Lu::Flora::SkeletonBuilder::buildFloraSkeleton("HeroBirchSkel", birchBuild, 4, 28),
+                matBirchBark, matBirchLeaf, skelWoodPipe, skelFoliagePipe, "HeroBirchWindGraph");
+            const auto skelWillowPrefab = Lu::Flora::SkeletonBuilder::registerProceduralFloraSkeleton(
+                world, Lu::Flora::SkeletonBuilder::buildFloraSkeleton("HeroWillowSkel", willowBuild, 4, 28),
+                matOakBark, matBirchLeaf, skelWoodPipe, skelFoliagePipe, "HeroWillowWindGraph");
+            const auto skelBushPrefab = Lu::Flora::SkeletonBuilder::registerProceduralFloraSkeleton(
+                world, Lu::Flora::SkeletonBuilder::buildFloraSkeleton("HeroBushSkel", bushBuild, 2, 20),
+                matOakBark, matBush, skelWoodPipe, skelFoliagePipe, "HeroBushWindGraph");
+
+            auto spawnHeroSkeletonFlora = [&](const std::string& name, flecs::entity prefab,
+                                              const std::string& graphName,
+                                              float x, float z, float yaw, float scale, float brushR) {
+                const float y = sampleShowcaseHeight(x, z);
+                Lu::Component::Transform t{};
+                t.position = {x, y, z};
+                t.rotation = glm::angleAxis(yaw, glm::vec3(0, 1, 0));
+                t.scale = glm::vec3(scale);
+
+                auto sm = Lu::Component::AnimationStateMachine::create(graphName);
+                const Lu::Core::ParamId windParam = sm.findParam("windIntensity");
+                const Lu::Core::StateId brushSt   = sm.findState("BrushImpact");
+
+                world.entity(name.c_str())
+                    .is_a(prefab)
+                    .set(t)
+                    .set(sm)
+                    .set(Lu::Component::WindSkeletonTreeTag{
+                        .windIntensityParam = windParam,
+                        .brushImpactState = brushSt,
+                        .brushRadius = brushR
+                    });
+            };
+
             auto spawnHeroFlora = [&](const std::string& name, const Lu::Flora::RegisteredFloraLod& reg,
                                       float x, float z, float yaw, float scale,
                                       const Lu::Component::Material& woodMat,
@@ -283,20 +352,21 @@ namespace Showcase {
                     .set(mat);
             };
 
-            // Four hero tree species arranged around the clearing
-            spawnHeroFlora("HeroOak",    regOak,    -9.5f, -6.0f, 0.5f, 1.05f, matOakBark,   matOakLeaf);
-            spawnHeroFlora("HeroPine",   regPine,    9.5f, -7.5f, 1.4f, 1.00f, matPineBark,  matPineLeaf);
-            spawnHeroFlora("HeroBirch",  regBirch,  10.0f,  5.5f, 2.2f, 1.05f, matBirchBark, matBirchLeaf);
-            spawnHeroFlora("HeroWillow", regWillow, -9.8f,  6.5f, 0.9f, 1.00f, matOakBark,   matBirchLeaf);
+            // Four hero procedural SkeletonMesh trees + two interactive SkeletonMesh bushes framing the clearing
+            spawnHeroSkeletonFlora("HeroOak",    skelOakPrefab,    "HeroOakWindGraph",    -9.5f, -6.0f, 0.5f, 1.05f, 2.2f);
+            spawnHeroSkeletonFlora("HeroPine",   skelPinePrefab,   "HeroPineWindGraph",    9.5f, -7.5f, 1.4f, 1.00f, 2.2f);
+            spawnHeroSkeletonFlora("HeroBirch",  skelBirchPrefab,  "HeroBirchWindGraph",  10.0f,  5.5f, 2.2f, 1.05f, 1.8f);
+            spawnHeroSkeletonFlora("HeroWillow", skelWillowPrefab, "HeroWillowWindGraph", -9.8f,  6.5f, 0.9f, 1.00f, 2.5f);
 
-            // Hero boulders, runic monolith, fallen log, mushrooms, ferns, bushes, flowers
+            spawnHeroSkeletonFlora("HeroBushA",  skelBushPrefab,   "HeroBushWindGraph",   -7.2f, -4.4f, 0.4f, 1.05f, 1.5f);
+            spawnHeroSkeletonFlora("HeroBushB",  skelBushPrefab,   "HeroBushWindGraph",    7.4f, -4.6f, 2.0f, 0.95f, 1.5f);
+
+            // Hero boulders, runic monolith, fallen log, mushrooms, ferns & flowers
             spawnHeroRock("HeroRuneMonolith", runeStoneMesh, 0.0f, -12.5f, 0.15f, 1.05f, matRune);
             spawnHeroRock("HeroBoulderA",     boulderMeshA,  5.8f,  -9.5f, 0.70f, 1.15f, matBoulder, -0.10f);
             spawnHeroRock("HeroBoulderB",     boulderMeshB, -6.5f,  -9.8f, 2.10f, 1.00f, matBoulder, -0.08f);
             spawnHeroRock("HeroFallenLog",    fallenLogMesh,-6.2f,   3.2f, 0.65f, 1.00f, matOakBark);
 
-            spawnHeroFlora("HeroBushA",   regBush, -7.2f, -4.4f, 0.4f, 1.05f, matOakBark, matBush);
-            spawnHeroFlora("HeroBushB",   regBush,  7.4f, -4.6f, 2.0f, 0.95f, matOakBark, matBush);
             spawnHeroFlora("HeroFernA",   regFern, -7.6f, -2.8f, 0.7f, 1.15f, matOakBark, matFern);
             spawnHeroFlora("HeroFernB",   regFern,  6.8f, -6.2f, 2.3f, 1.10f, matOakBark, matFern);
             spawnHeroFlora("HeroFernC",   regFern, -4.8f,  4.4f, 1.5f, 1.15f, matOakBark, matFern);
@@ -304,10 +374,14 @@ namespace Showcase {
             spawnHeroFlora("HeroFlwLav",  regFlwL,  5.2f,  1.2f, 1.8f, 1.25f, matFlower,  matFlower);
             spawnHeroFlora("HeroMush",    regMush, -5.0f,  2.6f, 0.3f, 1.30f, matMush,    matMush);
 
-            // ---- 6. Instanced MultiMesh Outer Forest Ring (Phase 2 + Phase 3 MultiMesh PBR) ----
+            // ---- 6. Instanced MultiMesh Outer Forest Ring (Phase 2 + Phase 3 + Phase 4 GPU Wind) ----
             {
-                const auto forestRoot = world.entity("ShowcaseForestRoot")
+                const auto staticRocksRoot = world.entity("ShowcaseStaticRocksRoot")
                     .add<Lu::Component::Static>()
+                    .set(Lu::Component::Transform{glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f)})
+                    .add<Lu::Component::TransformGpu>();
+
+                const auto windForestRoot = world.entity("ShowcaseWindForestRoot")
                     .set(Lu::Component::Transform{glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f)})
                     .add<Lu::Component::TransformGpu>();
 
@@ -366,23 +440,32 @@ namespace Showcase {
                     ferns.push_back({tr, matFern});
                 }
 
-                auto spawnMM = [&](const char* name, flecs::entity mesh, flecs::entity pipe,
-                                   std::vector<Lu::Component::MultiMeshInstance> insts) {
+                auto spawnMM = [&](const char* name, flecs::entity parentRoot, flecs::entity mesh, flecs::entity pipe,
+                                   std::vector<Lu::Component::MultiMeshInstance> insts,
+                                   const Lu::Component::WindMultiMeshTag* windTag = nullptr) {
                     if (insts.empty() || !mesh.is_valid()) return;
-                    world.entity(name)
-                        .child_of(forestRoot)
+                    auto e = world.entity(name)
+                        .child_of(parentRoot)
                         .set(Lu::Component::MultiMesh(mesh, flecs::entity::null(), pipe, std::move(insts),
                                                       glm::vec4(0.0f, 4.0f, 0.0f, 75.0f)));
+                    if (windTag) {
+                        e.set(Lu::Component::MultiMeshParams{})
+                         .set(*windTag);
+                    }
                 };
 
-                spawnMM("MM_PineTrunks",  regPine.woodMesh,    mmOpaquePipe,  std::move(pineTrunks));
-                spawnMM("MM_PineLeaves",  regPine.foliageMesh, mmFoliagePipe, std::move(pineLeaves));
-                spawnMM("MM_OakTrunks",   regOak.woodMesh,     mmOpaquePipe,  std::move(oakTrunks));
-                spawnMM("MM_OakLeaves",   regOak.foliageMesh,  mmFoliagePipe, std::move(oakLeaves));
-                spawnMM("MM_BirchTrunks", regBirch.woodMesh,   mmOpaquePipe,  std::move(birchTrunks));
-                spawnMM("MM_BirchLeaves", regBirch.foliageMesh,mmFoliagePipe, std::move(birchLeaves));
-                spawnMM("MM_Boulders",    boulderMeshA,        mmOpaquePipe,  std::move(boulders));
-                spawnMM("MM_Ferns",       regFern.foliageMesh, mmFoliagePipe, std::move(ferns));
+                const Lu::Component::WindMultiMeshTag treeWoodWind   {.branchAmp = 0.05f, .flutterAmp = 0.0f,  .heightNorm = 8.0f, .trampleStrength = 0.0f};
+                const Lu::Component::WindMultiMeshTag treeLeafWind   {.branchAmp = 0.08f, .flutterAmp = 0.05f, .heightNorm = 8.0f, .trampleStrength = 0.0f};
+                const Lu::Component::WindMultiMeshTag fernWind       {.branchAmp = 0.06f, .flutterAmp = 0.04f, .heightNorm = 1.2f, .trampleStrength = 1.25f};
+
+                spawnMM("MM_PineTrunks",  windForestRoot,  regPine.woodMesh,    mmWindWoodPipe,    std::move(pineTrunks),  &treeWoodWind);
+                spawnMM("MM_PineLeaves",  windForestRoot,  regPine.foliageMesh, mmWindFoliagePipe, std::move(pineLeaves),  &treeLeafWind);
+                spawnMM("MM_OakTrunks",   windForestRoot,  regOak.woodMesh,     mmWindWoodPipe,    std::move(oakTrunks),   &treeWoodWind);
+                spawnMM("MM_OakLeaves",   windForestRoot,  regOak.foliageMesh,  mmWindFoliagePipe, std::move(oakLeaves),   &treeLeafWind);
+                spawnMM("MM_BirchTrunks", windForestRoot,  regBirch.woodMesh,   mmWindWoodPipe,    std::move(birchTrunks), &treeWoodWind);
+                spawnMM("MM_BirchLeaves", windForestRoot,  regBirch.foliageMesh,mmWindFoliagePipe, std::move(birchLeaves), &treeLeafWind);
+                spawnMM("MM_Boulders",    staticRocksRoot, boulderMeshA,        mmOpaquePipe,      std::move(boulders),    nullptr);
+                spawnMM("MM_Ferns",       windForestRoot,  regFern.foliageMesh, mmWindFoliagePipe, std::move(ferns),       &fernWind);
             }
 
             // ---- 7. Central Clearing Campfire + Swaying Meadow Grass ----
@@ -425,7 +508,8 @@ namespace Showcase {
                     .nearClip = 0.1f,
                     .farClip = 550.0f
                 })
-                .add<Lu::Component::Transform>();
+                .add<Lu::Component::Transform>()
+                .set(Lu::Component::GrassTrampler{.radius = 1.85f, .strength = 1.35f});
 
             world.system<Lu::Component::Transform>("ShowcaseSkyFollowCam")
                 .with<Lu::Component::AtmosphereSkyDomeTag>()
@@ -457,6 +541,12 @@ namespace Showcase {
                         atmo.autoCycle = !atmo.autoCycle;
                         printf("[Atmosphere] Auto Day/Night Cycle: %s (Time=%.2fh)\n",
                                atmo.autoCycle ? "ON" : "OFF", atmo.timeOfDayHours);
+                    }
+                    if (input.wasKeyPressedThisFrame(KeyCode::keyG)) {
+                        auto& ws = it.world().get_mut<Lu::Component::WindState>();
+                        ws.cyclePreset();
+                        printf("[Wind] Preset: %s (strength=%.2f, speed=%.2f)\n",
+                               ws.presetName(), ws.strength, ws.speed);
                     }
                     if (input.wasKeyPressedThisFrame(KeyCode::key1)) Lu::Core::SetVsmDebugMode(Lu::Core::VsmDebugMode::Off);
                     if (input.wasKeyPressedThisFrame(KeyCode::key2)) Lu::Core::SetVsmDebugMode(Lu::Core::VsmDebugMode::ClipmapHeatmap);
