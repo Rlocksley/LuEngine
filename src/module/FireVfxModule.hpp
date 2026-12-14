@@ -38,6 +38,7 @@ namespace Lu {
             bool enableSmoke{true};
             bool enableSparks{true};
             bool enablePointLight{true};
+            bool castShadows{true};
             glm::vec3 tint{1.0f, 1.0f, 1.0f};
             float seed{0.0f};
         };
@@ -254,18 +255,31 @@ namespace Lu {
                                 }
 
                                 // 4. Optional Flickering PointLight
+                                // LightModule reads entity.parent()'s TransformGpu, so mount the elevated
+                                // flame-center offset on a child rig entity and attach the Light beneath it.
                                 if (cfg.enablePointLight) {
                                     Component::Transform lt{};
                                     lt.position = glm::vec3(0.0f, spec.flameHeight * 0.42f * s, 0.0f);
-                                    w.entity((baseName + "_Light").c_str())
+                                    const flecs::entity lightRig = w.entity((baseName + "_LightRig").c_str())
                                         .child_of(parent)
                                         .set(lt)
-                                        .add<Component::TransformGpu>()
+                                        .add<Component::TransformGpu>();
+
+                                    w.entity((baseName + "_Light").c_str())
+                                        .child_of(lightRig)
                                         .set(Component::Light{
                                             .type = LightType::Point,
                                             .color = spec.lightColor * cfg.tint,
                                             .intensity = spec.lightIntensity * cfg.intensity,
-                                            .radius = spec.lightRadius * s
+                                            .radius = spec.lightRadius * s,
+                                            .castShadows = cfg.castShadows
+                                        })
+                                        .set(Component::ShadowSettings{
+                                            .sourceRadius = 0.08f,
+                                            .normalBias = 1.1f,
+                                            .depthBias = 0.0005f,
+                                            .maxShadowDistance = 90.0f,
+                                            .staticCacheEnabled = true
                                         })
                                         .set(Component::FireFlickerLight{
                                             .baseIntensity = spec.lightIntensity * cfg.intensity,

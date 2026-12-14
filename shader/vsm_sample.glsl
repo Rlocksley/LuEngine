@@ -42,9 +42,14 @@ bool projectToVsm(
     out vec2 outUv,
     out float outNdcZ
 ) {
-    float nDotL = clamp(dot(worldNormal, toLight), 0.0, 1.0);
+    // Always bias toward the light hemisphere: on two-sided translucent foliage (leaves, grass)
+    // where !gl_FrontFacing flips worldNormal away from the light, pushing along -toLight would
+    // shove the sample behind the leaf itself and cause severe self-shadowing & clipmap flicker.
+    float rawNDotL = dot(worldNormal, toLight);
+    vec3 biasNormal = (rawNDotL < 0.0) ? -worldNormal : worldNormal;
+    float nDotL = abs(rawNDotL);
     float slopeScale = clamp(1.0 - nDotL, 0.0, 1.0);
-    vec3 biasedPos = worldPos + worldNormal * (proj.shadowParams.w * (1.25 + 2.25 * slopeScale) * max(proj.shadowParams.y, 0.25));
+    vec3 biasedPos = worldPos + biasNormal * (proj.shadowParams.w * (1.25 + 2.25 * slopeScale) * max(proj.shadowParams.y, 0.25));
 
     vec4 clip = proj.viewProj * vec4(biasedPos, 1.0);
     if (clip.w <= 1e-5) {
