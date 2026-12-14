@@ -11,7 +11,7 @@ namespace Lu{
         struct Light{
             Light(flecs::world& world){
                 world.component<Component::Light>();
-
+                world.component<Component::ShadowSettings>();
 
                 world.observer<const Component::Light>()
                     .with<Component::Transform>().filter()
@@ -21,6 +21,15 @@ namespace Lu{
                     .event(flecs::OnAdd)
                     .event(flecs::OnSet)
                     .each([](flecs::entity e, const Component::Light& light) {
+                        e.add<Component::LightGpuDirty>();
+                    });
+
+                world.observer<const Component::ShadowSettings>()
+                    .with<Component::Light>().filter()
+                    .event(flecs::OnAdd)
+                    .event(flecs::OnSet)
+                    .event(flecs::OnRemove)
+                    .each([](flecs::entity e, const Component::ShadowSettings&) {
                         e.add<Component::LightGpuDirty>();
                     });
 
@@ -46,7 +55,11 @@ namespace Lu{
                         
                         for (int i = 0; i < it.count(); ++i) {
                             auto entity = it.entity(i);
-                            lightBuffer.push_back(EcsRequest::CreateLight{entity.parent().id(), entity, lights[i]});
+                            Component::ShadowSettings shadowSettings{};
+                            if (const auto* s = entity.try_get<Component::ShadowSettings>()) {
+                                shadowSettings = *s;
+                            }
+                            lightBuffer.push_back(EcsRequest::CreateLight{entity.parent().id(), entity, lights[i], shadowSettings});
                             entity.remove<Component::LightGpuDirty>();
                         }
                     }

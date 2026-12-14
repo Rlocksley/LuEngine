@@ -34,6 +34,19 @@ namespace Lu {
                 VkImageLayout layout,
                 VkShaderStageFlags stageFlags);
 
+            DescriptorSet& addSampledImage(
+                uint32_t bindingNumber,
+                VkSampler sampler,
+                const VkImageView& imageView,
+                VkImageLayout layout,
+                VkShaderStageFlags stageFlags);
+
+            DescriptorSet& addStorageImage(
+                uint32_t bindingNumber,
+                const VkImageView& imageView,
+                VkImageLayout layout,
+                VkShaderStageFlags stageFlags);
+
             template<size_t Size>
             DescriptorSet& addTextureArray(uint32_t bindingNumber, const std::array<std::shared_ptr<Texture>, Size>& textures, VkShaderStageFlags stageFlags);
 
@@ -131,6 +144,30 @@ namespace Lu {
                     LU_ASSERT(imageViews != nullptr && (*imageViews)[frameIndex] != VK_NULL_HANDLE,
                         "PerFrameImageDescriptorResource", "getVkDescriptorImageInfo", "Per-frame image view is null.")
                     return {sampler, (*imageViews)[frameIndex], layout};
+                }
+            };
+
+            struct SingleImageDescriptorResource final : DescriptorResource {
+                VkSampler sampler{VK_NULL_HANDLE};
+                const VkImageView* imageView{nullptr};
+                VkImageLayout layout{VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+
+                SingleImageDescriptorResource(
+                    VkSampler inSampler,
+                    const VkImageView& inView,
+                    VkImageLayout inLayout)
+                    : sampler(inSampler), imageView(&inView), layout(inLayout) {}
+
+                VkBuffer getVkBuffer(uint32_t, uint32_t) const override {
+                    LU_LOGE("SingleImageDescriptorResource", "getVkBuffer", "Function must not be called");
+                    return VK_NULL_HANDLE;
+                }
+
+                VkDescriptorImageInfo getVkDescriptorImageInfo(uint32_t, uint32_t arrayIndex) const override {
+                    LU_ASSERT(arrayIndex == 0, "SingleImageDescriptorResource", "getVkDescriptorImageInfo", "Single image resource indexed as an array.")
+                    LU_ASSERT(imageView != nullptr && *imageView != VK_NULL_HANDLE,
+                        "SingleImageDescriptorResource", "getVkDescriptorImageInfo", "Image view is null.")
+                    return {sampler, *imageView, layout};
                 }
             };
 

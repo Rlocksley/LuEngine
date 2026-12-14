@@ -1,5 +1,6 @@
 #version 460
 #extension GL_EXT_nonuniform_qualifier : require
+#include "vsm_sample.glsl"
 
 layout(location = 0) in vec3 inWorldNormal;
 layout(location = 1) in vec4 inColor;
@@ -47,8 +48,8 @@ struct Light {
     vec4 params;
     uint type;
     uint transformId;
-    uint pad0;
-    uint pad1;
+    uint vsmId;
+    uint shadowFlags;
 };
 
 layout(set = 0, binding = 0) uniform CameraBuffer {
@@ -87,6 +88,21 @@ layout(set = 0, binding = 5) readonly buffer MeshBuffer {
 } meshes;
 
 layout(set = 0, binding = 6) uniform sampler2D textureArray[];
+
+layout(set = 0, binding = 7) uniform VsmConfigBuffer {
+    VsmConfigGpu vsmConfig;
+};
+
+layout(set = 0, binding = 8) readonly buffer VsmProjectionBuffer {
+    VsmProjectionData vsmProjections[];
+};
+
+layout(set = 0, binding = 9) readonly buffer VsmPageTableBuffer {
+    uvec2 vsmPageTable[];
+};
+
+layout(set = 0, binding = 10) uniform sampler2D vsmStaticAtlas;
+layout(set = 0, binding = 11) uniform sampler2D vsmDynamicAtlas;
 
 #define TILE_WIDTH 16u
 #define TILE_HEIGHT 16u
@@ -165,7 +181,21 @@ vec3 evaluateLight(
         max(4.0 * nDotV * nDotL, 1e-5);
     vec3 diffuseWeight = (1.0 - fresnel) * (1.0 - metallic);
     vec3 diffuse = diffuseWeight * albedo / PI;
-    vec3 radiance = light.color.rgb * light.color.a * attenuation;
+
+    float shadow = 1.0;
+    if (vsmConfig.enabled != 0u && light.vsmId != 0xFFFFFFFFu && light.vsmId < vsmConfig.activeVsmCount) {
+        VsmProjectionData proj = vsmProjections[light.vsmId];
+        vec2 vsmUv;
+        float vsmNdcZ;
+        if (projectToVsm(inWorldPos, normalize(inWorldNormal), toLight, proj, vsmUv, vsmNdcZ)) {
+            uint dim = vsmConfig.virtualPagesDim;
+            uvec2 pageXY = min(uvec2(vsmUv * float(dim)), uvec2(dim - 1u));
+            uvec2 ptEntry = vsmPageTable[proj.meta.z + pageXY.y * dim + pageXY.x];
+            shadow = sampleVsmPhysical(vsmUv, vsmNdcZ, vsmConfig, proj, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
+        }
+    }
+
+    vec3 radiance = light.color.rgb * light.color.a * attenuation * shadow;
     return (diffuse + specular) * radiance * nDotL;
 }
 

@@ -14,7 +14,8 @@ namespace Lu {
                   sceneConfig.maxDescriptorSets,
                   sceneConfig.maxUniformBuffers,
                   sceneConfig.maxStorageBuffers,
-                  sceneConfig.maxCombinedImageSamplers) {
+                  sceneConfig.maxCombinedImageSamplers,
+                  sceneConfig.maxStorageImages) {
             ScopedDescriptorPool poolScope(descriptorPool.get());
             pkg = std::make_unique<Packages>(config);
         }
@@ -35,6 +36,7 @@ namespace Lu {
         void RenderScene::onSwapchainRecreated() {
             if (pkg) {
                 pkg->lights.onSwapchainRecreated();
+                pkg->vsm.onSwapchainRecreated();
                 pkg->multiMesh.onSwapchainRecreated();
                 pkg->volumetric.onSwapchainRecreated();
             }
@@ -81,11 +83,16 @@ namespace Lu {
                             p.transform.getTransformId(req.parent),
                             p.transform.getLocalTransformId(req.parent),
                             p.meshGeometry.getGeometryInfoId(req.mesh),
-                            material
+                            material,
+                            req.flags
                         );
+                        if ((req.flags & MESH_FLAG_IS_STATIC) != 0u) {
+                            p.vsm.invalidateAllStaticPages();
+                        }
                     },
                     [&](const EcsRequest::DestroyMesh& req) {
                         p.mesh.destroyMesh(req.entity);
+                        p.vsm.invalidateAllStaticPages();
                     },
                     [&](EcsRequest::CreateMultiMesh& req) {
                         pendingMultiMeshCreates.push_back(std::move(req));
@@ -97,13 +104,17 @@ namespace Lu {
                         p.multiMesh.destroyMultiMesh(req.entity);
                     },
                     [&](const EcsRequest::CreateLight& req) {
+                        const uint32_t vsmId = p.vsm.registerOrUpdateLight(req.entity, req.light, req.shadowSettings);
                         p.lights.createLight(
                             req.entity,
                             req.light,
-                            p.transform.getTransformId(req.parent)
+                            p.transform.getTransformId(req.parent),
+                            vsmId,
+                            req.shadowSettings
                         );
                     },
                     [&](const EcsRequest::DestroyLight& req) {
+                        p.vsm.unregisterLight(req.entity);
                         p.lights.destroyLight(req.entity);
                     },
                     [&](const EcsRequest::CreateSkeleton& req) {
@@ -324,6 +335,9 @@ namespace Lu {
             p.transform.updateTransforms(bridge.transformTripleBuffer, bridge.meshTransformTripleBuffer);
             p.transform2D.updateTransforms(bridge.transform2DTripleBuffer);
 
+            // Recompute Virtual Shadow Map projections using latest camera & light transforms
+            p.vsm.prepareFrame(frameIndex, p.camera, p.lights, p.transform);
+
             // Latest animated skeleton poses (triple buffer) -> staging buffer of this frame
             p.skeleton.updatePoses(frameIndex, bridge.skeletonPoseTripleBuffer);
 
@@ -353,6 +367,7 @@ namespace Lu {
             p.camera.copy(frameIndex, cmd);
             p.transform.copy(frameIndex, cmd);
             p.lights.copy(frameIndex, cmd);
+            p.vsm.copy(frameIndex, cmd);
             p.mesh.copy(frameIndex, cmd);
             p.multiMesh.copy(frameIndex, cmd);
             p.skeletonGeometry.copy(frameIndex, cmd);
@@ -417,6 +432,18 @@ namespace Lu {
 
             // Cull lights against the depth prepass
             p.lights.cull(frameIndex, cmd);
+
+            // Ensure tiled light indices are visible to VSM page marking
+            if (p.vsm.isEnabled()) {
+                recordBarrier(
+                    cmd.vkCommandBuffer,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT
+                );
+                p.vsm.execute(frameIndex, p.meshGeometry, p.mesh.getMeshBufferSize(), cmd);
+            }
 
             beginRendereringBarrier(cmd);
 

@@ -1,0 +1,74 @@
+#version 460
+#include "vsm_common.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform VsmConfigBuffer {
+    VsmConfigGpu vsmConfig;
+};
+
+layout(set = 0, binding = 1) readonly buffer VsmProjectionBuffer {
+    VsmProjectionData projections[];
+};
+
+layout(set = 0, binding = 2) buffer VsmPageTableBuffer {
+    uvec2 pageTable[];
+};
+
+layout(set = 0, binding = 3) readonly buffer VsmInvalidationBuffer {
+    vec4 invalidationSpheres[];
+};
+
+void main() {
+    uint dim = vsmConfig.virtualPagesDim;
+    uint pagesPerMap = dim * dim;
+    uint totalPages = vsmConfig.activeVsmCount * pagesPerMap;
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= totalPages) return;
+
+    uint vsmId = idx / pagesPerMap;
+    uint localIdx = idx - vsmId * pagesPerMap;
+    uint pageY = localIdx / dim;
+    uint pageX = localIdx - pageY * dim;
+
+    VsmProjectionData proj = projections[vsmId];
+    uvec2 entry = pageTable[idx];
+
+    // Clear per-frame transient flags and dynamic overlay index
+    uint staticBits = entry.x & ~(VSM_FLAG_REQUESTED | VSM_FLAG_STATIC_DIRTY | VSM_FLAG_HAS_DYNAMIC);
+    entry.y = VSM_INVALID_PHYS_PAGE;
+
+    // If light projection changed or global invalidation requested, invalidate cached static depth
+    bool invalidate = (proj.pageOffsetFlags.w & 1) != 0;
+
+    // Localized invalidation against mutated static bounding spheres
+    if (!invalidate && vsmConfig.invalidationCount > 0u && (staticBits & VSM_FLAG_STATIC_VALID) != 0u) {
+        vec2 pageMinUV = vec2(pageX, pageY) / float(dim);
+        vec2 pageMaxUV = vec2(pageX + 1u, pageY + 1u) / float(dim);
+
+        for (uint i = 0u; i < vsmConfig.invalidationCount; ++i) {
+            vec4 sph = invalidationSpheres[i];
+            if (sph.w < 0.0) {
+                invalidate = true;
+                break;
+            }
+            vec4 clip = proj.viewProj * vec4(sph.xyz, 1.0);
+            if (clip.w <= 1e-5) continue;
+            vec2 centerUV = (clip.xy / clip.w) * 0.5 + 0.5;
+            float uvRad = (sph.w / max(proj.shadowParams.w * float(vsmConfig.pageSize) * float(dim), 1e-4)) + (1.0 / float(dim));
+            vec2 sMin = centerUV - vec2(uvRad);
+            vec2 sMax = centerUV + vec2(uvRad);
+            if (sMax.x >= pageMinUV.x && sMin.x <= pageMaxUV.x &&
+                sMax.y >= pageMinUV.y && sMin.y <= pageMaxUV.y) {
+                invalidate = true;
+                break;
+            }
+        }
+    }
+
+    if (invalidate) {
+        staticBits &= ~VSM_FLAG_STATIC_VALID;
+    }
+
+    pageTable[idx] = uvec2(staticBits, entry.y);
+}

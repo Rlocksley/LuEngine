@@ -5,12 +5,16 @@
 #include "component/Material.hpp"
 #include "component/Transform.hpp"
 #include "component/TransformGpu.hpp"
+#include "component/Static.hpp"
 
 namespace Lu{
     namespace Component{
         struct Mesh{
             flecs::entity mesh;
             flecs::entity pipeline;
+            bool castShadows{true};
+            bool alphaTested{false};
+            bool twoSidedShadow{false};
         };
 
         struct MeshGpuDirty{};
@@ -56,6 +60,17 @@ namespace Lu{
                         });
                     });
 
+                // Re-send child meshes if the parent adds or removes Component::Static so VSM static/dynamic routing stays in sync.
+                world.observer()
+                    .with<Component::Static>()
+                    .event(flecs::OnAdd)
+                    .event(flecs::OnRemove)
+                    .each([](flecs::entity parent) {
+                        parent.children([](flecs::entity child) {
+                            if (child.has<Component::Mesh>()) child.add<Component::MeshGpuDirty>();
+                        });
+                    });
+
                 world.system<const Component::Mesh, const Component::Material>()
                 .with<Component::MeshGpuDirty>()
                 .kind(world.lookup("Lu::Module::EcsRequestPhases::EcsRequestObjects3D"))
@@ -68,8 +83,14 @@ namespace Lu{
                         
                         for (int i = 0; i < it.count(); ++i) {
                             auto entity = it.entity(i);
+                            auto parent = entity.parent();
+                            uint32_t flags = 0u;
+                            if (meshes[i].castShadows) flags |= 1u << 0;
+                            if (parent.is_valid() && parent.has<Component::Static>()) flags |= 1u << 1;
+                            if (meshes[i].alphaTested) flags |= 1u << 2;
+                            if (meshes[i].twoSidedShadow) flags |= 1u << 3;
                             
-                            meshBuffer.push_back(EcsRequest::CreateMesh{entity.parent(), entity , meshes[i].mesh, meshes[i].pipeline, EcsRequest::Material{materials[i]}});
+                            meshBuffer.push_back(EcsRequest::CreateMesh{parent, entity , meshes[i].mesh, meshes[i].pipeline, EcsRequest::Material{materials[i]}, flags});
                             entity.remove<Component::MeshGpuDirty>();
                         }
                     }

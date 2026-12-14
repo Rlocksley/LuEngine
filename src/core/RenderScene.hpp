@@ -11,6 +11,7 @@
 #include "TransformPackage.hpp"
 #include "GeometryPackage.hpp"
 #include "LightPackage.hpp"
+#include "VirtualShadowPackage.hpp"
 #include "MeshPackage.hpp"
 #include "MultiMeshPackage.hpp"
 #include "SkeletonPackage.hpp"
@@ -87,6 +88,7 @@ namespace Lu {
                 TransformPackage transform;
                 LightPackage lights;
                 GeometryPackage<Vertex::Mesh> meshGeometry;
+                VirtualShadowPackage vsm;
                 TexturePackage texture;
                 Noise3DPackage noise3D;
                 MeshPackage mesh;
@@ -116,9 +118,10 @@ namespace Lu {
                           cfg.maxVerticesPerMesh,
                           cfg.maxIndicesPerMesh,
                           cfg.maxMeshInfos),
+                      vsm(cfg.vsm, camera, lights, transform, meshGeometry),
                       texture(),
                       noise3D(),
-                      mesh(camera, lights, transform, texture, meshGeometry),
+                      mesh(camera, lights, transform, texture, meshGeometry, vsm),
                       multiMesh(camera, lights, transform, texture, meshGeometry, noise3D),
                       skeletonGeometry(
                           cfg.maxSkeletonVertexBufferSize,
@@ -140,7 +143,9 @@ namespace Lu {
                           cfg.maxMesh2DInfos),
                       mesh2D(camera2D, transform2D, clip2D, texture, mesh2DGeometry),
                       transparent2D(),
-                      oit() {}
+                      oit() {
+                    vsm.bindMeshBuffer(mesh.getMeshBuffer());
+                }
             };
 
             WorldRenderBridge& bridge;

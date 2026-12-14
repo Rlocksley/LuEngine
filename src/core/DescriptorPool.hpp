@@ -9,6 +9,7 @@ namespace Lu
         inline uint32_t maxNumberUniformBuffers{20000};
         inline uint32_t maxNumberStorageBuffers{20000};
         inline uint32_t maxNumberCombinedImageSamplers{20000};
+        inline uint32_t maxNumberStorageImages{4096};
         inline uint32_t maxNumberDescriptorSets{20000};
         
         inline VkDescriptorPool vkDescriptorPool;
@@ -22,7 +23,8 @@ namespace Lu
         class SceneDescriptorPool {
         public:
             SceneDescriptorPool(uint32_t maxSets, uint32_t maxUniforms,
-                                uint32_t maxStorages, uint32_t maxSamplers);
+                                uint32_t maxStorages, uint32_t maxSamplers,
+                                uint32_t maxStorageImages = 1024);
             ~SceneDescriptorPool();
 
             SceneDescriptorPool(const SceneDescriptorPool&) = delete;

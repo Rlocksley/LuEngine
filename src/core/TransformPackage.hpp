@@ -73,6 +73,11 @@ namespace Lu{
 
             const SlotBuffer<Transform>& getTransformBuffer() const { return transformBuffer; }
 
+            const Transform& getTransformById(const TransformId id) const {
+                LU_ASSERT(id < transforms.size(), "TransformPackage", "getTransformById", "TransformId out of range");
+                return transforms[id];
+            }
+
             // GPU slot of the entity's MeshTransform, or IDENTITY_TRANSFORM_ID (0) when it has none.
             const TransformId getLocalTransformId(const TransformEntity entity) const {
                 const TransformId id = entityToLocalId.get(entity);

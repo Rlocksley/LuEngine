@@ -48,6 +48,33 @@ namespace Lu {
             return *this;
         }
 
+        DescriptorSet& DescriptorSet::addSampledImage(
+            uint32_t bindingNumber,
+            VkSampler sampler,
+            const VkImageView& imageView,
+            VkImageLayout layout,
+            VkShaderStageFlags stageFlags) {
+            auto resource = std::make_unique<SingleImageDescriptorResource>(sampler, imageView, layout);
+            resource->binding = bindingNumber;
+            resource->type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            resource->stageFlags = stageFlags;
+            descriptorResources.push_back(std::move(resource));
+            return *this;
+        }
+
+        DescriptorSet& DescriptorSet::addStorageImage(
+            uint32_t bindingNumber,
+            const VkImageView& imageView,
+            VkImageLayout layout,
+            VkShaderStageFlags stageFlags) {
+            auto resource = std::make_unique<SingleImageDescriptorResource>(VK_NULL_HANDLE, imageView, layout);
+            resource->binding = bindingNumber;
+            resource->type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            resource->stageFlags = stageFlags;
+            descriptorResources.push_back(std::move(resource));
+            return *this;
+        }
+
         DescriptorSet& DescriptorSet::addPushConstantRange(VkShaderStageFlags stageFlags, uint32_t offset, uint32_t size) {
             pushConstantRanges.push_back({stageFlags, offset, size});
             return *this;
@@ -130,7 +157,8 @@ namespace Lu {
                     bufferArrays.emplace_back(resource->descriptorCount);
                     for (uint32_t i = 0; i < resource->descriptorCount; ++i) bufferArrays.back()[i] = {resource->getVkBuffer(frameIndex, i), 0, VK_WHOLE_SIZE};
                     write.pBufferInfo = bufferArrays.back().data();
-                } else if (resource->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+                } else if (resource->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+                           resource->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
                     imageArrays.emplace_back(resource->descriptorCount);
                     for (uint32_t i = 0; i < resource->descriptorCount; ++i) imageArrays.back()[i] = resource->getVkDescriptorImageInfo(frameIndex, i);
                     write.pImageInfo = imageArrays.back().data();

@@ -41,6 +41,7 @@ namespace Lu{
             void update(const EcsRequest::UpdateCamera& req);
             void copy(const uint32_t frameIndex, const Command& command);
             const DualBuffer<Camera>& getCameraBuffer() const {return cameraBuffer;}
+            const Camera& getLatestCamera() const { return latestCamera; }
         };
 
     }

@@ -70,5 +70,14 @@ namespace Lu{
         //careful: must match the shaders (font_basic.vert, font_cull.comp)
         // positionZ (layer of a Transform2D) is clamped to this range; layer 65535 is the front-most.
         const uint32_t TRANSFORM_2D_LAYER_COUNT = 65536;
+
+        // ---- Virtual Shadow Mapping (VSM) ---------------------------------
+        // Must match the VSM shaders (vsm_*.comp, vsm_*.vert, vsm_sample.glsl)
+        const uint32_t VSM_PAGE_SIZE = 128;
+        const uint32_t VSM_VIRTUAL_PAGES_DIM = 16;             // 16x16 pages = 2048x2048 per map (Phases 1-6; expanded with clipmaps/mips in Phases 7-8)
+        const uint32_t VSM_MAX_SHADOW_LIGHTS = 64;
+        const uint32_t VSM_MAX_VIRTUAL_MAPS = 64;
+        const uint32_t VSM_MAX_INVALIDATION_BOUNDS = 1024;
+        const uint32_t VSM_MAX_DRAWS_PER_PASS = 65536;
     }
 }

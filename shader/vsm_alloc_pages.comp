@@ -1,0 +1,76 @@
+#version 460
+#include "vsm_common.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform VsmConfigBuffer {
+    VsmConfigGpu vsmConfig;
+};
+
+layout(set = 0, binding = 1) buffer VsmPageTableBuffer {
+    uvec2 pageTable[];
+};
+
+layout(set = 0, binding = 2) writeonly buffer VsmPhysicalMetaBuffer {
+    VsmPhysicalPageMeta physicalMeta[];
+};
+
+layout(set = 0, binding = 3) readonly buffer FreeStaticPageListBuffer {
+    uint freeStaticPages[];
+};
+
+layout(set = 0, binding = 4) writeonly buffer DirtyStaticPageListBuffer {
+    uint dirtyStaticPages[];
+};
+
+layout(set = 0, binding = 5) buffer VsmCountersBuffer {
+    VsmCountersGpu counters;
+};
+
+void main() {
+    uint dim = vsmConfig.virtualPagesDim;
+    uint pagesPerMap = dim * dim;
+    uint totalPages = vsmConfig.activeVsmCount * pagesPerMap;
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= totalPages) return;
+
+    uvec2 entry = pageTable[idx];
+    if ((entry.x & VSM_FLAG_REQUESTED) == 0u) return;
+
+    uint physIdx = entry.x & 0xFFFFu;
+    uint totalStaticPages = vsmConfig.staticPoolPagesX * vsmConfig.staticPoolPagesY;
+
+    // Cache miss: allocate a physical page from the free/LRU pool
+    if (physIdx == VSM_INVALID_PHYS_PAGE) {
+        uint head = atomicAdd(counters.freeStaticHead, 1u);
+        if (head < counters.freeStaticCount && head < totalStaticPages) {
+            physIdx = freeStaticPages[head];
+            uint vsmId = idx / pagesPerMap;
+            uint localIdx = idx - vsmId * pagesPerMap;
+            uint pageY = localIdx / dim;
+            uint pageX = localIdx - pageY * dim;
+
+            VsmPhysicalPageMeta meta;
+            meta.ownerVsmId = vsmId;
+            meta.ownerPageXY = (pageY << 16) | pageX;
+            meta.lastUsedFrame = vsmConfig.frameNumber;
+            meta.state = 1u;
+            physicalMeta[physIdx] = meta;
+
+            entry.x = (entry.x & ~0xFFFFu & ~VSM_FLAG_STATIC_VALID) | physIdx;
+        } else {
+            return; // Pool exhausted: graceful fallback
+        }
+    }
+
+    // If static depth is not yet valid (newly allocated or invalidated), queue tile clear & static raster
+    if ((entry.x & VSM_FLAG_STATIC_VALID) == 0u) {
+        entry.x |= (VSM_FLAG_STATIC_DIRTY | VSM_FLAG_STATIC_VALID);
+        uint dirtySlot = atomicAdd(counters.clearTileCmd.instanceCount, 1u);
+        if (dirtySlot < totalStaticPages) {
+            dirtyStaticPages[dirtySlot] = physIdx;
+        }
+    }
+
+    pageTable[idx] = entry;
+}

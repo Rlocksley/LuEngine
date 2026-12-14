@@ -9,7 +9,7 @@ namespace Lu
         void createDescriptorPool()
         {
             uint32_t i = 0;
-            std::vector<VkDescriptorPoolSize> sizes(3);
+            std::vector<VkDescriptorPoolSize> sizes(4);
 
             if(maxNumberUniformBuffers > 0)
             {
@@ -29,6 +29,13 @@ namespace Lu
             {
                 sizes[i].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 sizes[i].descriptorCount = maxNumberCombinedImageSamplers;
+                i++;
+            }
+
+            if(maxNumberStorageImages > 0)
+            {
+                sizes[i].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                sizes[i].descriptorCount = maxNumberStorageImages;
                 i++;
             }
 
@@ -65,12 +72,14 @@ namespace Lu
         }
 
         SceneDescriptorPool::SceneDescriptorPool(uint32_t maxSets, uint32_t maxUniforms,
-                                                 uint32_t maxStorages, uint32_t maxSamplers)
+                                                 uint32_t maxStorages, uint32_t maxSamplers,
+                                                 uint32_t maxStorageImages)
         {
             std::vector<VkDescriptorPoolSize> sizes;
             if (maxUniforms > 0) sizes.push_back({VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, maxUniforms});
             if (maxStorages > 0) sizes.push_back({VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, maxStorages});
             if (maxSamplers > 0) sizes.push_back({VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, maxSamplers});
+            if (maxStorageImages > 0) sizes.push_back({VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, maxStorageImages});
 
             VkDescriptorPoolCreateInfo createInfo{};
             createInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;

@@ -35,6 +35,10 @@ namespace Lu{
             std::vector<VkPipelineColorBlendAttachmentState> colorBlendAttachments{};
             bool alphaToCoverageEnable{false};
             bool dynamicViewportScissor{false};
+            bool depthClampEnable{false};
+            bool depthBiasEnable{false};
+            float depthBiasConstantFactor{0.0f};
+            float depthBiasSlopeFactor{0.0f};
         };
 
         template<typename Vertex>
@@ -237,13 +241,15 @@ namespace Lu{
 
             VkPipelineRasterizationStateCreateInfo rasterizationStateCreateInfo{};
             rasterizationStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-            rasterizationStateCreateInfo.depthClampEnable = VK_FALSE;
+            rasterizationStateCreateInfo.depthClampEnable = config.depthClampEnable ? VK_TRUE : VK_FALSE;
             rasterizationStateCreateInfo.rasterizerDiscardEnable = VK_FALSE;
             rasterizationStateCreateInfo.polygonMode = config.polygonMode;
             rasterizationStateCreateInfo.cullMode = config.cullMode;
             rasterizationStateCreateInfo.frontFace = config.frontFace;
             rasterizationStateCreateInfo.lineWidth = 1.f;
-            rasterizationStateCreateInfo.depthBiasEnable = VK_FALSE;
+            rasterizationStateCreateInfo.depthBiasEnable = config.depthBiasEnable ? VK_TRUE : VK_FALSE;
+            rasterizationStateCreateInfo.depthBiasConstantFactor = config.depthBiasConstantFactor;
+            rasterizationStateCreateInfo.depthBiasSlopeFactor = config.depthBiasSlopeFactor;
 
             VkPipelineMultisampleStateCreateInfo multisampleStateCreateInfo{};
             multisampleStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;

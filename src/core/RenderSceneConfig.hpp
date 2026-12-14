@@ -6,6 +6,57 @@
 namespace Lu {
     namespace Core {
 
+        enum class VsmQualityPreset : uint8_t {
+            Disabled = 0,
+            Low,
+            Medium,
+            High,
+            Ultra
+        };
+
+        struct VsmConfig {
+            VsmQualityPreset preset{VsmQualityPreset::High};
+            uint32_t staticPoolPagesX{32};     // 32x32 = 1024 pages (4096x4096 D32_SFLOAT = 64 MB)
+            uint32_t staticPoolPagesY{32};
+            uint32_t dynamicPoolPagesX{32};    // 32x16 = 512 pages (4096x2048 D32_SFLOAT = 32 MB)
+            uint32_t dynamicPoolPagesY{16};
+            uint32_t virtualPagesDim{VSM_VIRTUAL_PAGES_DIM};
+            uint32_t maxVirtualMaps{VSM_MAX_VIRTUAL_MAPS};
+
+            bool enabled() const { return preset != VsmQualityPreset::Disabled; }
+            uint32_t totalStaticPages() const { return staticPoolPagesX * staticPoolPagesY; }
+            uint32_t totalDynamicPages() const { return dynamicPoolPagesX * dynamicPoolPagesY; }
+
+            static VsmConfig FromPreset(VsmQualityPreset p) {
+                VsmConfig c{};
+                c.preset = p;
+                switch (p) {
+                    case VsmQualityPreset::Disabled:
+                        c.staticPoolPagesX = 0; c.staticPoolPagesY = 0;
+                        c.dynamicPoolPagesX = 0; c.dynamicPoolPagesY = 0;
+                        c.maxVirtualMaps = 0;
+                        break;
+                    case VsmQualityPreset::Low:
+                        c.staticPoolPagesX = 16; c.staticPoolPagesY = 16;  // 256 pages (16 MB)
+                        c.dynamicPoolPagesX = 16; c.dynamicPoolPagesY = 16; // 256 pages (16 MB)
+                        break;
+                    case VsmQualityPreset::Medium:
+                        c.staticPoolPagesX = 32; c.staticPoolPagesY = 16;  // 512 pages (32 MB)
+                        c.dynamicPoolPagesX = 32; c.dynamicPoolPagesY = 16; // 512 pages (32 MB)
+                        break;
+                    case VsmQualityPreset::High:
+                        c.staticPoolPagesX = 32; c.staticPoolPagesY = 32;  // 1024 pages (64 MB)
+                        c.dynamicPoolPagesX = 32; c.dynamicPoolPagesY = 16; // 512 pages (32 MB)
+                        break;
+                    case VsmQualityPreset::Ultra:
+                        c.staticPoolPagesX = 32; c.staticPoolPagesY = 40;  // 1280 pages (80 MB)
+                        c.dynamicPoolPagesX = 32; c.dynamicPoolPagesY = 24; // 768 pages (48 MB)
+                        break;
+                }
+                return c;
+            }
+        };
+
         // Configurable per-RenderScene GPU buffer & descriptor pool capacities.
         // Allows the Loading RenderScene to use leaner VRAM budgets while still supporting
         // full 3D meshes, skinned characters, lights, OIT, and 2D/UI rendering.
@@ -37,6 +88,10 @@ namespace Lu {
             uint32_t maxUniformBuffers{4096};
             uint32_t maxStorageBuffers{16384};
             uint32_t maxCombinedImageSamplers{16384};
+            uint32_t maxStorageImages{1024};
+
+            // Virtual Shadow Mapping configuration (Disabled in LoadingPreset = 0 MB VRAM)
+            VsmConfig vsm{VsmConfig::FromPreset(VsmQualityPreset::High)};
 
             static RenderSceneConfig GameDefault() {
                 return RenderSceneConfig{};
@@ -66,6 +121,8 @@ namespace Lu {
                 cfg.maxUniformBuffers = 2048;
                 cfg.maxStorageBuffers = 16384;
                 cfg.maxCombinedImageSamplers = 16384;
+                cfg.maxStorageImages = 256;
+                cfg.vsm = VsmConfig::FromPreset(VsmQualityPreset::Disabled);
                 return cfg;
             }
         };

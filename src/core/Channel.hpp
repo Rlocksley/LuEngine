@@ -78,6 +78,7 @@ namespace Lu{
             flecs::entity_t mesh;            
             flecs::entity_t pipe;
             Material material;
+            uint32_t flags{1u}; // BIT0=CastShadow, BIT1=IsStatic, BIT2=AlphaTested, BIT3=TwoSidedShadow
         };
 
 
@@ -111,6 +112,7 @@ namespace Lu{
             flecs::entity_t parent;
             flecs::entity_t entity;
             Component::Light light;
+            Component::ShadowSettings shadowSettings{};
         };
 
         struct DestroyLight{

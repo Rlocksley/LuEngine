@@ -15,6 +15,7 @@
 #include "GeometryPackage.hpp"
 #include "LightPackage.hpp"
 #include "TexturePackage.hpp"
+#include "VirtualShadowPackage.hpp"
 #include "PipelineConfig.hpp"
 #include <cstddef>
 
@@ -66,7 +67,8 @@ namespace Lu{
         public:
         MeshPackage(const CameraPackage& camera, const LightPackage& lights,
             const TransformPackage& transforms, const TexturePackage& textures,
-            const GeometryPackage<Vertex::Mesh>& geometry)
+            const GeometryPackage<Vertex::Mesh>& geometry,
+            const VirtualShadowPackage& vsm)
             : instanceBuffer(MAX_ECS_REQUESTS_PROCESSED_PER_FRAME*MAX_FRAMES_IN_FLIGHT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
             meshBuffer(MAX_MESHES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
             indirectBufferDepth(MAX_MESHES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
@@ -101,8 +103,11 @@ namespace Lu{
             createTransferPipe();
             createCullPipe(camera, transforms, geometry);
             createDepthPipe(camera, transforms);
-            createMeshDescriptorSet(camera, lights, transforms, textures);
+            createMeshDescriptorSet(camera, lights, transforms, textures, vsm);
         }
+
+        const SlotBuffer<Mesh>& getMeshBuffer() const { return meshBuffer; }
+        uint32_t getMeshBufferSize() const { return meshBuffer.size(); }
 
         ~MeshPackage(){}
 
@@ -173,7 +178,8 @@ namespace Lu{
         }
 
         void createMeshDescriptorSet(const CameraPackage& camera, const LightPackage& lights,
-                                    const TransformPackage& transforms, const TexturePackage& textures){
+                                    const TransformPackage& transforms, const TexturePackage& textures,
+                                    const VirtualShadowPackage& vsm){
             meshDescrSet
             .addUniformBuffer(0, camera.getCameraBuffer(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
             .addUniformBuffer(1, lights.getLightCountBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
@@ -182,6 +188,11 @@ namespace Lu{
             .addStorageBuffer(4, transforms.getTransformBuffer(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
             .addStorageBuffer(5, meshBuffer, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
             .addTextureArray(6, textures.getTextureArray(), VK_SHADER_STAGE_FRAGMENT_BIT)
+            .addUniformBuffer(7, vsm.getConfigBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+            .addStorageBuffer(8, vsm.getProjectionBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+            .addStorageBuffer(9, vsm.getPageTableBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+            .addSampledImage(10, vsm.getNearestSampler(), vsm.getStaticAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
+            .addSampledImage(11, vsm.getNearestSampler(), vsm.getDynamicAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
             .build();
         }
 
@@ -200,12 +211,13 @@ namespace Lu{
     
         void createMesh(const MeshEntity meshEntity, const MeshPipeEntity meshPipeEntity, 
                         const TransformId transformId, const TransformId localTransformId,
-                        const GeometryInfoId meshInfoId, const Material& material) {
+                        const GeometryInfoId meshInfoId, const Material& material,
+                        const uint32_t flags = MESH_FLAG_CAST_SHADOW) {
             
             auto pipeIt = entityToPipeId.find(meshPipeEntity);
             LU_ASSERT(pipeIt != entityToPipeId.end(), "MeshPackage", "createMesh", "No PipelineId for given MeshPipeline-Entity");
 
-            Mesh mesh(material, transformId, localTransformId, pipeIt->second, meshInfoId);
+            Mesh mesh(material, transformId, localTransformId, pipeIt->second, meshInfoId, flags);
 
             const auto it = entityToMeshId.find(meshEntity);
             if (it == entityToMeshId.end()) {

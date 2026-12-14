@@ -102,17 +102,29 @@ namespace Lu{
                 );
             }
 
-            void createLight(LightEntity entity, const Component::Light& light, const uint32_t transformId) {
+            void createLight(LightEntity entity, const Component::Light& light, const uint32_t transformId,
+                             const uint32_t vsmId = 0xFFFFFFFFu,
+                             const Component::ShadowSettings& shadowSettings = {}) {
                 const auto it = std::find(lightEntities.begin(), lightEntities.end(), entity);
                 if(it == lightEntities.end()) {
                     LU_ASSERT(lights.size() < MAX_LIGHTS,
                         "LightPackage", "createLight", "Light capacity exceeded.")
-                    lights.push_back(Light(light, transformId));
+                    lights.push_back(Light(light, transformId, vsmId, shadowSettings));
                     lightEntities.push_back(entity);
                 } else {
-                    lights[static_cast<size_t>(it - lightEntities.begin())] = Light(light, transformId);
+                    lights[static_cast<size_t>(it - lightEntities.begin())] = Light(light, transformId, vsmId, shadowSettings);
                 }
                 ++revision;
+            }
+
+            void setLightVsmId(LightEntity entity, uint32_t vsmId) {
+                const auto it = std::find(lightEntities.begin(), lightEntities.end(), entity);
+                if (it == lightEntities.end()) return;
+                const size_t idx = static_cast<size_t>(it - lightEntities.begin());
+                if (lights[idx].vsmId != vsmId) {
+                    lights[idx].vsmId = vsmId;
+                    ++revision;
+                }
             }
 
             void destroyLight(LightEntity entity) {
@@ -194,6 +206,8 @@ namespace Lu{
             const DualBuffer<Light>& getLightBuffer() const { return lightBuffer; }
             const DualBuffer<uint32_t>& getLightCountBuffer() const { return lightCountBuffer; }
             const BufferGpu<uint32_t>& getLightIndicesBuffer() const { return lightIndicesBuffer; }
+            const std::vector<Light>& getLights() const { return lights; }
+            const std::vector<LightEntity>& getLightEntities() const { return lightEntities; }
         };
     }
 }

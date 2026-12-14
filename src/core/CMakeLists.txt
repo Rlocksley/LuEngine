@@ -66,6 +66,8 @@ CameraPackage.hpp
 CameraPackage.cpp
 TransformPackage.hpp
 MeshPackage.hpp
+VirtualShadowPackage.hpp
+VirtualShadowPackage.cpp
 OitPackage.hpp
 SkeletonPackage.hpp
 AnimationLibrary.hpp

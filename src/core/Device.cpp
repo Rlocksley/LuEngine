@@ -63,6 +63,8 @@ namespace Lu
             enabledFeatures2.features.multiDrawIndirect = VK_TRUE;
             enabledFeatures2.features.shaderInt64 = VK_TRUE;
             enabledFeatures2.features.independentBlend = VK_TRUE;
+            enabledFeatures2.features.shaderClipDistance = VK_TRUE;
+            enabledFeatures2.features.depthClamp = VK_TRUE;
             enabledFeatures2.pNext = &vulkan11Features;
             createInfo.pNext = &enabledFeatures2;
 

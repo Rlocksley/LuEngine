@@ -1,0 +1,84 @@
+#version 460
+#include "vsm_common.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform VsmConfigBuffer {
+    VsmConfigGpu vsmConfig;
+};
+
+layout(set = 0, binding = 1) buffer VsmPageTableBuffer {
+    uvec2 pageTable[];
+};
+
+layout(set = 0, binding = 2) buffer VsmPhysicalMetaBuffer {
+    VsmPhysicalPageMeta physicalMeta[];
+};
+
+layout(set = 0, binding = 3) writeonly buffer FreeStaticPageListBuffer {
+    uint freeStaticPages[];
+};
+
+layout(set = 0, binding = 4) buffer VsmCountersBuffer {
+    VsmCountersGpu counters;
+};
+
+void main() {
+    uint totalStaticPages = vsmConfig.staticPoolPagesX * vsmConfig.staticPoolPagesY;
+    uint physIdx = gl_GlobalInvocationID.x;
+    if (physIdx >= totalStaticPages) return;
+
+    VsmPhysicalPageMeta meta = physicalMeta[physIdx];
+
+    if (meta.state == 0u) {
+        // Already free
+        uint slot = atomicAdd(counters.freeStaticCount, 1u);
+        if (slot < totalStaticPages) {
+            freeStaticPages[slot] = physIdx;
+        }
+        return;
+    }
+
+    // Check if owner virtual page is still valid and requested this frame
+    uint dim = vsmConfig.virtualPagesDim;
+    uint pagesPerMap = dim * dim;
+    uint vsmId = meta.ownerVsmId;
+    uint pageX = meta.ownerPageXY & 0xFFFFu;
+    uint pageY = meta.ownerPageXY >> 16;
+
+    bool keepResident = false;
+    if (vsmId < vsmConfig.activeVsmCount && pageX < dim && pageY < dim) {
+        uint vIdx = vsmId * pagesPerMap + pageY * dim + pageX;
+        uvec2 entry = pageTable[vIdx];
+        uint boundPhys = entry.x & 0xFFFFu;
+        if (boundPhys == physIdx && (entry.x & VSM_FLAG_REQUESTED) != 0u) {
+            keepResident = true;
+            meta.lastUsedFrame = vsmConfig.frameNumber;
+            physicalMeta[physIdx] = meta;
+        }
+    }
+
+    if (!keepResident) {
+        // Evict unrequested physical page if older than 2 frames (hysteresis prevents thrashing on tiny camera jitter)
+        uint age = vsmConfig.frameNumber - meta.lastUsedFrame;
+        if (age >= 2u || vsmId >= vsmConfig.activeVsmCount) {
+            if (vsmId < vsmConfig.activeVsmCount && pageX < dim && pageY < dim) {
+                uint vIdx = vsmId * pagesPerMap + pageY * dim + pageX;
+                uint cur = pageTable[vIdx].x;
+                if ((cur & 0xFFFFu) == physIdx) {
+                    // Detach physical page from virtual page
+                    pageTable[vIdx].x = (cur & ~0xFFFFu & ~VSM_FLAG_STATIC_VALID) | VSM_INVALID_PHYS_PAGE;
+                }
+            }
+            meta.ownerVsmId = 0xFFFFFFFFu;
+            meta.ownerPageXY = 0xFFFFFFFFu;
+            meta.state = 0u;
+            physicalMeta[physIdx] = meta;
+
+            uint slot = atomicAdd(counters.freeStaticCount, 1u);
+            if (slot < totalStaticPages) {
+                freeStaticPages[slot] = physIdx;
+            }
+        }
+    }
+}

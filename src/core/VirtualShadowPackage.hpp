@@ -1,0 +1,269 @@
+#pragma once
+
+#include "Global.hpp"
+#include "Constant.hpp"
+#include "RenderSceneConfig.hpp"
+#include "Buffer.hpp"
+#include "Image.hpp"
+#include "Command.hpp"
+#include "DescriptorSet.hpp"
+#include "ComputePipeline.hpp"
+#include "GraphicsPipeline.hpp"
+#include "CameraPackage.hpp"
+#include "TransformPackage.hpp"
+#include "LightPackage.hpp"
+#include "GeometryPackage.hpp"
+#include "DepthMaps.hpp"
+#include "Vertex.hpp"
+#include "flecs.h"
+
+#include <unordered_map>
+#include <vector>
+
+namespace Lu {
+    namespace Core {
+
+        // Bit flags in VsmPageTableEntry.x (high 16 bits; low 16 bits = staticPhysIdx, 0xFFFF = none)
+        constexpr uint32_t VSM_INVALID_PHYS_PAGE = 0xFFFFu;
+        constexpr uint32_t VSM_FLAG_REQUESTED    = 1u << 16;
+        constexpr uint32_t VSM_FLAG_STATIC_VALID = 1u << 17;
+        constexpr uint32_t VSM_FLAG_STATIC_DIRTY = 1u << 18;
+        constexpr uint32_t VSM_FLAG_HAS_DYNAMIC  = 1u << 19;
+
+        // Per-frame uniform configuration shared across VSM compute, raster, and PBR shading passes.
+        struct VsmConfigGpu {
+            glm::mat4 invCameraViewProj{1.0f};
+            uint32_t enabled{0};
+            uint32_t activeVsmCount{0};
+            uint32_t virtualPagesDim{VSM_VIRTUAL_PAGES_DIM};
+            uint32_t pageSize{VSM_PAGE_SIZE};
+            uint32_t staticPoolPagesX{1};
+            uint32_t staticPoolPagesY{1};
+            uint32_t dynamicPoolPagesX{1};
+            uint32_t dynamicPoolPagesY{1};
+            uint32_t frameNumber{0};
+            uint32_t invalidationCount{0};
+            uint32_t filterMode{0};
+            uint32_t _pad0{0};
+        };
+
+        // Per-virtual-shadow-map projection and metadata.
+        struct VsmProjectionData {
+            glm::mat4 view{1.0f};
+            glm::mat4 proj{1.0f};
+            glm::mat4 viewProj{1.0f};
+            glm::vec4 frustumPlanes[6]{};
+            glm::uvec4 meta{0u};           // x=lightIndex, y=mapType(0=point,1=spot,2=dir), z=pageTableOffset, w=hzbOffset
+            glm::ivec4 pageOffsetFlags{0}; // xy=scrollOffset, z=virtualPagesDim, w=flags (BIT0=invalidateAll, BIT1=dynamicLight)
+            glm::vec4 shadowParams{0.0f};  // x=sourceRadius, y=normalBias, z=depthBias, w=texelWorldSize
+        };
+
+        // Metadata for one physical page in the Static physical pool (LRU cache management).
+        struct VsmPhysicalPageMeta {
+            uint32_t ownerVsmId{0xFFFFFFFFu};
+            uint32_t ownerPageXY{0xFFFFFFFFu}; // packed (y << 16) | x
+            uint32_t lastUsedFrame{0};
+            uint32_t state{0};                 // 0 = FREE, 1 = STATIC_CACHED
+        };
+
+        // Per-draw metadata consumed by vsm_mesh.vert via gl_InstanceIndex (= firstInstance).
+        struct VsmDrawInstanceData {
+            uint32_t objectId{0};       // MeshId in MeshBuffer
+            uint32_t vsmId{0};          // Index in VsmProjectionData[]
+            uint32_t virtualPageXY{0};  // packed (pageY << 16) | pageX
+            uint32_t physicalPageXY{0}; // packed (physY << 16) | physX
+        };
+
+        // Global GPU atomic counters + indirect draw commands for tile-clear and tile-copy.
+        struct VsmCountersGpu {
+            // VkDrawIndirectCommand for clearing dirty static tiles (vertexCount=3, instanceCount=dirtyCount)
+            VkDrawIndirectCommand clearTileCmd{3, 0, 0, 0};
+            // VkDrawIndirectCommand for copying static->dynamic tiles (vertexCount=3, instanceCount=dynamicCount)
+            VkDrawIndirectCommand copyTileCmd{3, 0, 0, 0};
+            uint32_t freeStaticCount{0};
+            uint32_t freeStaticHead{0};
+            uint32_t dynamicAllocCount{0};
+            uint32_t staticDrawCount{0};
+            uint32_t dynamicDrawCount{0};
+            uint32_t _pad[3]{0, 0, 0};
+        };
+
+        // World-space bounding sphere of a mutated static entity (triggers localized static page invalidation).
+        struct VsmInvalidationSphere {
+            glm::vec4 sphere{0.0f}; // xyz = world center, w = radius (w < 0 means invalidate all)
+        };
+
+        // HZB entries per virtual map for 16x16 pages:
+        // Level 0 (16x16) is in pageTable; HZB stores mip 1 (8x8=64), mip 2 (4x4=16),
+        // mip 3 (2x2=4), mip 4 (1x1=1) => 85 uints per map.
+        constexpr uint32_t VSM_HZB_STRIDE = 64u + 16u + 4u + 1u;
+
+        class VirtualShadowPackage {
+        public:
+            VirtualShadowPackage(
+                const VsmConfig& vsmConfig,
+                const CameraPackage& camera,
+                const LightPackage& lights,
+                const TransformPackage& transforms,
+                const GeometryPackage<Vertex::Mesh>& meshGeometry);
+            ~VirtualShadowPackage();
+
+            VirtualShadowPackage(const VirtualShadowPackage&) = delete;
+            VirtualShadowPackage& operator=(const VirtualShadowPackage&) = delete;
+
+            bool isEnabled() const { return config.enabled(); }
+
+            // Assigns or updates a VSM slot for a shadow-casting light; returns vsmId (or UINT32_MAX if disabled/non-shadow).
+            uint32_t registerOrUpdateLight(
+                flecs::entity_t entity,
+                const Component::Light& light,
+                const Component::ShadowSettings& settings);
+            void unregisterLight(flecs::entity_t entity);
+
+            // Records a world-space bounding sphere to invalidate cached static pages overlapping it.
+            void pushStaticInvalidation(const glm::vec3& center, float radius);
+            void invalidateAllStaticPages();
+
+            // Must be called once after MeshPackage is constructed so vsm_cull_mesh and vsm_mesh can bind MeshBuffer.
+            void bindMeshBuffer(const IBufferResource& meshBuffer);
+
+            // Recomputes VsmProjectionData for active shadow lights (directional/spot) and stages GPU buffers.
+            void prepareFrame(
+                uint32_t frameIndex,
+                const CameraPackage& camera,
+                const LightPackage& lights,
+                const TransformPackage& transforms);
+
+            // Copies uniform/projection/invalidation data to GPU (called inside RenderScene::recordCopyAndTransfer).
+            void copy(uint32_t frameIndex, const Command& cmd);
+
+            // Executes Phases 4, 5, and 6 on the GPU (after depth prepass + light_cull, before main opaque pass).
+            void execute(
+                uint32_t frameIndex,
+                const GeometryPackage<Vertex::Mesh>& meshGeometry,
+                uint32_t meshBufferSize,
+                const Command& cmd);
+
+            void onSwapchainRecreated();
+
+            // Getters for shading descriptor sets (MeshPackage, SkeletonPackage, MultiMeshPackage)
+            const DualBuffer<VsmConfigGpu>& getConfigBuffer() const { return configBuffer; }
+            const DualBuffer<VsmProjectionData>& getProjectionBuffer() const { return projectionBuffer; }
+            const BufferGpu<glm::uvec2>& getPageTableBuffer() const { return pageTableBuffer; }
+            VkSampler getNearestSampler() const { return nearestSampler; }
+            const VkImageView& getStaticAtlasView() const { return staticAtlas.vkImageView; }
+            const VkImageView& getDynamicAtlasView() const { return dynamicAtlas.vkImageView; }
+
+        private:
+            struct ShadowLightRecord {
+                flecs::entity_t entity{0};
+                uint32_t vsmId{0};
+                Component::Light light{};
+                Component::ShadowSettings settings{};
+                glm::mat4 prevViewProj{0.0f};
+                bool hasPrevViewProj{false};
+            };
+
+            void createSamplers();
+            void createAtlases();
+            void initializeGpuState();
+            void createComputePipelines(
+                const CameraPackage& camera,
+                const LightPackage& lights,
+                const TransformPackage& transforms,
+                const GeometryPackage<Vertex::Mesh>& meshGeometry);
+            void createRasterPipelines(const TransformPackage& transforms);
+
+            static void extractFrustumPlanes(const glm::mat4& vp, glm::vec4 outPlanes[6]);
+            static glm::mat4 makeReverseZOrtho(float halfExtent, float nearPlane, float farPlane);
+            static glm::mat4 makeReverseZPerspective(float fovY, float aspect, float nearPlane, float farPlane);
+
+            static void recordMemoryBarrier(
+                VkCommandBuffer cmd,
+                VkPipelineStageFlags srcStage,
+                VkPipelineStageFlags dstStage,
+                VkAccessFlags srcAccess,
+                VkAccessFlags dstAccess);
+            static void recordImageBarrier(
+                VkCommandBuffer cmd,
+                VkImage image,
+                VkImageLayout oldLayout,
+                VkImageLayout newLayout,
+                VkPipelineStageFlags srcStage,
+                VkPipelineStageFlags dstStage,
+                VkAccessFlags srcAccess,
+                VkAccessFlags dstAccess);
+
+            VsmConfig config{};
+            uint32_t frameCounter{0};
+            bool atlasesInitialized{false};
+            bool meshBufferBound{false};
+            bool pendingInvalidateAll{false};
+
+            std::unordered_map<flecs::entity_t, ShadowLightRecord> shadowLights;
+            std::vector<uint32_t> freeVsmIds;
+            uint32_t nextVsmId{0};
+            std::vector<VsmInvalidationSphere> pendingInvalidations;
+
+            // Samplers & Physical Page Pool Atlases (1x1 dummy when Disabled)
+            VkSampler nearestSampler{VK_NULL_HANDLE};
+            Image staticAtlas{};
+            Image dynamicAtlas{};
+
+            // Core GPU Buffers
+            DualBuffer<VsmConfigGpu> configBuffer;
+            DualBuffer<VsmProjectionData> projectionBuffer;
+            DualBuffer<VsmInvalidationSphere> invalidationBuffer;
+
+            // Persistent GPU cache state (bufferCount = 1 so static cache persists across frames)
+            BufferGpu<glm::uvec2> pageTableBuffer;
+            BufferGpu<VsmPhysicalPageMeta> physicalMetaBuffer;
+            BufferGpu<uint32_t> freeStaticPageList;
+            BufferGpu<uint32_t> dirtyStaticPageList;
+            BufferGpu<glm::uvec2> dynamicCopyList; // x = dynPhysIdx, y = staticPhysIdx (0xFFFF if none)
+            BufferGpu<uint32_t> pageHzbBuffer;
+            BufferGpu<VsmCountersGpu> countersBuffer;
+
+            // Shadow draw indirect & per-draw metadata buffers
+            BufferGpu<VkDrawIndexedIndirectCommand> staticIndirectBuffer;
+            BufferGpu<VsmDrawInstanceData> staticDrawDataBuffer;
+            BufferGpu<VkDrawIndexedIndirectCommand> dynamicIndirectBuffer;
+            BufferGpu<VsmDrawInstanceData> dynamicDrawDataBuffer;
+
+            // Cached references for deferred meshBuffer binding
+            const TransformPackage* transformRef{nullptr};
+            const GeometryPackage<Vertex::Mesh>* meshGeometryRef{nullptr};
+
+            // Compute Pipelines (Phases 4, 5, 6)
+            DescriptorSet invalidateDescrSet{};
+            ComputePipeline invalidatePipe{};
+
+            DescriptorSet markPagesDescrSet{};
+            ComputePipeline markPagesPipe{};
+
+            DescriptorSet pageManageDescrSet{};
+            ComputePipeline pageManagePipe{};
+
+            DescriptorSet allocPagesDescrSet{};
+            ComputePipeline allocPagesPipe{};
+
+            DescriptorSet buildHzbDescrSet{};
+            ComputePipeline buildHzbPipe{};
+
+            DescriptorSet cullMeshDescrSet{};
+            ComputePipeline cullMeshPipe{};
+
+            // Graphics Pipelines (Phase 6: tile clear, tile copy, mesh shadow raster)
+            DescriptorSet clearTileDescrSet{};
+            GraphicsPipeline<Vertex::Glyph> clearTilePipe{};
+
+            DescriptorSet copyTileDescrSet{};
+            GraphicsPipeline<Vertex::Glyph> copyTilePipe{};
+
+            DescriptorSet staticMeshRasterDescrSet{};
+            DescriptorSet dynamicMeshRasterDescrSet{};
+            GraphicsPipeline<Vertex::Mesh> meshRasterPipe{};
+        };
+
+    } // namespace Core
+} // namespace Lu

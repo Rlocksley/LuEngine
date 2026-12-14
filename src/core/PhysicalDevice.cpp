@@ -147,6 +147,8 @@ namespace Lu
             deviceFeatures2.features.multiDrawIndirect = VK_TRUE;
             deviceFeatures2.features.shaderInt64 = VK_TRUE;
             deviceFeatures2.features.independentBlend = VK_TRUE;
+            deviceFeatures2.features.shaderClipDistance = VK_TRUE;
+            deviceFeatures2.features.depthClamp = VK_TRUE;
             deviceFeatures2.pNext = &vulkan11Features;
 
             vkGetPhysicalDeviceFeatures2(device, &deviceFeatures2);
@@ -155,6 +157,8 @@ namespace Lu
                      deviceFeatures2.features.multiDrawIndirect &&
                      deviceFeatures2.features.shaderInt64 &&
                      deviceFeatures2.features.independentBlend &&
+                     deviceFeatures2.features.shaderClipDistance &&
+                     deviceFeatures2.features.depthClamp &&
                    vulkan11Features.shaderDrawParameters &&
                    vulkan11Features.multiview &&
                    vulkan12Features.runtimeDescriptorArray &&
