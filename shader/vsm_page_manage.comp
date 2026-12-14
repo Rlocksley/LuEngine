@@ -62,11 +62,11 @@ void main() {
         // Evict unrequested physical pages on the next frame so moving lights and scrolled clipmaps recycle immediately
         uint age = vsmConfig.frameNumber - meta.lastUsedFrame;
         if (age >= 1u || vsmId >= vsmConfig.activeVsmCount) {
-            if (vsmId < vsmConfig.activeVsmCount && pageX < dim && pageY < dim) {
-                uint vIdx = vsmId * pagesPerMap + pageY * dim + pageX;
+            uint vIdx = vsmId * pagesPerMap + pageY * dim + pageX;
+            if (vsmId != 0xFFFFFFFFu && pageX < dim && pageY < dim && vIdx < pageTable.length()) {
                 uint cur = pageTable[vIdx].x;
                 if ((cur & 0xFFFFu) == physIdx) {
-                    // Detach physical page from virtual page
+                    // Always detach physical page from virtual page even if activeVsmCount shrank
                     pageTable[vIdx].x = (cur & ~0xFFFFu & ~VSM_FLAG_STATIC_VALID) | VSM_INVALID_PHYS_PAGE;
                 }
             }

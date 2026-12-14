@@ -235,6 +235,10 @@ namespace Lu {
         }
 
         void VirtualShadowPackage::freeVsmRange(uint32_t base, uint32_t count) {
+            if (count > 0u && base < slotOccupied.size()) {
+                const uint32_t clampedCount = std::min(count, static_cast<uint32_t>(slotOccupied.size()) - base);
+                pendingFreedVsmRanges.emplace_back(base, clampedCount);
+            }
             for (uint32_t j = 0u; j < count; ++j) {
                 if (base + j < slotOccupied.size()) {
                     slotOccupied[base + j] = false;
@@ -1298,6 +1302,20 @@ namespace Lu {
             const uint32_t totalVirtualPages = activeVsmCount * dim * dim;
             const uint32_t totalStaticPages = config.totalStaticPages();
             VkCommandBuffer cb = cmd.vkCommandBuffer;
+
+            // 0. Explicitly detach page-table entries for any freed/evicted VSM ranges (prevents physical page aliasing)
+            if (!pendingFreedVsmRanges.empty()) {
+                const VkDeviceSize pagesPerMapBytes = static_cast<VkDeviceSize>(dim) * dim * sizeof(glm::uvec2);
+                for (const auto& [base, count] : pendingFreedVsmRanges) {
+                    const VkDeviceSize offset = static_cast<VkDeviceSize>(base) * pagesPerMapBytes;
+                    const VkDeviceSize size   = static_cast<VkDeviceSize>(count) * pagesPerMapBytes;
+                    vkCmdFillBuffer(cb, pageTableBuffer.getVkBuffer(0), offset, size, VSM_INVALID_PHYS_PAGE);
+                }
+                pendingFreedVsmRanges.clear();
+                recordMemoryBarrier(cb,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+            }
 
             // 1. Invalidate dirty static pages (incl. toroidal clipmap edge strips) & clear per-frame flags
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, invalidatePipe.getVkPipeline());

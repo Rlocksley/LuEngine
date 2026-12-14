@@ -313,6 +313,7 @@ namespace Lu {
             std::vector<bool> slotOccupied;
             uint32_t activeVsmUpperBound{0};
             std::vector<VsmInvalidationSphere> pendingInvalidations;
+            std::vector<std::pair<uint32_t, uint32_t>> pendingFreedVsmRanges;
 
             // Samplers & Physical Page Pool Atlases (1x1 dummy when Disabled)
             VkSampler nearestSampler{VK_NULL_HANDLE};
