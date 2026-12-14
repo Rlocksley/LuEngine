@@ -68,16 +68,53 @@ void main() {
                 invalidate = true;
                 break;
             }
-            vec4 clip = proj.viewProj * vec4(sph.xyz, 1.0);
-            if (clip.w <= 1e-5) continue;
-            vec2 centerUV = (clip.xy / clip.w) * 0.5 + 0.5;
-            float uvRad = (sph.w / max(proj.shadowParams.w * float(vsmConfig.pageSize) * float(dim), 1e-4)) + (1.0 / float(dim));
-            vec2 sMin = centerUV - vec2(uvRad);
-            vec2 sMax = centerUV + vec2(uvRad);
-            if (sMax.x >= pageMinUV.x && sMin.x <= pageMaxUV.x &&
-                sMax.y >= pageMinUV.y && sMin.y <= pageMaxUV.y) {
-                invalidate = true;
-                break;
+
+            if (proj.meta.y == 2u) {
+                // Orthographic directional clipmap: linear UV radius
+                vec4 clip = proj.viewProj * vec4(sph.xyz, 1.0);
+                if (clip.w <= 1e-5) continue;
+                vec2 centerUV = (clip.xy / clip.w) * 0.5 + 0.5;
+                float uvRad = (sph.w / max(proj.shadowParams.w * float(vsmConfig.pageSize) * float(dim), 1e-4)) + (1.0 / float(dim));
+                vec2 sMin = centerUV - vec2(uvRad);
+                vec2 sMax = centerUV + vec2(uvRad);
+                if (sMax.x >= pageMinUV.x && sMin.x <= pageMaxUV.x &&
+                    sMax.y >= pageMinUV.y && sMin.y <= pageMaxUV.y) {
+                    invalidate = true;
+                    break;
+                }
+            } else {
+                // Perspective PointLight / SpotLight: frustum sphere early-out + perspective-exact UV radius
+                bool inFrustum = true;
+                for (int p = 0; p < 6; ++p) {
+                    if (dot(proj.frustumPlanes[p], vec4(sph.xyz, 1.0)) < -sph.w) {
+                        inFrustum = false;
+                        break;
+                    }
+                }
+                if (!inFrustum) continue;
+
+                // If the sphere encloses the light eye (e.g. a streamed chunk surrounding a campfire),
+                // conservatively invalidate all pages of this face.
+                if (length(sph.xyz - proj.lightPosAndMaxDist.xyz) <= (sph.w + 0.5)) {
+                    invalidate = true;
+                    break;
+                }
+
+                vec4 clip = proj.viewProj * vec4(sph.xyz, 1.0);
+                if (clip.w <= 1e-4) {
+                    invalidate = true;
+                    break;
+                }
+                vec2 centerUV = (clip.xy / clip.w) * 0.5 + 0.5;
+                float projScale = max(abs(proj.proj[0][0]), abs(proj.proj[1][1]));
+                float uvRad = (sph.w * projScale) / (2.0 * max(clip.w, 0.1)) + (1.0 / float(dim));
+                vec2 sMin = centerUV - vec2(uvRad);
+                vec2 sMax = centerUV + vec2(uvRad);
+                if (sMax.x >= pageMinUV.x && sMin.x <= pageMaxUV.x &&
+                    sMax.y >= pageMinUV.y && sMin.y <= pageMaxUV.y) {
+                    invalidate = true;
+                    break;
+                }
             }
         }
     }

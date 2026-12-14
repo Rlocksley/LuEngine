@@ -87,12 +87,20 @@ namespace Lu {
                             req.flags
                         );
                         if ((req.flags & MESH_FLAG_IS_STATIC) != 0u) {
-                            p.vsm.invalidateAllStaticPages();
+                            glm::vec3 invCenter(0.0f);
+                            float invRadius = 0.0f;
+                            if (p.mesh.tryGetStaticWorldBounds(req.entity, p.transform, p.meshGeometry, invCenter, invRadius)) {
+                                p.vsm.pushStaticInvalidation(invCenter, invRadius);
+                            }
                         }
                     },
                     [&](const EcsRequest::DestroyMesh& req) {
+                        glm::vec3 invCenter(0.0f);
+                        float invRadius = 0.0f;
+                        if (p.mesh.tryGetStaticWorldBounds(req.entity, p.transform, p.meshGeometry, invCenter, invRadius)) {
+                            p.vsm.pushStaticInvalidation(invCenter, invRadius);
+                        }
                         p.mesh.destroyMesh(req.entity);
-                        p.vsm.invalidateAllStaticPages();
                     },
                     [&](EcsRequest::CreateMultiMesh& req) {
                         pendingMultiMeshCreates.push_back(std::move(req));
@@ -101,6 +109,11 @@ namespace Lu {
                         p.multiMesh.updateMultiMeshParams(req.entity, req.params);
                     },
                     [&](const EcsRequest::DestroyMultiMesh& req) {
+                        glm::vec3 invCenter(0.0f);
+                        float invRadius = 0.0f;
+                        if (p.multiMesh.tryGetStaticWorldBounds(req.entity, p.transform, p.meshGeometry, invCenter, invRadius)) {
+                            p.vsm.pushStaticInvalidation(invCenter, invRadius);
+                        }
                         p.multiMesh.destroyMultiMesh(req.entity);
                     },
                     [&](const EcsRequest::CreateLight& req) {
@@ -371,6 +384,13 @@ namespace Lu {
                     request.format,
                     p.texture
                 );
+                {
+                    glm::vec3 invCenter(0.0f);
+                    float invRadius = 0.0f;
+                    if (p.multiMesh.tryGetStaticWorldBounds(request.entity, p.transform, p.meshGeometry, invCenter, invRadius)) {
+                        p.vsm.pushStaticInvalidation(invCenter, invRadius);
+                    }
+                }
             }
 
             // Apply the latest dynamic transforms after lifecycle requests have

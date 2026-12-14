@@ -638,6 +638,35 @@ namespace Lu{
                 }
             }
 
+            // Computes the world-space bounding sphere for a static Full256 MultiMesh chunk (for localized VSM invalidation).
+            bool tryGetStaticWorldBounds(
+                const MultiMeshEntity entity,
+                const TransformPackage& transforms,
+                const GeometryPackage<Vertex::Mesh>& geometry,
+                glm::vec3& outCenter,
+                float& outRadius) const
+            {
+                const auto entityIt = entityToMultiMeshId.find(entity);
+                if (entityIt == entityToMultiMeshId.end()) return false;
+                const auto dataIt = multiMeshes.find(entityIt->second);
+                if (dataIt == multiMeshes.end()) return false;
+
+                const MultiMeshData& d = dataIt->second;
+                if (d.mode != Component::MultiMeshMode::Static || d.format != MultiMeshInstanceFormat::Full256) {
+                    return false;
+                }
+                const Transform& parentT = transforms.getTransformById(d.parentTransformId);
+                const GeometryInfo& info = geometry.getGeometryInfo(d.meshInfoId);
+                const glm::vec3 localCenter = (d.cullSphere.w > 0.0f) ? glm::vec3(d.cullSphere) : glm::vec3(info.boundingSphere);
+                const float localRadius = (d.cullSphere.w > 0.0f) ? d.cullSphere.w : info.boundingSphere.w;
+                outCenter = glm::vec3(parentT.model * glm::vec4(localCenter, 1.0f));
+                const float sx = glm::length(glm::vec3(parentT.model[0]));
+                const float sy = glm::length(glm::vec3(parentT.model[1]));
+                const float sz = glm::length(glm::vec3(parentT.model[2]));
+                outRadius = std::max(0.25f, localRadius * std::max({sx, sy, sz}));
+                return true;
+            }
+
             void destroyMultiMesh(MultiMeshEntity entity){
                 pendingEntityParams.erase(entity);
                 const auto entityIt = entityToMultiMeshId.find(entity);

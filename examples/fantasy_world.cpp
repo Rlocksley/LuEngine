@@ -428,15 +428,39 @@ namespace {
                     const auto& atmo = it.world().get<Lu::Component::AtmosphereState>();
                     const auto& ws   = it.world().get<Lu::Component::WindState>();
                     const auto biome = st.generator.sampleBiome(tr.position.x, tr.position.z);
+                    const auto vsm   = Lu::Core::GetLatestVsmStats();
+                    const float distFromFire = std::hypot(tr.position.x, tr.position.z);
                     std::cout << "[FantasyWorldV2] pos=(" << tr.position.x << ", " << tr.position.y << ", " << tr.position.z
-                              << ") biome=" << Fantasy::biomeName(biome.dominant)
+                              << ") distFire=" << distFromFire << "m"
+                              << " biome=" << Fantasy::biomeName(biome.dominant)
                               << " tod=" << atmo.timeOfDayHours << "h wind=" << ws.presetName()
                               << " chunks[V:" << st.visualChunks.size()
                               << " P:" << st.physicsChunks.size()
                               << " G:" << gs.grassChunks.size()
                               << " Prop:" << vs.propChunks.size()
                               << "] blades=" << gs.activeBladeCount
-                              << " props=" << vs.activeInstanceCount << "\n";
+                              << " props=" << vs.activeInstanceCount
+                              << " fires=" << (1u + vs.activeCampfireCount) << "\n";
+                    std::cout << "[VSM Telemetry] activeMaps=" << vsm.activeVsmCount
+                              << " staticFree=" << vsm.staticPagesFree << "/" << vsm.staticPagesCapacity
+                              << " staticCleared=" << vsm.staticPagesCleared
+                              << " dynUsed=" << vsm.dynamicPagesUsed << "/" << vsm.dynamicPagesCapacity
+                              << " draws[S:" << vsm.staticDraws
+                              << " D:" << vsm.dynamicDraws
+                              << " Skel:" << vsm.skeletonDraws
+                              << " MmS:" << vsm.multiMeshStaticDraws
+                              << " MmD:" << vsm.multiMeshDynamicDraws << "]";
+                    if (vsm.staticPagesCapacity > 0u && vsm.staticPagesFree == 0u) {
+                        std::cout << " [WARN: STATIC_POOL_EXHAUSTED]";
+                    }
+                    if (vsm.dynamicPagesCapacity > 0u && vsm.dynamicPagesUsed >= vsm.dynamicPagesCapacity) {
+                        std::cout << " [WARN: DYNAMIC_POOL_EXHAUSTED]";
+                    }
+                    if (vsm.multiMeshStaticDraws >= Lu::Core::VSM_MAX_MULTIMESH_DRAWS_PER_SLOT ||
+                        vsm.multiMeshDynamicDraws >= Lu::Core::VSM_MAX_MULTIMESH_DRAWS_PER_SLOT) {
+                        std::cout << " [WARN: MM_DRAW_SLOT_NEAR_CAP]";
+                    }
+                    std::cout << "\n";
                 });
         }
     };

@@ -73,20 +73,20 @@ namespace Lu {
             static PresetSpec specFor(FirePreset preset) {
                 switch (preset) {
                     case FirePreset::Torch:
-                        return {0.20f, 0.95f, 1.15f, 1.35f, 0.95f, 0.75f, 7.5f, 2.6f,
+                        return {0.20f, 0.95f, 1.15f, 1.35f, 0.95f, 0.75f, 48.0f, 2.6f,
                                 {1.0f, 0.95f, 0.88f}, {1.0f, 0.48f, 0.16f}};
                     case FirePreset::Bonfire:
-                        return {0.82f, 2.85f, 1.10f, 0.95f, 0.90f, 1.05f, 18.0f, 7.5f,
+                        return {0.82f, 2.85f, 1.10f, 0.95f, 0.90f, 1.05f, 48.0f, 7.5f,
                                 {1.0f, 0.92f, 0.85f}, {1.0f, 0.42f, 0.12f}};
                     case FirePreset::Brazier:
-                        return {0.38f, 1.45f, 1.00f, 1.15f, 0.95f, 0.85f, 11.0f, 4.0f,
+                        return {0.38f, 1.45f, 1.00f, 1.15f, 0.95f, 0.85f, 48.0f, 4.0f,
                                 {1.0f, 0.90f, 0.82f}, {1.0f, 0.44f, 0.14f}};
                     case FirePreset::MagicBlue:
-                        return {0.42f, 1.75f, 1.25f, 1.25f, 0.85f, 1.15f, 12.0f, 4.8f,
+                        return {0.42f, 1.75f, 1.25f, 1.25f, 0.85f, 1.15f, 48.0f, 4.8f,
                                 {0.28f, 0.68f, 1.65f}, {0.32f, 0.62f, 1.0f}};
                     case FirePreset::Campfire:
                     default:
-                        return {0.52f, 1.95f, 1.00f, 1.05f, 0.92f, 0.95f, 13.0f, 5.2f,
+                        return {0.52f, 1.95f, 1.00f, 1.05f, 0.92f, 0.95f, 48.0f, 5.2f,
                                 {1.0f, 0.96f, 0.90f}, {1.0f, 0.45f, 0.14f}};
                 }
             }
@@ -259,7 +259,7 @@ namespace Lu {
                                 // flame-center offset on a child rig entity and attach the Light beneath it.
                                 if (cfg.enablePointLight) {
                                     Component::Transform lt{};
-                                    lt.position = glm::vec3(0.0f, spec.flameHeight * 0.42f * s, 0.0f);
+                                    lt.position = glm::vec3(0.0f, spec.flameHeight * 0.72f * s, 0.0f);
                                     const flecs::entity lightRig = w.entity((baseName + "_LightRig").c_str())
                                         .child_of(parent)
                                         .set(lt)
@@ -271,13 +271,13 @@ namespace Lu {
                                             .type = LightType::Point,
                                             .color = spec.lightColor * cfg.tint,
                                             .intensity = spec.lightIntensity * cfg.intensity,
-                                            .radius = spec.lightRadius * s,
+                                            .radius = spec.lightRadius,
                                             .castShadows = cfg.castShadows
                                         })
                                         .set(Component::ShadowSettings{
                                             .sourceRadius = 0.08f,
-                                            .normalBias = 1.1f,
-                                            .depthBias = 0.0005f,
+                                            .normalBias = 1.0f,
+                                            .depthBias = 0.00025f,
                                             .maxShadowDistance = 90.0f,
                                             .staticCacheEnabled = true
                                         })

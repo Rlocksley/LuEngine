@@ -185,6 +185,7 @@ void main() {
                 if (selectedVsmId != 0xFFFFFFFFu) {
                     VsmProjectionData proj = vsmProjections[selectedVsmId];
                     uint dim = vsmConfig.virtualPagesDim;
+                    float effBias = vsmEffectiveDepthBias(light.type, vsmNdcZ, proj.shadowParams.z);
                     float radiusUv = 2.0 / float(dim * vsmConfig.pageSize);
                     float rotAngle = vsmInterleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
                     mat2 rot = mat2(cos(rotAngle), -sin(rotAngle), sin(rotAngle), cos(rotAngle));
@@ -193,7 +194,7 @@ void main() {
                         vec2 tapUv = clamp(vsmUv + (rot * VSM_POISSON_4[tap]) * radiusUv, vec2(0.0), vec2(1.0));
                         uvec2 tPage = vsmToroidalPage(min(uvec2(tapUv * float(dim)), uvec2(dim - 1u)), proj.pageOffsetFlags.xy, dim);
                         uvec2 ptEntry = vsmPageTable[proj.meta.z + tPage.y * dim + tPage.x];
-                        sum += sampleVsmTap(tapUv, vsmNdcZ, proj.shadowParams.z, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
+                        sum += sampleVsmTap(tapUv, vsmNdcZ, effBias, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
                     }
                     shadow = sum * 0.25;
                 }

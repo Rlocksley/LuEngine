@@ -170,8 +170,13 @@ void main() {
         VsmProjectionData proj = projections[vsmId];
         if ((pageHzb[proj.meta.w + VSM_HZB_ROOT_OFFSET] & requiredFlag) == 0u) continue;
         // Grass blades (Foliage48) cast shadows in Directional Clipmap Levels 0 & 1 (up to 24m)
-        // so meadow grass shadows remain visible at mid-range without rasterizing millions of distant triangles.
-        if (mm.format == 2u && !(proj.meta.y == 2u && proj.scrollDelta.z <= 1)) continue;
+        // and in nearby PointLight / SpotLight VSMs (within 20m of the light) without rasterizing distant meadow chunks.
+        if (mm.format == 2u) {
+            bool allowDir = (proj.meta.y == 2u && proj.scrollDelta.z <= 1);
+            bool allowLocal = (proj.meta.y != 2u) &&
+                (length(worldCenter - proj.lightPosAndMaxDist.xyz) <= (worldRadius + 20.0));
+            if (!allowDir && !allowLocal) continue;
+        }
         if (!sphereInFrustum(worldSphere, proj)) continue;
 
         vec2 uvMin = vec2(1e9);

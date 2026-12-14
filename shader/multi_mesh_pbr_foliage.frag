@@ -157,6 +157,7 @@ float sampleVsmShadow(Light light, vec3 toLight, vec3 lightPos, vec3 geomNormal)
     float rotAngle = vsmInterleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
     mat2 rot = mat2(cos(rotAngle), -sin(rotAngle), sin(rotAngle), cos(rotAngle));
 
+    float effBias = vsmEffectiveDepthBias(light.type, vsmNdcZ, proj.shadowParams.z);
     float filterTexels = clamp(2.25 + proj.shadowParams.x * 16.0, 2.0, 5.0);
     float filterRadiusUv = filterTexels / virtualRes;
     float sum = 0.0;
@@ -164,7 +165,7 @@ float sampleVsmShadow(Light light, vec3 toLight, vec3 lightPos, vec3 geomNormal)
         vec2 tapUv = clamp(vsmUv + (rot * VSM_POISSON_16[tap]) * filterRadiusUv, vec2(0.0), vec2(1.0));
         uvec2 tPage = vsmToroidalPage(min(uvec2(tapUv * float(dim)), uvec2(dim - 1u)), proj.pageOffsetFlags.xy, dim);
         uvec2 ptEntry = vsmPageTable[proj.meta.z + tPage.y * dim + tPage.x];
-        sum += sampleVsmTap(tapUv, vsmNdcZ, proj.shadowParams.z, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
+        sum += sampleVsmTap(tapUv, vsmNdcZ, effBias, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
     }
     return sum * (1.0 / 16.0);
 }

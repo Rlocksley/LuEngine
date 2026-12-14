@@ -216,13 +216,14 @@ float sampleVsmShadow(Light light, vec3 toLight, vec3 lightPos, vec3 geomNormal)
     VsmProjectionData proj = vsmProjections[selectedVsmId];
     uint dim = vsmConfig.virtualPagesDim;
     float virtualRes = float(dim * vsmConfig.pageSize);
+    float effBias = vsmEffectiveDepthBias(light.type, vsmNdcZ, proj.shadowParams.z);
     float rotAngle = vsmInterleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
     mat2 rot = mat2(cos(rotAngle), -sin(rotAngle), sin(rotAngle), cos(rotAngle));
 
     if (vsmConfig.filterMode == 0u) {
         uvec2 tPage = vsmToroidalPage(min(uvec2(vsmUv * float(dim)), uvec2(dim - 1u)), proj.pageOffsetFlags.xy, dim);
         uvec2 ptEntry = vsmPageTable[proj.meta.z + tPage.y * dim + tPage.x];
-        return sampleVsmTap(vsmUv, vsmNdcZ, proj.shadowParams.z, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
+        return sampleVsmTap(vsmUv, vsmNdcZ, effBias, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
     }
 
     float filterTexels = clamp(2.25 + proj.shadowParams.x * 16.0, 2.0, 5.0);
@@ -236,7 +237,7 @@ float sampleVsmShadow(Light light, vec3 toLight, vec3 lightPos, vec3 geomNormal)
             uvec2 tPage = vsmToroidalPage(min(uvec2(tapUv * float(dim)), uvec2(dim - 1u)), proj.pageOffsetFlags.xy, dim);
             uvec2 ptEntry = vsmPageTable[proj.meta.z + tPage.y * dim + tPage.x];
             float d = fetchVsmPhysicalDepth(tapUv, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
-            if (d >= 0.0 && (vsmNdcZ + proj.shadowParams.z < d)) {
+            if (d >= 0.0 && (vsmNdcZ + effBias < d)) {
                 blockerSum += d;
                 blockerCount += 1.0;
             }
@@ -256,7 +257,7 @@ float sampleVsmShadow(Light light, vec3 toLight, vec3 lightPos, vec3 geomNormal)
         vec2 tapUv = clamp(vsmUv + (rot * VSM_POISSON_16[tap]) * filterRadiusUv, vec2(0.0), vec2(1.0));
         uvec2 tPage = vsmToroidalPage(min(uvec2(tapUv * float(dim)), uvec2(dim - 1u)), proj.pageOffsetFlags.xy, dim);
         uvec2 ptEntry = vsmPageTable[proj.meta.z + tPage.y * dim + tPage.x];
-        sum += sampleVsmTap(tapUv, vsmNdcZ, proj.shadowParams.z, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
+        sum += sampleVsmTap(tapUv, vsmNdcZ, effBias, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
     }
     return sum * (1.0 / 16.0);
 }

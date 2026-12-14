@@ -249,6 +249,35 @@ namespace Lu{
             dirtyIds[id] = MAX_FRAMES_IN_FLIGHT;
         }
 
+        // Computes the world-space bounding sphere for a static shadow-casting mesh (for localized VSM invalidation).
+        bool tryGetStaticWorldBounds(
+            const MeshEntity entity,
+            const TransformPackage& transforms,
+            const GeometryPackage<Vertex::Mesh>& geometry,
+            glm::vec3& outCenter,
+            float& outRadius) const
+        {
+            const auto idIt = entityToMeshId.find(entity);
+            if (idIt == entityToMeshId.end()) return false;
+            const auto meshIt = meshIdToMesh.find(idIt->second);
+            if (meshIt == meshIdToMesh.end()) return false;
+
+            const Mesh& m = meshIt->second;
+            if ((m.flags & MESH_FLAG_IS_STATIC) == 0u || (m.flags & MESH_FLAG_CAST_SHADOW) == 0u) {
+                return false;
+            }
+            const Transform& worldT = transforms.getTransformById(m.transformId);
+            const Transform& localT = transforms.getTransformById(m.localTransformId);
+            const GeometryInfo& info = geometry.getGeometryInfo(m.meshInfoId);
+            const glm::mat4 fullModel = worldT.model * localT.model;
+            outCenter = glm::vec3(fullModel * glm::vec4(glm::vec3(info.boundingSphere), 1.0f));
+            const float sx = glm::length(glm::vec3(fullModel[0]));
+            const float sy = glm::length(glm::vec3(fullModel[1]));
+            const float sz = glm::length(glm::vec3(fullModel[2]));
+            outRadius = std::max(0.25f, info.boundingSphere.w * std::max({sx, sy, sz}));
+            return true;
+        }
+
         void collectDirty(uint32_t frameIndex) {
             std::erase_if(dirtyIds, [&](auto& pair) {
                 auto& [id, framesRemaining] = pair;

@@ -189,7 +189,7 @@ float sampleVsmShadow(Light light, vec3 toLight, vec3 lightPosition, vec3 geomNo
         vec2 tapUv = clamp(vsmUv + (rot * VSM_POISSON_16[tap]) * filterRadiusUv, vec2(0.0), vec2(1.0));
         uvec2 tPage = vsmToroidalPage(min(uvec2(tapUv * float(dim)), uvec2(dim - 1u)), proj.pageOffsetFlags.xy, dim);
         uvec2 ptEntry = vsmPageTable[proj.meta.z + tPage.y * dim + tPage.x];
-        sum += sampleVsmTap(tapUv, vsmNdcZ, proj.shadowParams.z, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
+        sum += sampleVsmTap(tapUv, vsmNdcZ, vsmEffectiveDepthBias(light.type, vsmNdcZ, proj.shadowParams.z), vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
     }
     return sum * (1.0 / 16.0);
 }

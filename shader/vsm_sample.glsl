@@ -99,6 +99,13 @@ float fetchVsmPhysicalDepth(
     }
 }
 
+// Scales receiver depth bias for nonlinear Reverse-Z perspective lights (Point/Spot) so distant
+// shadows are not erased by a flat NDC offset while keeping directional ortho bias unchanged.
+float vsmEffectiveDepthBias(uint lightType, float ndcZ, float baseBias) {
+    if (lightType == 2u) return baseBias;
+    return min(baseBias, ndcZ * 0.015 + 1e-5);
+}
+
 float sampleVsmTap(
     vec2 uv,
     float ndcZ,
