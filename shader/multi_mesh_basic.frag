@@ -1,6 +1,7 @@
 #version 460
 #extension GL_EXT_nonuniform_qualifier : require
 #include "vsm_sample.glsl"
+#include "lod_common.glsl"
 
 layout(location = 0) in vec3 inWorldNormal;
 layout(location = 1) in vec4 inColor;
@@ -12,6 +13,7 @@ layout(location = 6) flat in vec4 inMaterialEmission;
 layout(location = 7) flat in uvec4 inTextureIds;
 layout(location = 8) flat in uint inEmissionTextureId;
 layout(location = 9) flat in vec2 inRoughnessMetallic;
+layout(location = 10) flat in uint inMultiMeshId;
 
 layout(location = 0) out vec4 outColor;
 
@@ -79,6 +81,14 @@ layout(set = 0, binding = 13) readonly buffer VsmPageTableBuffer {
 
 layout(set = 0, binding = 14) uniform sampler2D vsmStaticAtlas;
 layout(set = 0, binding = 15) uniform sampler2D vsmDynamicAtlas;
+
+layout(set = 0, binding = 16) uniform LodConfigBuffer {
+    LodConfigGpu lodConfig;
+};
+
+layout(set = 0, binding = 17, std430) readonly buffer MultiMeshLodStateBuffer {
+    uint states[];
+} multiMeshLodStates;
 
 #define TILE_WIDTH 16u
 #define TILE_HEIGHT 16u
@@ -251,5 +261,13 @@ void main() {
         emission *= texture(textureArray[nonuniformEXT(inEmissionTextureId)], inTexCoord).rgb;
     }
 
-    outColor = vec4(surfaceColor.rgb * lighting + emission, surfaceColor.a);
+    vec3 color = surfaceColor.rgb * lighting + emission;
+    if ((lodConfig.flags & LOD_CONFIG_FLAG_DEBUG_COLORIZE) != 0u) {
+        uint activeLod = multiMeshLodStates.states[inMultiMeshId] & 0xFu;
+        vec3 dbg = lodDebugColor(activeLod);
+        float luma = max(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.15);
+        color = mix(color, dbg * clamp(luma * 1.4, 0.25, 1.35), 0.75);
+    }
+
+    outColor = vec4(color, surfaceColor.a);
 }

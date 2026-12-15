@@ -1,6 +1,7 @@
 #version 460
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "lod_common.glsl"
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -90,6 +91,18 @@ layout(set = 0, binding = 6, std430) writeonly buffer MultiMeshCullStateBuffer {
     vec4 values[];
 } cullStates;
 
+layout(set = 0, binding = 7, std430) readonly buffer GeometryInfoBuffer {
+    MeshInfo values[];
+} meshInfos;
+
+layout(set = 0, binding = 8) uniform LodConfigBuffer {
+    LodConfigGpu lodConfig;
+};
+
+layout(set = 0, binding = 9, std430) buffer MultiMeshLodStateBuffer {
+    uint states[];
+} multiMeshLodStates;
+
 layout(push_constant) uniform CullPushConstants {
     uint multiMeshCount;
     float deltaTime;
@@ -157,13 +170,36 @@ void main() {
         float compensation = float(mesh.size) / max(float(activeDrawCount), 1.0);
         cullStates.values[id] = vec4(activeRatio, compensation, projectedCoverage, distToSurface);
 
+        // Tier 1 chunk-level LOD selection: all instances of this MultiMesh share one LOD for this frame.
+        // Skip LOD for Particle64 billboards (format == 1).
+        MeshInfo geomInfo = meshInfos.values[mesh.meshInfoId];
+        uint lod = 0u;
+        if (mesh.format != 1u) {
+            uint prevLod = multiMeshLodStates.states[id] & 0xFu;
+            lod = selectCameraLod(
+                geomInfo,
+                maxScale,
+                distToSurface,
+                camera.nearClip,
+                camera.projection[1][1],
+                camera.screenSize.y,
+                prevLod,
+                lodConfig
+            );
+        }
+        multiMeshLodStates.states[id] = (multiMeshLodStates.states[id] & ~0xFu) | (lod & 0xFu);
+        GeometryLodSlice slice = geomInfo.lods[lod];
+
         if (mesh.computePipeId != INVALID_COMPUTE_PIPE) {
             // Always simulate full particle buffer while visible so throttled particles stay in sync.
             uint groupsX = (mesh.size + 63u) / 64u;
             dispatchBuffers[nonuniformEXT(mesh.computePipeId)].commands[id] =
                 IndirectDispatch(id, mesh.size, pc.deltaTime, groupsX, 1u, 1u);
         }
-        drawBuffers[nonuniformEXT(mesh.pipelineId)].commands[id].instanceCount = activeDrawCount;
+        drawBuffers[nonuniformEXT(mesh.pipelineId)].commands[id].indexCount    = slice.indexCount;
+        drawBuffers[nonuniformEXT(mesh.pipelineId)].commands[id].firstIndex    = slice.firstIndex;
+        drawBuffers[nonuniformEXT(mesh.pipelineId)].commands[id].vertexOffset  = slice.vertexOffset;
+        drawBuffers[nonuniformEXT(mesh.pipelineId)].commands[id].instanceCount = (slice.indexCount > 0u) ? activeDrawCount : 0u;
     } else {
         cullStates.values[id] = vec4(0.0, 1.0, projectedCoverage, distToSurface);
         if (mesh.computePipeId != INVALID_COMPUTE_PIPE) {

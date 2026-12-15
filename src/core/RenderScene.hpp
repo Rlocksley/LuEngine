@@ -125,7 +125,7 @@ namespace Lu {
                       texture(),
                       noise3D(),
                       mesh(camera, lights, transform, texture, meshGeometry, vsm, lod),
-                      multiMesh(camera, lights, transform, texture, meshGeometry, noise3D, vsm),
+                      multiMesh(camera, lights, transform, texture, meshGeometry, noise3D, vsm, lod),
                       skeletonGeometry(
                           cfg.maxSkeletonVertexBufferSize,
                           cfg.maxSkeletonIndexBufferSize,

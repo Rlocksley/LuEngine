@@ -19,6 +19,7 @@ layout(location = 6) flat out vec4 outMaterialEmission;
 layout(location = 7) flat out uvec4 outTextureIds;
 layout(location = 8) flat out uint outEmissionTextureId;
 layout(location = 9) flat out vec2 outRoughnessMetallic;
+layout(location = 10) flat out uint outMultiMeshId;
 
 struct Transform {
     mat4 model;
@@ -119,4 +120,5 @@ void main() {
     outTextureIds = instance.material.texturesIds;
     outEmissionTextureId = instance.material.emissionTextureId;
     outRoughnessMetallic = vec2(instance.material.roughness, instance.material.metallic);
+    outMultiMeshId = uint(gl_DrawID);
 }

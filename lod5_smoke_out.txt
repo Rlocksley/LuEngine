@@ -1,0 +1,40 @@
+Info@LU: Window :: created :: 
+VK_LAYER_NV_optimus
+VK_LAYER_NV_present
+VK_LAYER_LUNARG_api_dump
+VK_LAYER_LUNARG_gfxreconstruct
+VK_LAYER_KHRONOS_synchronization2
+VK_LAYER_KHRONOS_validation
+windows_get_device_registry_files: GUID for 2 is not SoftwareComponent skipping
+windows_get_device_registry_files: GUID for 3 is not SoftwareComponent skipping
+Searching for ICD drivers named .\nvoglv64.dll
+Loading layer library C:\VulkanSDK\1.4.357.0\Bin\.\VkLayer_khronos_validation.dll
+Loading layer library C:\Windows\System32\DriverStore\FileRepository\nvmd.inf_amd64_ffd9a18b05442e28\.\nvoglv64.dll
+Loading layer library C:\Windows\System32\DriverStore\FileRepository\nvmd.inf_amd64_ffd9a18b05442e28\.\nvoglv64.dll
+Info@LU: VkInstance :: created :: 
+Info@LU: VkDebugUtilsMessengerEXT :: created :: 
+Info@LU: VkSurfaceKHR :: created :: 
+Info@LU: PhysicalDevice :: NVIDIA GeForce RTX 2060 SUPER :: picked
+Info@LU: Device :: created :: 
+Info@LU: Queue :: got :: 
+Info@LU: Allocator :: created :: 
+Info@LU: DescriptorPool :: created :: 
+Info@LU: Swapchain :: created :: 
+Info@LU: Framebuffers :: created :: 
+Info@LU: DepthMaps :: created :: 
+
+=== LuEngine Tier 1 LOD (Phase 5: MultiMeshPackage) Visual Demo ===
+144 spatial MultiMesh chunks x 16 boulders = 2,304 high-poly instances.
+SculptedBoulder generated 4 LOD level(s) (shared VB: 6305 verts):
+  LOD0: 12288 tris, objectError=0
+  LOD1: 6144 tris, objectError=0.00620909
+  LOD2: 3071 tris, objectError=0.0137111
+  LOD3: 1474 tris, objectError=0.0253881
+Controls (WASD + Mouse to fly):
+  [1] Toggle LOD On/Off (maxLods 4 vs 1)
+  [2] Toggle LOD Debug Colors (Green=0, Yellow=1, Orange=2, Red=3)
+  [3]/[4] Decrease / Increase pixelErrorThreshold
+  [H] Toggle Hysteresis On/Off
+  [5]/[6]/[7]/[8] Force LOD0/1/2/3   |   [0] Auto SSE
+
+FPS | ECS: 0 | Renderer: 176.705

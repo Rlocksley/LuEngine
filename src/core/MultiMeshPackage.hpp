@@ -18,6 +18,7 @@
 #include "TransformPackage.hpp"
 #include "TripleBuffers.hpp"
 #include "VirtualShadowPackage.hpp"
+#include "LodPackage.hpp"
 #include "instance/MaterialInstance.hpp"
 #include "instance/TransformInstance.hpp"
 #include "component/MultiMesh.hpp"
@@ -87,6 +88,7 @@ namespace Lu{
             SlotBuffer<MultiMesh> multiMeshBuffer;
             SlotBuffer<MultiMeshParams> multiMeshParamsBuffer;
             SlotBuffer<glm::vec4> multiMeshCullStateBuffer;
+            BufferGpu<uint32_t> multiMeshLodStateBuffer;
             std::array<std::shared_ptr<BufferGpu<std::byte>>, MAX_MULTI_MESHES> meshInstanceBufferArray{};
             std::array<std::shared_ptr<BufferGpu<IndirectDispatch>>, MAX_MULTI_MESH_COMPUTE_PIPELINES> indirectDispatchBufferArray{};
             std::array<std::shared_ptr<IBufferResource>, MAX_MULTI_MESH_COMPUTE_PIPELINES> indirectDispatchBufferDescriptorArray{};
@@ -174,7 +176,8 @@ namespace Lu{
                              const TransformPackage& transforms, const TexturePackage& textures,
                              const GeometryPackage<Vertex::Mesh>& geometry,
                              const Noise3DPackage& noise3D,
-                             const VirtualShadowPackage& vsm) :
+                             const VirtualShadowPackage& vsm,
+                             const LodPackage& lod) :
                             instanceBuffer(MAX_ECS_REQUESTS_PROCESSED_PER_FRAME*MAX_FRAMES_IN_FLIGHT,
                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
                             stagingBuffers(makeStagingBuffers(std::make_index_sequence<MAX_FRAMES_IN_FLIGHT>{})),
@@ -184,6 +187,8 @@ namespace Lu{
                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
                             multiMeshCullStateBuffer(MAX_MULTI_MESHES,
                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
+                            multiMeshLodStateBuffer(MAX_MULTI_MESHES,
+                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
                             indirectDispatchBufferDescriptorArray(initIndirectDispatchBufferDescriptorArray()),
                             indirectBufferDescriptorArray(initIndirectBufferDescriptorArray()),
                             command()
@@ -191,6 +196,7 @@ namespace Lu{
                 initializeBuffer(multiMeshBuffer);
                 initializeBuffer(multiMeshParamsBuffer);
                 initializeBuffer(multiMeshCullStateBuffer);
+                initializeBuffer(multiMeshLodStateBuffer);
                 createDepthSampler();
 
                 computeDescrSet
@@ -225,6 +231,9 @@ namespace Lu{
                     .addStorageBufferArray(4, indirectBufferDescriptorArray, VK_SHADER_STAGE_COMPUTE_BIT)
                     .addStorageBuffer(5, multiMeshParamsBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                     .addStorageBuffer(6, multiMeshCullStateBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                    .addStorageBuffer(7, geometry.getGeometryInfoBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                    .addUniformBuffer(8, lod.getConfigBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                    .addStorageBuffer(9, multiMeshLodStateBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                     .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t) + sizeof(float))
                     .build();
 
@@ -266,6 +275,8 @@ namespace Lu{
                     .addStorageBuffer(13, vsm.getPageTableBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
                     .addSampledImage(14, vsm.getNearestSampler(), vsm.getStaticAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
                     .addSampledImage(15, vsm.getNearestSampler(), vsm.getDynamicAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .addUniformBuffer(16, lod.getConfigBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .addStorageBuffer(17, multiMeshLodStateBuffer, VK_SHADER_STAGE_FRAGMENT_BIT)
                     .build();
             }
 
