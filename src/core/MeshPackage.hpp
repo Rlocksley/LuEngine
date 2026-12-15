@@ -16,6 +16,7 @@
 #include "LightPackage.hpp"
 #include "TexturePackage.hpp"
 #include "VirtualShadowPackage.hpp"
+#include "LodPackage.hpp"
 #include "PipelineConfig.hpp"
 #include <cstddef>
 
@@ -33,6 +34,7 @@ namespace Lu{
             std::array<std::shared_ptr<IBufferResource>, MAX_MESH_PIPELINES> indirectBufferArray;
             BufferGpu<uint32_t> drawCountBuffer;
             BufferGpuIndexed<uint32_t> capacityBuffer;
+            BufferGpu<uint32_t> meshLodStateBuffer;
 
             DescriptorSet transferDescrSet;
             ComputePipeline transferPipe;
@@ -68,7 +70,8 @@ namespace Lu{
         MeshPackage(const CameraPackage& camera, const LightPackage& lights,
             const TransformPackage& transforms, const TexturePackage& textures,
             const GeometryPackage<Vertex::Mesh>& geometry,
-            const VirtualShadowPackage& vsm)
+            const VirtualShadowPackage& vsm,
+            const LodPackage& lod)
             : instanceBuffer(MAX_ECS_REQUESTS_PROCESSED_PER_FRAME*MAX_FRAMES_IN_FLIGHT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
             meshBuffer(MAX_MESHES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
             indirectBufferDepth(MAX_MESHES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
@@ -76,6 +79,7 @@ namespace Lu{
             indirectBufferArray(initIndirectBufferArray()),
             drawCountBuffer(MAX_MESH_PIPELINES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
             capacityBuffer(MAX_MESH_PIPELINES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
+            meshLodStateBuffer(MAX_MESHES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
             command()
         {
             command.begin();
@@ -83,6 +87,13 @@ namespace Lu{
                 vkCmdFillBuffer(
                     command.vkCommandBuffer,
                     meshBuffer.getVkBuffer(frameIndex),
+                    0,
+                    VK_WHOLE_SIZE,
+                    0
+                );
+                vkCmdFillBuffer(
+                    command.vkCommandBuffer,
+                    meshLodStateBuffer.getVkBuffer(frameIndex),
                     0,
                     VK_WHOLE_SIZE,
                     0
@@ -101,9 +112,9 @@ namespace Lu{
             command.resetFence();
 
             createTransferPipe();
-            createCullPipe(camera, transforms, geometry);
+            createCullPipe(camera, transforms, geometry, lod);
             createDepthPipe(camera, transforms);
-            createMeshDescriptorSet(camera, lights, transforms, textures, vsm);
+            createMeshDescriptorSet(camera, lights, transforms, textures, vsm, lod);
         }
 
         const SlotBuffer<Mesh>& getMeshBuffer() const { return meshBuffer; }
@@ -140,7 +151,7 @@ namespace Lu{
             );
         }
 
-        void createCullPipe(const CameraPackage& camera, const TransformPackage& transforms, const GeometryPackage<Vertex::Mesh>& geometry) {
+        void createCullPipe(const CameraPackage& camera, const TransformPackage& transforms, const GeometryPackage<Vertex::Mesh>& geometry, const LodPackage& lod) {
             cullDescrSet
             .addUniformBuffer(0, camera.getCameraBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
             .addStorageBuffer(1, transforms.getTransformBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
@@ -151,6 +162,8 @@ namespace Lu{
             .addStorageBufferArray(6, indirectBufferArray, VK_SHADER_STAGE_COMPUTE_BIT)
             .addStorageBuffer(7, indirectBufferDepth, VK_SHADER_STAGE_COMPUTE_BIT)
             .addStorageBuffer(8, depthCountBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+            .addUniformBuffer(9, lod.getConfigBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+            .addStorageBuffer(10, meshLodStateBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
             .build();
 
             cullPipe.create(
@@ -184,7 +197,7 @@ namespace Lu{
 
         void createMeshDescriptorSet(const CameraPackage& camera, const LightPackage& lights,
                                     const TransformPackage& transforms, const TexturePackage& textures,
-                                    const VirtualShadowPackage& vsm){
+                                    const VirtualShadowPackage& vsm, const LodPackage& lod){
             meshDescrSet
             .addUniformBuffer(0, camera.getCameraBuffer(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
             .addUniformBuffer(1, lights.getLightCountBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
@@ -198,6 +211,8 @@ namespace Lu{
             .addStorageBuffer(9, vsm.getPageTableBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
             .addSampledImage(10, vsm.getNearestSampler(), vsm.getStaticAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
             .addSampledImage(11, vsm.getNearestSampler(), vsm.getDynamicAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
+            .addUniformBuffer(12, lod.getConfigBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+            .addStorageBuffer(13, meshLodStateBuffer, VK_SHADER_STAGE_FRAGMENT_BIT)
             .build();
         }
 

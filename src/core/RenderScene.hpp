@@ -10,6 +10,7 @@
 #include "CameraPackage.hpp"
 #include "TransformPackage.hpp"
 #include "GeometryPackage.hpp"
+#include "LodPackage.hpp"
 #include "LightPackage.hpp"
 #include "VirtualShadowPackage.hpp"
 #include "MeshPackage.hpp"
@@ -88,6 +89,7 @@ namespace Lu {
                 TransformPackage transform;
                 LightPackage lights;
                 GeometryPackage<Vertex::Mesh> meshGeometry;
+                LodPackage lod;
                 VirtualShadowPackage vsm;
                 TexturePackage texture;
                 Noise3DPackage noise3D;
@@ -118,10 +120,11 @@ namespace Lu {
                           cfg.maxVerticesPerMesh,
                           cfg.maxIndicesPerMesh,
                           cfg.maxMeshInfos),
+                      lod(cfg.lod),
                       vsm(cfg.vsm, camera, lights, transform, meshGeometry),
                       texture(),
                       noise3D(),
-                      mesh(camera, lights, transform, texture, meshGeometry, vsm),
+                      mesh(camera, lights, transform, texture, meshGeometry, vsm, lod),
                       multiMesh(camera, lights, transform, texture, meshGeometry, noise3D, vsm),
                       skeletonGeometry(
                           cfg.maxSkeletonVertexBufferSize,

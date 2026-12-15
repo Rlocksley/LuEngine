@@ -225,10 +225,15 @@ namespace Lu {
             if (atlasEntity.is_valid()) atlasEntity.destruct();
         }
 
+        inline void updateLodConfig(flecs::world& world, const Core::LodConfig& config) {
+            GetChannel(world).send(EcsRequest::UpdateLodConfig{config});
+        }
+
         inline flecs::entity registerMeshGeometry(flecs::world& world, const std::string& name,
                                                   const std::vector<Vertex::Mesh>& vertices,
                                                   const std::vector<uint32_t>& indices,
-                                                  const bool keepForNav = false) {
+                                                  const bool keepForNav = false,
+                                                  const Core::LodBuildOptions& lodOptions = Core::LodBuildOptions{}) {
             ScopedRootScope root(world);
             LU_ASSERT(!name.empty(), "Assets", "registerMeshGeometry", "name must not be empty.");
             if (const auto existing = world.lookup(name.c_str())) {
@@ -241,7 +246,13 @@ namespace Lu {
                 return existing;
             }
             const flecs::entity geometry = world.entity(name.c_str());
-            GetChannel(world).send(EcsRequest::RegisterMeshGeometry{geometry.id(), vertices, indices});
+            Core::MeshLodChainCpu lodChain = Core::LodBuilder::buildMeshLods(vertices, indices, lodOptions);
+            GetChannel(world).send(EcsRequest::RegisterMeshGeometry{
+                geometry.id(),
+                std::move(lodChain.vertices),
+                std::move(lodChain.indices),
+                std::move(lodChain.slices)
+            });
             if (keepForNav) {
                 geometry.set<Component::CpuMeshGeometry>({
                     Core::NavSourceMesh::fromVertices(vertices, indices),

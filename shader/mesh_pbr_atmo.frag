@@ -2,6 +2,7 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #include "vsm_sample.glsl"
 #include "atmosphere_common.glsl"
+#include "lod_common.glsl"
 
 layout(location = 0) in vec3 inWorldNormal;
 layout(location = 1) in vec4 inColor;
@@ -104,6 +105,14 @@ layout(set = 0, binding = 9) readonly buffer VsmPageTableBuffer {
 
 layout(set = 0, binding = 10) uniform sampler2D vsmStaticAtlas;
 layout(set = 0, binding = 11) uniform sampler2D vsmDynamicAtlas;
+
+layout(set = 0, binding = 12) uniform LodConfigBuffer {
+    LodConfigGpu lodConfig;
+};
+
+layout(set = 0, binding = 13) readonly buffer MeshLodStateBuffer {
+    uint states[];
+} meshLodStates;
 
 #define TILE_WIDTH 16u
 #define TILE_HEIGHT 16u
@@ -406,5 +415,12 @@ void main() {
 
     // Unified aerial perspective horizon fog + filmic tonemapping
     color = applyAerialPerspective(color, inWorldPos, camera.camPos.xyz, sunDir, sunColor, 48.0, 260.0);
-    outColor = vec4(atmoTonemapACES(color), 1.0);
+    vec3 mapped = atmoTonemapACES(color);
+    if ((lodConfig.flags & LOD_CONFIG_FLAG_DEBUG_COLORIZE) != 0u) {
+        uint activeLod = meshLodStates.states[inInstanceId] & 0xFu;
+        vec3 dbg = lodDebugColor(activeLod);
+        float luma = max(dot(mapped, vec3(0.2126, 0.7152, 0.0722)), 0.15);
+        mapped = mix(mapped, dbg * clamp(luma * 1.4, 0.25, 1.35), 0.75);
+    }
+    outColor = vec4(mapped, 1.0);
 }

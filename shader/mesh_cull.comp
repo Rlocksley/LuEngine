@@ -1,5 +1,6 @@
 #version 460
 #extension GL_EXT_nonuniform_qualifier : enable
+#include "lod_common.glsl"
 
 // Define the workgroup size
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
@@ -14,14 +15,6 @@ struct Transform{
     vec4 scale; // xyz = scale, w = padding
     vec4 rotation; // quaternion
     vec4 position;
-};
-
-struct MeshInfo {
-    uint indexCount;
-    uint firstIndex;
-    uint vertexCount;
-    int  vertexOffset;
-    vec4 boundingSphere; // xyz = local center, w = radius
 };
 
 struct Material{
@@ -42,7 +35,7 @@ struct Mesh {
     uint meshInfoId;
     uint valid;
     uint localTransformId;   // MeshTransform slot, 0 = identity
-    uint pad1;
+    uint flags;
     uint pad2;
     uint pad3;
 };
@@ -109,6 +102,14 @@ layout(set = 0, binding = 8) buffer DepthDrawCountBuffer {
     uint count;
 } depthDrawCount;
 
+layout(set = 0, binding = 9) uniform LodConfigBuffer {
+    LodConfigGpu lodConfig;
+};
+
+layout(set = 0, binding = 10) buffer MeshLodStateBuffer {
+    uint states[];
+} meshLodStates;
+
 // ------------------------------------------------------------------
 // Helper Functions
 // ------------------------------------------------------------------
@@ -162,24 +163,47 @@ void main() {
     vec3 worldCenter = (transform.model * local.model * vec4(meshInfo.boundingSphere.xyz, 1.0)).xyz;
     vec4 scale = transform.scale;
     vec4 localScale = local.scale;
-    float worldRadius = meshInfo.boundingSphere.w
-        * max(max(abs(scale.x), abs(scale.y)), abs(scale.z))
+    float worldScale = max(max(abs(scale.x), abs(scale.y)), abs(scale.z))
         * max(max(abs(localScale.x), abs(localScale.y)), abs(localScale.z));
+    float worldRadius = meshInfo.boundingSphere.w * worldScale;
 
     //Frustum Cull with World Sphere
     if (isVisible(vec4(worldCenter, worldRadius))) {
+        uint shaderIndex = mesh.pipelineId;
+        bool skipDepth = (indirectCapacities.capacity[shaderIndex] & NO_DEPTH_PREPASS_BIT) != 0u;
+
+        // Tier 1 GPU-driven SSE LOD selection with per-mesh hysteresis.
+        uint lod = 0u;
+        if ((mesh.flags & MESH_FLAG_NO_LOD) == 0u && !skipDepth) {
+            float distToSurface = max(0.0, length(worldCenter - camera.camPos.xyz) - worldRadius);
+            uint prevLod = meshLodStates.states[gID] & 0xFu;
+            lod = selectCameraLod(
+                meshInfo,
+                worldScale,
+                distToSurface,
+                camera.nearClip,
+                camera.projection[1][1],
+                camera.screenSize.y,
+                prevLod,
+                lodConfig
+            );
+        }
+        meshLodStates.states[gID] = (meshLodStates.states[gID] & ~0xFu) | (lod & 0xFu);
+
+        GeometryLodSlice slice = meshInfo.lods[lod];
+        if (slice.indexCount == 0u) {
+            return;
+        }
 
         // Every visible triangle mesh contributes to the depth prepass, regardless of pipeline.
         DrawIndexedIndirectCommand cmd;
-        cmd.indexCount    = meshInfo.indexCount;
-        cmd.instanceCount = 1;             
-        cmd.firstIndex    = meshInfo.firstIndex;
-        cmd.vertexOffset  = meshInfo.vertexOffset;
+        cmd.indexCount    = slice.indexCount;
+        cmd.instanceCount = 1;
+        cmd.firstIndex    = slice.firstIndex;
+        cmd.vertexOffset  = slice.vertexOffset;
         cmd.firstInstance = gID;           // Pass global ID to Vertex Shader (gl_InstanceIndex)
 
-        uint shaderIndex = mesh.pipelineId;
-
-        if ((indirectCapacities.capacity[shaderIndex] & NO_DEPTH_PREPASS_BIT) == 0u) {
+        if (!skipDepth) {
             uint depthCmdIndex = atomicAdd(depthDrawCount.count, 1);
             if (depthCmdIndex < indirectBufferDepth.commands.length()) {
                 indirectBufferDepth.commands[depthCmdIndex] = cmd;

@@ -2,6 +2,8 @@
 
 #include "Global.hpp"
 #include "Constant.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace Lu {
     namespace Core {
@@ -57,6 +59,96 @@ namespace Lu {
             }
         };
 
+        enum class LodQualityPreset : uint8_t {
+            Disabled = 0,
+            Low,
+            Medium,
+            High,
+            Ultra
+        };
+
+        constexpr uint32_t LOD_CONFIG_FLAG_DEBUG_COLORIZE = 1u << 0;
+        constexpr uint32_t LOD_CONFIG_FLAG_CROSS_FADE     = 1u << 1;
+        constexpr uint32_t LOD_CONFIG_FLAG_HYSTERESIS     = 1u << 2;
+
+        // GPU uniform layout mirrored in shader/lod_common.glsl (32 bytes, std140/std430).
+        struct LodConfigGpu {
+            float    pixelErrorThreshold{1.5f};
+            float    lodBiasScale{1.0f};             // exp2(lodBias): >1 coarser, <1 finer
+            float    hysteresisRatio{0.15f};
+            float    shadowTexelErrorThreshold{2.0f};
+            uint32_t maxLods{MAX_LOD_LEVELS};        // 1 = force LOD0
+            uint32_t flags{LOD_CONFIG_FLAG_HYSTERESIS};
+            float    crossFadeDuration{0.25f};
+            uint32_t forcedLod{0xFFFFFFFFu};         // 0xFFFFFFFF = automatic SSE; 0..3 = force specific LOD
+        };
+        static_assert(sizeof(LodConfigGpu) == 32);
+
+        struct LodConfig {
+            LodQualityPreset preset{LodQualityPreset::High};
+            float    pixelErrorThreshold{1.5f};
+            float    lodBias{0.0f};
+            float    hysteresisRatio{0.15f};
+            float    shadowTexelErrorThreshold{2.0f};
+            uint32_t maxLods{MAX_LOD_LEVELS};
+            bool     autoGenerateOnRegister{true};
+            bool     enableHysteresis{true};
+            bool     enableCrossFade{false};
+            bool     debugColorizeLods{false};
+            float    crossFadeDuration{0.25f};
+            uint32_t forcedLod{0xFFFFFFFFu};
+
+            bool enabled() const { return preset != LodQualityPreset::Disabled && maxLods > 1u; }
+
+            LodConfigGpu toGpu() const {
+                LodConfigGpu gpu{};
+                gpu.pixelErrorThreshold = pixelErrorThreshold;
+                gpu.lodBiasScale = std::exp2(lodBias);
+                gpu.hysteresisRatio = enableHysteresis ? hysteresisRatio : 0.0f;
+                gpu.shadowTexelErrorThreshold = shadowTexelErrorThreshold;
+                gpu.maxLods = (preset == LodQualityPreset::Disabled) ? 1u : std::clamp(maxLods, 1u, MAX_LOD_LEVELS);
+                gpu.flags = 0u;
+                if (debugColorizeLods) gpu.flags |= LOD_CONFIG_FLAG_DEBUG_COLORIZE;
+                if (enableCrossFade)   gpu.flags |= LOD_CONFIG_FLAG_CROSS_FADE;
+                if (enableHysteresis)  gpu.flags |= LOD_CONFIG_FLAG_HYSTERESIS;
+                gpu.crossFadeDuration = std::max(crossFadeDuration, 0.01f);
+                gpu.forcedLod = forcedLod;
+                return gpu;
+            }
+
+            static LodConfig FromPreset(LodQualityPreset p) {
+                LodConfig c{};
+                c.preset = p;
+                switch (p) {
+                    case LodQualityPreset::Disabled:
+                        c.maxLods = 1u;
+                        c.autoGenerateOnRegister = false;
+                        break;
+                    case LodQualityPreset::Low:
+                        c.pixelErrorThreshold = 4.0f;
+                        c.shadowTexelErrorThreshold = 4.0f;
+                        c.maxLods = MAX_LOD_LEVELS;
+                        break;
+                    case LodQualityPreset::Medium:
+                        c.pixelErrorThreshold = 2.5f;
+                        c.shadowTexelErrorThreshold = 3.0f;
+                        c.maxLods = MAX_LOD_LEVELS;
+                        break;
+                    case LodQualityPreset::High:
+                        c.pixelErrorThreshold = 1.5f;
+                        c.shadowTexelErrorThreshold = 2.0f;
+                        c.maxLods = MAX_LOD_LEVELS;
+                        break;
+                    case LodQualityPreset::Ultra:
+                        c.pixelErrorThreshold = 0.75f;
+                        c.shadowTexelErrorThreshold = 1.25f;
+                        c.maxLods = MAX_LOD_LEVELS;
+                        break;
+                }
+                return c;
+            }
+        };
+
         // Configurable per-RenderScene GPU buffer & descriptor pool capacities.
         // Allows the Loading RenderScene to use leaner VRAM budgets while still supporting
         // full 3D meshes, skinned characters, lights, OIT, and 2D/UI rendering.
@@ -93,6 +185,9 @@ namespace Lu {
             // Virtual Shadow Mapping configuration (Disabled in LoadingPreset = 0 MB VRAM)
             VsmConfig vsm{VsmConfig::FromPreset(VsmQualityPreset::High)};
 
+            // Tier 1 LOD configuration (Disabled in LoadingPreset)
+            LodConfig lod{LodConfig::FromPreset(LodQualityPreset::High)};
+
             static RenderSceneConfig GameDefault() {
                 return RenderSceneConfig{};
             }
@@ -123,6 +218,7 @@ namespace Lu {
                 cfg.maxCombinedImageSamplers = 16384;
                 cfg.maxStorageImages = 256;
                 cfg.vsm = VsmConfig::FromPreset(VsmQualityPreset::Disabled);
+                cfg.lod = LodConfig::FromPreset(LodQualityPreset::Disabled);
                 return cfg;
             }
         };

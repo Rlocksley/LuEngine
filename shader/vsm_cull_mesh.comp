@@ -1,5 +1,6 @@
 #version 460
 #include "vsm_common.glsl"
+#include "lod_common.glsl"
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -9,14 +10,6 @@ struct Transform {
     vec4 scale;
     vec4 rotation;
     vec4 position;
-};
-
-struct MeshInfo {
-    uint indexCount;
-    uint firstIndex;
-    uint vertexCount;
-    int  vertexOffset;
-    vec4 boundingSphere; // xyz = local center, w = radius
 };
 
 struct Material {
@@ -157,7 +150,7 @@ void main() {
     if (mesh.valid == 0u || (mesh.flags & MESH_FLAG_CAST_SHADOW) == 0u) return;
 
     MeshInfo info = meshInfos[mesh.meshInfoId];
-    if (info.indexCount == 0u) return;
+    if (info.lods[0].indexCount == 0u) return;
 
     Transform worldT = transforms[mesh.transformId];
     Transform localT = transforms[mesh.localTransformId];
@@ -235,10 +228,10 @@ void main() {
                     uint drawSlot = slotBase + localSlot;
 
                     DrawIndexedIndirectCommand cmd;
-                    cmd.indexCount = info.indexCount;
+                    cmd.indexCount = info.lods[0].indexCount;
                     cmd.instanceCount = 1u;
-                    cmd.firstIndex = info.firstIndex;
-                    cmd.vertexOffset = info.vertexOffset;
+                    cmd.firstIndex = info.lods[0].firstIndex;
+                    cmd.vertexOffset = info.lods[0].vertexOffset;
                     cmd.firstInstance = drawSlot;
                     staticIndirect[drawSlot] = cmd;
 
@@ -268,10 +261,10 @@ void main() {
                     uint drawSlot = slotBase + localSlot;
 
                     DrawIndexedIndirectCommand cmd;
-                    cmd.indexCount = info.indexCount;
+                    cmd.indexCount = info.lods[0].indexCount;
                     cmd.instanceCount = 1u;
-                    cmd.firstIndex = info.firstIndex;
-                    cmd.vertexOffset = info.vertexOffset;
+                    cmd.firstIndex = info.lods[0].firstIndex;
+                    cmd.vertexOffset = info.lods[0].vertexOffset;
                     cmd.firstInstance = drawSlot;
                     dynamicIndirect[drawSlot] = cmd;
 

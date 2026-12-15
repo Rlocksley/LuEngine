@@ -1,5 +1,6 @@
 #version 460
 #extension GL_EXT_nonuniform_qualifier : enable
+#include "lod_common.glsl"
 
 // One thread per Mesh2D slot. Visible meshes append ONE draw command to the indirect buffer of their pipeline
 // (same scheme as mesh_cull.comp, without depth prepass): firstInstance = slot of the Mesh2D, which the vertex
@@ -15,14 +16,6 @@ struct Transform2D{
     uint pad0;
     uint pad1;
     uint pad2;
-};
-
-struct GeometryInfo {
-    uint indexCount;
-    uint firstIndex;
-    uint vertexCount;
-    int  vertexOffset;
-    vec4 boundingSphere; // xy = local center, z = 0, w = radius (local pixels)
 };
 
 struct Mesh2D{
@@ -65,7 +58,7 @@ layout(set = 0, binding = 1) readonly buffer Transform2DBuffer {
 } transforms;
 
 layout(set = 0, binding = 2) readonly buffer GeometryInfoBuffer {
-    GeometryInfo infos[];
+    MeshInfo infos[];
 } geometryInfos;
 
 layout(set = 0, binding = 3) readonly buffer Mesh2DBuffer {
@@ -95,7 +88,7 @@ void main() {
         return;     // free slot
     }
 
-    GeometryInfo info = geometryInfos.infos[mesh.meshInfoId];
+    MeshInfo info = geometryInfos.infos[mesh.meshInfoId];
     Transform2D transform = transforms.transforms[mesh.transform2DId];
 
     // Bounding circle of the geometry in clip space against the clip rectangle [-1, 1]^2.
@@ -115,10 +108,10 @@ void main() {
     }
 
     DrawIndexedIndirectCommand cmd;
-    cmd.indexCount    = info.indexCount;
+    cmd.indexCount    = info.lods[0].indexCount;
     cmd.instanceCount = 1u;
-    cmd.firstIndex    = info.firstIndex;
-    cmd.vertexOffset  = info.vertexOffset;
+    cmd.firstIndex    = info.lods[0].firstIndex;
+    cmd.vertexOffset  = info.lods[0].vertexOffset;
     cmd.firstInstance = gID;           // slot of the Mesh2D = gl_InstanceIndex in the vertex shader
     indirectBuffers[nonuniformEXT(pipelineId)].commands[cmdIndex] = cmd;
 }

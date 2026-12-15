@@ -1,6 +1,7 @@
 #version 460
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
+#include "lod_common.glsl"
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -42,14 +43,6 @@ struct DrawIndexedIndirectCommand {
     uint firstInstance;
 };
 
-struct GeometryInfo {
-    uint indexCount;
-    uint firstIndex;
-    uint vertexCount;
-    int vertexOffset;
-    vec4 boundingSphere;
-};
-
 layout(set = 0, binding = 0, std430) readonly buffer MultiMeshInstanceBuffer {
     MultiMeshInstance values[];
 } instances;
@@ -67,7 +60,7 @@ layout(set = 0, binding = 3, std430) buffer DrawBuffer {
 } drawBuffers[];
 
 layout(set = 0, binding = 4, std430) readonly buffer GeometryInfoBuffer {
-    GeometryInfo values[];
+    MeshInfo values[];
 } geometryInfos;
 
 layout(push_constant) uniform TransferPushConstants {
@@ -96,15 +89,15 @@ void main() {
     }
 
     if (mesh.valid != 0u) {
-        GeometryInfo geometry = geometryInfos.values[mesh.meshInfoId];
+        MeshInfo geometry = geometryInfos.values[mesh.meshInfoId];
         if (mesh.computePipeId != INVALID_COMPUTE_PIPE) {
             uint groupsX = (mesh.size + 63u) / 64u;
             dispatchBuffers[nonuniformEXT(mesh.computePipeId)].commands[id] =
                 IndirectDispatch(id, mesh.size, pc.deltaTime, groupsX, 1u, 1u);
         }
         drawBuffers[nonuniformEXT(mesh.pipelineId)].commands[id] =
-            DrawIndexedIndirectCommand(geometry.indexCount, mesh.size,
-                geometry.firstIndex, geometry.vertexOffset, 0u);
+            DrawIndexedIndirectCommand(geometry.lods[0].indexCount, mesh.size,
+                geometry.lods[0].firstIndex, geometry.lods[0].vertexOffset, 0u);
     }
 
     multiMeshes.values[id] = mesh;

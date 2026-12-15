@@ -1,6 +1,7 @@
 #version 460
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #include "vsm_common.glsl"
+#include "lod_common.glsl"
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -10,14 +11,6 @@ struct Transform {
     vec4 scale;
     vec4 rotation;
     vec4 position;
-};
-
-struct MeshInfo {
-    uint indexCount;
-    uint firstIndex;
-    uint vertexCount;
-    int  vertexOffset;
-    vec4 boundingSphere;
 };
 
 struct MultiMesh {
@@ -145,7 +138,7 @@ void main() {
     if (mm.valid == 0u || (mm.valid & MULTIMESH_FLAG_NO_SHADOW) != 0u || mm.size == 0u || mm.format == 1u) return;
 
     MeshInfo info = meshInfos[mm.meshInfoId];
-    if (info.indexCount == 0u) return;
+    if (info.lods[0].indexCount == 0u) return;
 
     Transform parentT = transforms[mm.transformId];
     vec3 localCenter = (mm.cullSphere.w > 0.0) ? mm.cullSphere.xyz : info.boundingSphere.xyz;
@@ -231,10 +224,10 @@ void main() {
                     uint drawSlot = slotBase + localSlot;
 
                     DrawIndexedIndirectCommand cmd;
-                    cmd.indexCount = info.indexCount;
+                    cmd.indexCount = info.lods[0].indexCount;
                     cmd.instanceCount = 0u; // Populated by vsm_compact_multimesh.comp
-                    cmd.firstIndex = info.firstIndex;
-                    cmd.vertexOffset = info.vertexOffset;
+                    cmd.firstIndex = info.lods[0].firstIndex;
+                    cmd.vertexOffset = info.lods[0].vertexOffset;
                     cmd.firstInstance = 0u;
                     mmStaticIndirect[drawSlot] = cmd;
 
@@ -264,10 +257,10 @@ void main() {
                     uint drawSlot = slotBase + localSlot;
 
                     DrawIndexedIndirectCommand cmd;
-                    cmd.indexCount = info.indexCount;
+                    cmd.indexCount = info.lods[0].indexCount;
                     cmd.instanceCount = 0u; // Populated by vsm_compact_multimesh.comp
-                    cmd.firstIndex = info.firstIndex;
-                    cmd.vertexOffset = info.vertexOffset;
+                    cmd.firstIndex = info.lods[0].firstIndex;
+                    cmd.vertexOffset = info.lods[0].vertexOffset;
                     cmd.firstInstance = 0u;
                     mmDynamicIndirect[drawSlot] = cmd;
 

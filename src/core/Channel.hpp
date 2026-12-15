@@ -18,6 +18,8 @@
 #include "FontAtlas.hpp"
 #include "AnimationLibrary.hpp"
 #include "PipelineConfig.hpp"
+#include "LodBuilder.hpp"
+#include "RenderSceneConfig.hpp"
 
 namespace Lu{
 
@@ -225,6 +227,7 @@ namespace Lu{
             flecs::entity_t entity;
             std::vector<Vertex::Mesh> vertices;
             std::vector<uint32_t> indices;
+            std::vector<Core::GeometryLodSlice> lodSlices{};
         };
         struct UnregisterMeshGeometry { flecs::entity_t entity; };
 
@@ -239,8 +242,14 @@ namespace Lu{
             flecs::entity_t entity;
             std::vector<Vertex::Skeleton> vertices;
             std::vector<uint32_t> indices;
+            std::vector<Core::GeometryLodSlice> lodSlices{};
         };
         struct UnregisterSkeletonGeometry { flecs::entity_t entity; };
+
+        // Live runtime update of the RenderScene's Tier 1 LOD configuration.
+        struct UpdateLodConfig {
+            Core::LodConfig config;
+        };
 
         struct RegisterSkeletonAsset {
             flecs::entity_t entity;
@@ -311,6 +320,7 @@ namespace Lu{
             RegisterMultiMeshComputePipe, UnregisterMultiMeshComputePipe,
             RegisterMesh2DPipe, RegisterTransparentMesh2DPipe, UnregisterMesh2DPipe,
             RegisterFontPipe, UnregisterFontPipe,
+            UpdateLodConfig,
             LoadingBarrier>;
 
     }

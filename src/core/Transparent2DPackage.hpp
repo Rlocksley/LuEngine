@@ -187,10 +187,10 @@ namespace Lu{
                         const GeometryInfo& info = geometry.getGeometryInfo(m.meshInfoId);
 
                         VkDrawIndexedIndirectCommand cmd{};
-                        cmd.indexCount = info.indexCount;
+                        cmd.indexCount = info.lods[0].indexCount;
                         cmd.instanceCount = 1u;
-                        cmd.firstIndex = info.firstIndex;
-                        cmd.vertexOffset = info.vertexOffset;
+                        cmd.firstIndex = info.lods[0].firstIndex;
+                        cmd.vertexOffset = info.lods[0].vertexOffset;
                         cmd.firstInstance = item.entryIndex; // Mesh2D slot = gl_InstanceIndex
                         meshCmds[meshCount] = cmd;
 

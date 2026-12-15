@@ -1,5 +1,6 @@
 #version 460
 #extension GL_EXT_nonuniform_qualifier : enable
+#include "lod_common.glsl"
 
 // Define the workgroup size
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
@@ -14,14 +15,6 @@ struct Transform{
     vec4 scale; // xyz = scale, w = padding
     vec4 rotation; // quaternion
     vec4 position;
-};
-
-struct MeshInfo {
-    uint indexCount;
-    uint firstIndex;
-    uint vertexCount;
-    int  vertexOffset;
-    vec4 boundingSphere; // xyz = local center, w = radius
 };
 
 struct Material{
@@ -184,10 +177,10 @@ void main() {
 
         // Every visible mesh contributes to the depth prepass, regardless of pipeline.
         DrawIndexedIndirectCommand cmd;
-        cmd.indexCount    = meshInfo.indexCount;
+        cmd.indexCount    = meshInfo.lods[0].indexCount;
         cmd.instanceCount = 1;             
-        cmd.firstIndex    = meshInfo.firstIndex;
-        cmd.vertexOffset  = meshInfo.vertexOffset;
+        cmd.firstIndex    = meshInfo.lods[0].firstIndex;
+        cmd.vertexOffset  = meshInfo.lods[0].vertexOffset;
         cmd.firstInstance = gID;           // Pass global ID to Vertex Shader (gl_InstanceIndex)
 
         uint depthCmdIndex = atomicAdd(depthDrawCount.count, 1);

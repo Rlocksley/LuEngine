@@ -2,6 +2,7 @@
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #include "vsm_common.glsl"
+#include "lod_common.glsl"
 
 // Per-instance VSM page compaction for MultiMeshPackage (Full256 & Foliage48).
 // Dispatched with 1 workgroup per emitted (MultiMesh, virtualPage) draw via vkCmdDispatchIndirect.
@@ -29,14 +30,6 @@ struct Material {
     float metallic;
     uint emissionTextureId;
     uint pad0;
-};
-
-struct MeshInfo {
-    uint indexCount;
-    uint firstIndex;
-    uint vertexCount;
-    int  vertexOffset;
-    vec4 boundingSphere;
 };
 
 struct Full256Instance {

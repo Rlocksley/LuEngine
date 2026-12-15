@@ -51,6 +51,8 @@ Window.cpp
 Renderer.hpp
 Renderer.cpp
 RenderSceneConfig.hpp
+LodBuilder.hpp
+LodPackage.hpp
 RenderScene.hpp
 RenderScene.cpp
 PipelineConfig.hpp
@@ -103,4 +105,5 @@ target_link_libraries(lu_core PUBLIC
     flecs::flecs
     assimp::assimp  # The imported target for Assimp
     Freetype::Freetype  # glyph rasterization (FontPackage)
+    meshoptimizer::meshoptimizer  # automatic LOD generation (LodBuilder)
 )

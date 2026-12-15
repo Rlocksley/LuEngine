@@ -6,6 +6,8 @@
 #include "Command.hpp"
 #include "flecs.h"
 #include "Vertex.hpp"
+#include "LodBuilder.hpp"
+#include <algorithm>
 #include <optional>
 
 namespace Lu{
@@ -14,13 +16,19 @@ namespace Lu{
         
         using GeometryInfoId = uint32_t;
 
+        constexpr uint32_t GEOM_FLAG_LOCKED_LOD0  = 1u << 0;
+        constexpr uint32_t GEOM_FLAG_HAS_IMPOSTOR = 1u << 1; // Reserved for Tier 1+
+
+        // 96-byte GPU geometry descriptor mirrored in shader/lod_common.glsl (MeshInfo).
         struct GeometryInfo {
-            uint32_t indexCount;
-            uint32_t firstIndex;
-            uint32_t vertexCount;
-            int32_t  vertexOffset;
-            glm::vec4 boundingSphere; // xyz = local center, w = radius
+            glm::vec4 boundingSphere{0.0f};            // xyz = local center, w = radius
+            uint32_t  lodCount{1};                     // 1..MAX_LOD_LEVELS
+            uint32_t  vertexCount{0};                  // Shared vertex count
+            uint32_t  flags{0};                        // GEOM_FLAG_* (reserved for Tier 1+)
+            uint32_t  _pad0{0};                        // Reserved for Tier 1+
+            GeometryLodSlice lods[MAX_LOD_LEVELS]{};   // 4 * 16 B = 64 B
         };
+        static_assert(sizeof(GeometryInfo) == 96);
 
         template<typename Vertex>
         struct GeometryPackage  {
@@ -81,7 +89,8 @@ namespace Lu{
                 void addGeometry(
                     const flecs::entity_t& entity,
                         const std::vector<Vertex>& vertices,
-                        const std::vector<uint32_t>& indices){
+                        const std::vector<uint32_t>& indices,
+                        const std::vector<GeometryLodSlice>& lodSlices = {}){
                     LU_ASSERT(entityToGeometryInfoId.find(entity) == entityToGeometryInfoId.end(),
                         "GeometryPackage", "addGeometry", "Entity already has geometry.")
                     LU_ASSERT(!vertices.empty(), "GeometryPackage", "addGeometry", "Vertex list is empty.")
@@ -96,10 +105,31 @@ namespace Lu{
                         const GeometryInfoId infoId = infoBuffer.allocate();
 
                         GeometryInfo info{};
-                        info.indexCount = indexRange.size;
-                        info.firstIndex = indexRange.offset;
                         info.vertexCount = vertexRange.size;
-                        info.vertexOffset = static_cast<int32_t>(vertexRange.offset);
+                        const int32_t globalVertexOffset = static_cast<int32_t>(vertexRange.offset);
+                        if (lodSlices.empty()) {
+                            info.lodCount = 1u;
+                            info.lods[0] = GeometryLodSlice{
+                                indexRange.size,
+                                indexRange.offset,
+                                globalVertexOffset,
+                                0.0f
+                            };
+                        } else {
+                            const uint32_t count = std::min(static_cast<uint32_t>(lodSlices.size()), MAX_LOD_LEVELS);
+                            info.lodCount = std::max(1u, count);
+                            for (uint32_t i = 0; i < info.lodCount; ++i) {
+                                const GeometryLodSlice& src = lodSlices[i];
+                                LU_ASSERT(src.firstIndex + src.indexCount <= indexRange.size,
+                                    "GeometryPackage", "addGeometry", "LOD slice exceeds allocated index range.")
+                                info.lods[i] = GeometryLodSlice{
+                                    src.indexCount,
+                                    indexRange.offset + src.firstIndex,
+                                    globalVertexOffset,
+                                    src.error
+                                };
+                            }
+                        }
                         if constexpr (requires(const Vertex& vertex) { vertex.position; }) {
                             // position is a vec3 (3D vertices) or a vec2 (Vertex2D, z = 0)
                             const auto toVec3 = [](const auto& position) {
@@ -210,6 +240,12 @@ namespace Lu{
                 const GeometryInfo& getGeometryInfo(GeometryInfoId id) const {
                     LU_ASSERT(id < geometryInfos.size(), "GeometryPackage", "getGeometryInfo", "GeometryInfoId is out of range.")
                     return geometryInfos[id];
+                }
+
+                const GeometryLodSlice& getLodSlice(GeometryInfoId id, uint32_t lod) const {
+                    const GeometryInfo& info = getGeometryInfo(id);
+                    const uint32_t clamped = std::min(lod, info.lodCount > 0u ? info.lodCount - 1u : 0u);
+                    return info.lods[clamped];
                 }
 
                 const BufferGpuIndexed<GeometryInfo>& getGeometryInfoBuffer() const { return infoBuffer; }

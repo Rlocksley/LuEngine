@@ -8,6 +8,7 @@ namespace Lu{
     constexpr uint32_t MESH_FLAG_IS_STATIC       = 1u << 1;
     constexpr uint32_t MESH_FLAG_ALPHA_TESTED    = 1u << 2;
     constexpr uint32_t MESH_FLAG_TWO_SIDED_SHADOW = 1u << 3;
+    constexpr uint32_t MESH_FLAG_NO_LOD          = 1u << 4;
 
     struct Mesh {
         Material material{};

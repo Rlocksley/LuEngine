@@ -203,7 +203,7 @@ namespace Lu {
                     },
                     // ---- Resource Registration & Unregistration ----------------
                     [&](const EcsRequest::RegisterMeshGeometry& req) {
-                        p.meshGeometry.addGeometry(req.entity, req.vertices, req.indices);
+                        p.meshGeometry.addGeometry(req.entity, req.vertices, req.indices, req.lodSlices);
                     },
                     [&](const EcsRequest::UnregisterMeshGeometry& req) {
                         p.meshGeometry.removeGeometry(req.entity);
@@ -215,7 +215,7 @@ namespace Lu {
                         p.mesh2DGeometry.removeGeometry(req.entity);
                     },
                     [&](const EcsRequest::RegisterSkeletonGeometry& req) {
-                        p.skeletonGeometry.addGeometry(req.entity, req.vertices, req.indices);
+                        p.skeletonGeometry.addGeometry(req.entity, req.vertices, req.indices, req.lodSlices);
                     },
                     [&](const EcsRequest::UnregisterSkeletonGeometry& req) {
                         p.skeletonGeometry.removeGeometry(req.entity);
@@ -338,6 +338,9 @@ namespace Lu {
                     [&](const EcsRequest::UnregisterFontPipe& req) {
                         p.font.destroyFontPipe(req.entity, frameIndex, deletionQueue);
                     },
+                    [&](const EcsRequest::UpdateLodConfig& req) {
+                        p.lod.update(req.config);
+                    },
                     [&](const EcsRequest::LoadingBarrier& req) {
                         if (req.token > pendingBarrierToken) {
                             pendingBarrierToken = req.token;
@@ -429,6 +432,7 @@ namespace Lu {
             p.mesh2DGeometry.copy(frameIndex, cmd);
             p.texture.copy(frameIndex, cmd);
             p.camera.copy(frameIndex, cmd);
+            p.lod.copy(frameIndex, cmd);
             p.transform.copy(frameIndex, cmd);
             p.lights.copy(frameIndex, cmd);
             p.vsm.copy(frameIndex, cmd);
