@@ -1,5 +1,6 @@
 #version 460
 #extension GL_EXT_nonuniform_qualifier : require
+#include "lod_common.glsl"
 
 layout(location = 0) in vec3 inWorldNormal;
 layout(location = 1) in vec4 inColor;
@@ -85,6 +86,14 @@ layout(set = 0, binding = 5) readonly buffer MeshBuffer {
 } meshes;
 
 layout(set = 0, binding = 6) uniform sampler2D textureArray[];
+
+layout(set = 0, binding = 13) uniform LodConfigBuffer {
+    LodConfigGpu lodConfig;
+};
+
+layout(set = 0, binding = 14) readonly buffer SkeletonLodStateBuffer {
+    uint states[];
+} skeletonLodStates;
 
 #define TILE_WIDTH 16u
 #define TILE_HEIGHT 16u
@@ -202,5 +211,11 @@ void main() {
             textureArray[nonuniformEXT(material.emissionTextureId)], inTexCoord).rgb;
     }
     vec3 color = albedo * lighting + emission;
+    if ((lodConfig.flags & LOD_CONFIG_FLAG_DEBUG_COLORIZE) != 0u) {
+        uint activeLod = skeletonLodStates.states[inInstanceId] & 0xFu;
+        vec3 dbg = lodDebugColor(activeLod);
+        float luma = max(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.15);
+        color = mix(color, dbg * clamp(luma * 1.4, 0.25, 1.35), 0.75);
+    }
     outColor = vec4(color, surfaceColor.a);
 }

@@ -600,8 +600,22 @@ namespace Lu {
                 detail::correctTriangleWinding(vertices, indices);
 
                 const flecs::entity geometry = world.entity(geometryName.c_str());
+                Core::SkeletonLodChainCpu lodChain = Core::LodBuilder::buildSkeletonLods(vertices, indices);
+                if (lodChain.slices.size() > 1u) {
+                    std::ostringstream oss;
+                    oss << geometryName << " (" << lodChain.slices.size() << " LODs:";
+                    for (size_t li = 0; li < lodChain.slices.size(); ++li) {
+                        oss << " L" << li << "=" << (lodChain.slices[li].indexCount / 3u)
+                            << "t(e=" << lodChain.slices[li].error << ")";
+                    }
+                    oss << ")";
+                    LU_LOGI("ModelLoader", "SkeletonLOD", oss.str())
+                }
                 GetChannel(world).send(EcsRequest::RegisterSkeletonGeometry{
-                    geometry.id(), std::move(vertices), std::move(indices)
+                    geometry.id(),
+                    std::move(lodChain.vertices),
+                    std::move(lodChain.indices),
+                    std::move(lodChain.slices)
                 });
                 manifest.skeletonGeometries.push_back(geometry.id());
                 geometryOf[meshIndex] = geometry;

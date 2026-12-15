@@ -132,7 +132,7 @@ namespace Lu {
                           cfg.maxVerticesPerSkeletonMesh,
                           cfg.maxIndicesPerSkeletonMesh,
                           cfg.maxSkeletonMeshInfos),
-                      skeleton(camera, lights, transform, texture, skeletonGeometry, vsm),
+                      skeleton(camera, lights, transform, texture, skeletonGeometry, vsm, lod),
                       camera2D(),
                       transform2D(),
                       clip2D(),
