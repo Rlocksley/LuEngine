@@ -9,7 +9,6 @@ layout(location = 1) in vec4 inColor;
 layout(location = 2) in vec2 inTexCoord;
 layout(location = 3) flat in uint inInstanceId;
 layout(location = 4) in vec3 inWorldPos;
-layout(location = 5) flat in float inLodFade;
 
 layout(location = 0) out vec4 outColor;
 
@@ -335,9 +334,6 @@ vec3 applyNormalMap(vec3 surfaceNormal, vec2 texCoord, uint normalTextureId) {
 }
 
 void main() {
-    if (lodShouldDiscardCrossFade(gl_FragCoord.xy, inLodFade)) {
-        discard;
-    }
     Material material = meshes.meshes[inInstanceId].material;
 
     vec4 surfaceColor = vec4(inColor.rgb, inColor.a) * material.albedo;
@@ -421,8 +417,7 @@ void main() {
     color = applyAerialPerspective(color, inWorldPos, camera.camPos.xyz, sunDir, sunColor, 48.0, 260.0);
     vec3 mapped = atmoTonemapACES(color);
     if ((lodConfig.flags & LOD_CONFIG_FLAG_DEBUG_COLORIZE) != 0u) {
-        uint st = meshLodStates.states[inInstanceId];
-        uint activeLod = (inLodFade < 0.0) ? ((st >> 4) & 0xFu) : (st & 0xFu);
+        uint activeLod = meshLodStates.states[inInstanceId] & 0xFu;
         vec3 dbg = lodDebugColor(activeLod);
         float luma = max(dot(mapped, vec3(0.2126, 0.7152, 0.0722)), 0.15);
         mapped = mix(mapped, dbg * clamp(luma * 1.4, 0.25, 1.35), 0.75);

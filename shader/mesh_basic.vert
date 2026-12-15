@@ -1,5 +1,4 @@
 #version 460
-#include "lod_common.glsl"
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
@@ -11,7 +10,6 @@ layout(location = 1) out vec4 outColor;
 layout(location = 2) out vec2 outTexCoord;
 layout(location = 3) flat out uint outInstanceId;
 layout(location = 4) out vec3 outWorldPos;
-layout(location = 5) flat out float outLodFade;
 
 struct Transform {
     mat4 model;
@@ -69,10 +67,7 @@ layout(set = 0, binding = 5) readonly buffer MeshBuffer {
 
 
 void main() {
-    uint meshId = lodUnpackMeshId(gl_InstanceIndex);
-    outLodFade = lodUnpackSignedFade(gl_InstanceIndex);
-
-    Mesh mesh = meshes.meshes[meshId];
+    Mesh mesh = meshes.meshes[gl_InstanceIndex];
     Transform transform = transforms.transforms[mesh.transformId];
     Transform local = transforms.transforms[mesh.localTransformId];   // MeshTransform (slot 0 = identity)
     mat4 model = transform.model * local.model;
@@ -84,6 +79,6 @@ void main() {
     outWorldNormal = normalize((normalMatrix * vec4(inNormal, 0.0)).xyz);
     outColor = inColor;
     outTexCoord = inTexCoord;
-    outInstanceId = meshId;
+    outInstanceId = gl_InstanceIndex;
     outWorldPos = worldPos.xyz;
 }

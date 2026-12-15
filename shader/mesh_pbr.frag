@@ -8,7 +8,6 @@ layout(location = 1) in vec4 inColor;
 layout(location = 2) in vec2 inTexCoord;
 layout(location = 3) flat in uint inInstanceId;
 layout(location = 4) in vec3 inWorldPos;
-layout(location = 5) flat in float inLodFade;
 
 layout(location = 0) out vec4 outColor;
 
@@ -350,9 +349,6 @@ vec3 applyNormalMap(vec3 surfaceNormal, vec2 texCoord, uint normalTextureId) {
 }
 
 void main() {
-    if (lodShouldDiscardCrossFade(gl_FragCoord.xy, inLodFade)) {
-        discard;
-    }
     Material material = meshes.meshes[inInstanceId].material;
     vec3 normal = normalize(inWorldNormal);
     if (material.textureIds.y != 0xffffffffu) {
@@ -414,8 +410,7 @@ void main() {
     }
 
     if ((lodConfig.flags & LOD_CONFIG_FLAG_DEBUG_COLORIZE) != 0u) {
-        uint st = meshLodStates.states[inInstanceId];
-        uint activeLod = (inLodFade < 0.0) ? ((st >> 4) & 0xFu) : (st & 0xFu);
+        uint activeLod = meshLodStates.states[inInstanceId] & 0xFu;
         vec3 dbg = lodDebugColor(activeLod);
         // Preserve lighting contrast while clearly indicating active LOD (Green/Yellow/Orange/Red)
         float luma = max(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.15);
