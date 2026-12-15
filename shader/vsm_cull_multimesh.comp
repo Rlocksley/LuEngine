@@ -94,6 +94,10 @@ layout(set = 0, binding = 13) readonly buffer MultiMeshVsmPipeMapBuffer {
     uint pipeToVsmSlot[];
 };
 
+layout(set = 0, binding = 14) uniform LodConfigBuffer {
+    LodConfigGpu lodConfig;
+};
+
 bool sphereInFrustum(vec4 sphere, VsmProjectionData proj) {
     int planeCount = (proj.meta.y == 2u) ? 5 : 6;
     for (int i = 0; i < planeCount; ++i) {
@@ -148,7 +152,8 @@ void main() {
     float sx = length(parentT.model[0].xyz);
     float sy = length(parentT.model[1].xyz);
     float sz = length(parentT.model[2].xyz);
-    float worldRadius = localRadius * max(sx, max(sy, sz));
+    float worldScale = max(sx, max(sy, sz));
+    float worldRadius = localRadius * worldScale;
     vec4 worldSphere = vec4(worldCenter, worldRadius);
 
     // Static Full256 props route to Static Pool; animated Foliage48 & CpuDynamic/GpuCompute route to Dynamic Pool
@@ -206,6 +211,15 @@ void main() {
 
         if (!hzbAnyFlag(proj.meta.w, minP, maxP, requiredFlag)) continue;
 
+        float effectiveTexelWorldSize = proj.shadowParams.w;
+        if (proj.meta.y != 2u) {
+            float distToLight = max(length(worldCenter - proj.lightPosAndMaxDist.xyz) - worldRadius, 0.1);
+            effectiveTexelWorldSize = (2.0 * distToLight) / max(abs(proj.proj[1][1]) * float(dim * vsmConfig.pageSize), 1.0);
+        }
+        uint shadowLod = selectShadowLod(info, worldScale, effectiveTexelWorldSize, lodConfig);
+        GeometryLodSlice slice = info.lods[shadowLod];
+        if (slice.indexCount == 0u) continue;
+
         for (uint py = minP.y; py <= maxP.y; ++py) {
             for (uint px = minP.x; px <= maxP.x; ++px) {
                 uvec2 tPage = vsmToroidalPage(uvec2(px, py), proj.pageOffsetFlags.xy, dim);
@@ -224,10 +238,10 @@ void main() {
                     uint drawSlot = slotBase + localSlot;
 
                     DrawIndexedIndirectCommand cmd;
-                    cmd.indexCount = info.lods[0].indexCount;
+                    cmd.indexCount = slice.indexCount;
                     cmd.instanceCount = 0u; // Populated by vsm_compact_multimesh.comp
-                    cmd.firstIndex = info.lods[0].firstIndex;
-                    cmd.vertexOffset = info.lods[0].vertexOffset;
+                    cmd.firstIndex = slice.firstIndex;
+                    cmd.vertexOffset = slice.vertexOffset;
                     cmd.firstInstance = 0u;
                     mmStaticIndirect[drawSlot] = cmd;
 
@@ -257,10 +271,10 @@ void main() {
                     uint drawSlot = slotBase + localSlot;
 
                     DrawIndexedIndirectCommand cmd;
-                    cmd.indexCount = info.lods[0].indexCount;
+                    cmd.indexCount = slice.indexCount;
                     cmd.instanceCount = 0u; // Populated by vsm_compact_multimesh.comp
-                    cmd.firstIndex = info.lods[0].firstIndex;
-                    cmd.vertexOffset = info.lods[0].vertexOffset;
+                    cmd.firstIndex = slice.firstIndex;
+                    cmd.vertexOffset = slice.vertexOffset;
                     cmd.firstInstance = 0u;
                     mmDynamicIndirect[drawSlot] = cmd;
 

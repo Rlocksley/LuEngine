@@ -103,6 +103,10 @@ layout(set = 0, binding = 13) readonly buffer MeshVsmPipeMapBuffer {
     uint pipeToVsmSlot[];
 };
 
+layout(set = 0, binding = 14) uniform LodConfigBuffer {
+    LodConfigGpu lodConfig;
+};
+
 bool sphereInFrustum(vec4 sphere, VsmProjectionData proj) {
     // Skip plane 5 (near plane) for directional lights because hardware depthClamp pancakes near occluders
     int planeCount = (proj.meta.y == 2u) ? 5 : 6;
@@ -161,7 +165,8 @@ void main() {
     float sx = length(fullModel[0].xyz);
     float sy = length(fullModel[1].xyz);
     float sz = length(fullModel[2].xyz);
-    float worldRadius = info.boundingSphere.w * max(sx, max(sy, sz));
+    float worldScale = max(sx, max(sy, sz));
+    float worldRadius = info.boundingSphere.w * worldScale;
     vec4 worldSphere = vec4(worldCenter, worldRadius);
 
     bool isStatic = (mesh.flags & MESH_FLAG_IS_STATIC) != 0u;
@@ -210,6 +215,20 @@ void main() {
 
         if (!hzbAnyFlag(proj.meta.w, minP, maxP, requiredFlag)) continue;
 
+        // Independent VSM Shadow LOD selection driven by this map's world-space texel size
+        // (camera-position invariant so static VSM physical pages stay 100% cached).
+        uint shadowLod = 0u;
+        if ((mesh.flags & MESH_FLAG_NO_LOD) == 0u) {
+            float effectiveTexelWorldSize = proj.shadowParams.w;
+            if (proj.meta.y != 2u) {
+                float distToLight = max(length(worldCenter - proj.lightPosAndMaxDist.xyz) - worldRadius, 0.1);
+                effectiveTexelWorldSize = (2.0 * distToLight) / max(abs(proj.proj[1][1]) * float(dim * vsmConfig.pageSize), 1.0);
+            }
+            shadowLod = selectShadowLod(info, worldScale, effectiveTexelWorldSize, lodConfig);
+        }
+        GeometryLodSlice slice = info.lods[shadowLod];
+        if (slice.indexCount == 0u) continue;
+
         // Emit one indirect draw per overlapped dirty/requested page (toroidal pageTable slot)
         for (uint py = minP.y; py <= maxP.y; ++py) {
             for (uint px = minP.x; px <= maxP.x; ++px) {
@@ -228,10 +247,10 @@ void main() {
                     uint drawSlot = slotBase + localSlot;
 
                     DrawIndexedIndirectCommand cmd;
-                    cmd.indexCount = info.lods[0].indexCount;
+                    cmd.indexCount = slice.indexCount;
                     cmd.instanceCount = 1u;
-                    cmd.firstIndex = info.lods[0].firstIndex;
-                    cmd.vertexOffset = info.lods[0].vertexOffset;
+                    cmd.firstIndex = slice.firstIndex;
+                    cmd.vertexOffset = slice.vertexOffset;
                     cmd.firstInstance = drawSlot;
                     staticIndirect[drawSlot] = cmd;
 
@@ -261,10 +280,10 @@ void main() {
                     uint drawSlot = slotBase + localSlot;
 
                     DrawIndexedIndirectCommand cmd;
-                    cmd.indexCount = info.lods[0].indexCount;
+                    cmd.indexCount = slice.indexCount;
                     cmd.instanceCount = 1u;
-                    cmd.firstIndex = info.lods[0].firstIndex;
-                    cmd.vertexOffset = info.lods[0].vertexOffset;
+                    cmd.firstIndex = slice.firstIndex;
+                    cmd.vertexOffset = slice.vertexOffset;
                     cmd.firstInstance = drawSlot;
                     dynamicIndirect[drawSlot] = cmd;
 

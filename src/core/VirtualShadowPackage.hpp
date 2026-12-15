@@ -13,6 +13,7 @@
 #include "TransformPackage.hpp"
 #include "LightPackage.hpp"
 #include "GeometryPackage.hpp"
+#include "LodPackage.hpp"
 #include "DepthMaps.hpp"
 #include "Vertex.hpp"
 #include "flecs.h"
@@ -167,7 +168,8 @@ namespace Lu {
                 const CameraPackage& camera,
                 const LightPackage& lights,
                 const TransformPackage& transforms,
-                const GeometryPackage<Vertex::Mesh>& meshGeometry);
+                const GeometryPackage<Vertex::Mesh>& meshGeometry,
+                const LodPackage& lod);
             ~VirtualShadowPackage();
 
             VirtualShadowPackage(const VirtualShadowPackage&) = delete;
@@ -368,6 +370,7 @@ namespace Lu {
             // Cached references for deferred binding
             const TransformPackage* transformRef{nullptr};
             const GeometryPackage<Vertex::Mesh>* meshGeometryRef{nullptr};
+            const LodPackage* lodRef{nullptr};
 
             // Compute Pipelines (Phases 4, 5, 6, 9)
             DescriptorSet invalidateDescrSet{};

@@ -105,7 +105,8 @@ namespace Lu {
             const CameraPackage& camera,
             const LightPackage& lights,
             const TransformPackage& transforms,
-            const GeometryPackage<Vertex::Mesh>& meshGeometry)
+            const GeometryPackage<Vertex::Mesh>& meshGeometry,
+            const LodPackage& lod)
             : config(vsmConfig),
               slotOccupied(vsmConfig.enabled() ? vsmConfig.maxVirtualMaps : 0u, false),
               configBuffer(1, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT),
@@ -196,7 +197,8 @@ namespace Lu {
                   nullptr, 1u),
               telemetryReadback(makeTelemetryReadbacks(std::make_index_sequence<MAX_FRAMES_IN_FLIGHT>{})),
               transformRef(&transforms),
-              meshGeometryRef(&meshGeometry)
+              meshGeometryRef(&meshGeometry),
+              lodRef(&lod)
         {
             createSamplers();
             createAtlases();
@@ -565,6 +567,7 @@ namespace Lu {
                 .addStorageBuffer(11, dynamicCopyList, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(12, countersBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(13, meshPipeMapBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addUniformBuffer(14, lodRef->getConfigBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
                 .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t))
                 .build();
 
@@ -631,6 +634,7 @@ namespace Lu {
                 .addStorageBuffer(10, dynamicCopyList, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(11, countersBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(12, skeletonPipeMapBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addUniformBuffer(13, lodRef->getConfigBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
                 .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t))
                 .build();
 
@@ -689,6 +693,7 @@ namespace Lu {
                 .addStorageBuffer(11, dynamicCopyList, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(12, countersBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(13, multiMeshPipeMapBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addUniformBuffer(14, lodRef->getConfigBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
                 .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t))
                 .build();
 

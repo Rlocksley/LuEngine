@@ -111,7 +111,7 @@ uint selectShadowLod(
     LodConfigGpu cfg)
 {
     uint availLods = min(info.lodCount, min(cfg.maxLods, MAX_LOD_LEVELS));
-    if (availLods <= 1u || (info.flags & GEOM_FLAG_LOCKED_LOD0) != 0u) {
+    if (availLods <= 1u || (info.flags & GEOM_FLAG_LOCKED_LOD0) != 0u || cfg.shadowTexelErrorThreshold <= 0.0) {
         return 0u;
     }
 

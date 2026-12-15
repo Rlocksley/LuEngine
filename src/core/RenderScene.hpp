@@ -121,7 +121,7 @@ namespace Lu {
                           cfg.maxIndicesPerMesh,
                           cfg.maxMeshInfos),
                       lod(cfg.lod),
-                      vsm(cfg.vsm, camera, lights, transform, meshGeometry),
+                      vsm(cfg.vsm, camera, lights, transform, meshGeometry, lod),
                       texture(),
                       noise3D(),
                       mesh(camera, lights, transform, texture, meshGeometry, vsm, lod),
