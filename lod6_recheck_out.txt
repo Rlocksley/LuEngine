@@ -1,0 +1,46 @@
+Info@LU: Window :: created :: 
+VK_LAYER_NV_optimus
+VK_LAYER_NV_present
+VK_LAYER_LUNARG_api_dump
+VK_LAYER_LUNARG_gfxreconstruct
+VK_LAYER_KHRONOS_synchronization2
+VK_LAYER_KHRONOS_validation
+windows_get_device_registry_files: GUID for 2 is not SoftwareComponent skipping
+windows_get_device_registry_files: GUID for 3 is not SoftwareComponent skipping
+Searching for ICD drivers named .\nvoglv64.dll
+Loading layer library C:\VulkanSDK\1.4.357.0\Bin\.\VkLayer_khronos_validation.dll
+Loading layer library C:\Windows\System32\DriverStore\FileRepository\nvmd.inf_amd64_ffd9a18b05442e28\.\nvoglv64.dll
+Loading layer library C:\Windows\System32\DriverStore\FileRepository\nvmd.inf_amd64_ffd9a18b05442e28\.\nvoglv64.dll
+Info@LU: VkInstance :: created :: 
+Info@LU: VkDebugUtilsMessengerEXT :: created :: 
+Info@LU: VkSurfaceKHR :: created :: 
+Info@LU: PhysicalDevice :: NVIDIA GeForce RTX 2060 SUPER :: picked
+Info@LU: Device :: created :: 
+Info@LU: Queue :: got :: 
+Info@LU: Allocator :: created :: 
+Info@LU: DescriptorPool :: created :: 
+Info@LU: Swapchain :: created :: 
+Info@LU: Framebuffers :: created :: 
+Info@LU: DepthMaps :: created :: 
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerGeometry_Cube.063-0_0 (4 LODs: L0=2086t(e=0) L1=1042t(e=0.000995098) L2=522t(e=0.0031125) L3=250t(e=0.00673324))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerGeometry_Cube.063-1_1 (4 LODs: L0=980t(e=0) L1=490t(e=0.00440187) L2=244t(e=0.0100607) L3=118t(e=0.0157924))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerGeometry_Cube.063-2_2 (4 LODs: L0=462t(e=0) L1=230t(e=0.00259096) L2=115t(e=0.0060729) L3=55t(e=0.0163694))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerGeometry_Cube.052-0_3 (4 LODs: L0=328t(e=0) L1=164t(e=0.00431088) L2=82t(e=0.00859974) L3=39t(e=0.0197662))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerGeometry_Cube.039-0_5 (4 LODs: L0=448t(e=0) L1=223t(e=0.00391382) L2=112t(e=0.0091999) L3=54t(e=0.016214))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerGeometry_Cube.039-2_7 (4 LODs: L0=3124t(e=0) L1=1562t(e=0.00280078) L2=780t(e=0.00742816) L3=371t(e=0.0127688))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerGeometry_Cube.020-0_9 (4 LODs: L0=718t(e=0) L1=358t(e=0.00615924) L2=180t(e=0.0110866) L3=86t(e=0.0194885))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerGeometry_Plane-0_11 (4 LODs: L0=320t(e=0) L1=160t(e=0.00638302) L2=80t(e=0.0121742) L3=38t(e=0.0280531))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerGeometry_Plane-1_12 (4 LODs: L0=966t(e=0) L1=483t(e=0.00371493) L2=242t(e=0.0102825) L3=111t(e=0.0168788))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerGeometry_Plane-2_13 (4 LODs: L0=400t(e=0) L1=200t(e=0.00226167) L2=72t(e=0.00337423) L3=40t(e=0.00347423))
+
+=== LuEngine Tier 1 LOD (Phase 6: VSM Independent Shadow LODs) Visual Demo ===
+Combines static Meshes, animated Skeletons, and chunked MultiMeshes casting into
+6 Directional VSM Clipmaps + 2 Local SpotLights.
+Controls (WASD + Mouse to fly):
+  [1] Toggle All LODs On/Off (maxLods 4 vs 1)
+  [2] Toggle VSM Shadow LODs ONLY (shadowTexelErrorThreshold 2.0 vs 0.0 [LOD0 shadows])
+  [3] Cycle VSM Debug Overlay (Off -> CacheStatus -> ClipmapHeatmap -> PageGrid)
+  [4] Toggle Camera LOD Debug Colors (Green=0, Yellow=1, Orange=2, Red=3)
+  [5]/[6] Decrease / Increase shadowTexelErrorThreshold
+
+FPS | ECS: 0 | Renderer: 683.963

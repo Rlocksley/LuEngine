@@ -31,6 +31,8 @@ namespace Lu{
             SlotBuffer<Mesh> meshBuffer;
             BufferGpu<VkDrawIndexedIndirectCommand> indirectBufferDepth;
             BufferGpu<uint32_t> depthCountBuffer;
+            BufferGpu<VkDrawIndexedIndirectCommand> indirectBufferDepthFade;
+            BufferGpu<uint32_t> depthFadeCountBuffer;
             std::array<std::shared_ptr<IBufferResource>, MAX_MESH_PIPELINES> indirectBufferArray;
             BufferGpu<uint32_t> drawCountBuffer;
             BufferGpuIndexed<uint32_t> capacityBuffer;
@@ -42,6 +44,7 @@ namespace Lu{
             ComputePipeline cullPipe;
             DescriptorSet depthDescrSet;
             GraphicsPipeline<Vertex::Mesh> depthPipe;
+            GraphicsPipeline<Vertex::Mesh> depthFadePipe;
             DescriptorSet meshDescrSet;
             uint32_t pipeArraySize{0};
             std::vector<uint32_t> freePipeIds;
@@ -76,10 +79,12 @@ namespace Lu{
             meshBuffer(MAX_MESHES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
             indirectBufferDepth(MAX_MESHES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
             depthCountBuffer(1, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
+            indirectBufferDepthFade(MAX_MESHES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
+            depthFadeCountBuffer(1, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
             indirectBufferArray(initIndirectBufferArray()),
             drawCountBuffer(MAX_MESH_PIPELINES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
             capacityBuffer(MAX_MESH_PIPELINES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
-            meshLodStateBuffer(MAX_MESHES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
+            meshLodStateBuffer(MAX_MESHES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, nullptr, 1u),
             command()
         {
             command.begin();
@@ -91,14 +96,15 @@ namespace Lu{
                     VK_WHOLE_SIZE,
                     0
                 );
-                vkCmdFillBuffer(
-                    command.vkCommandBuffer,
-                    meshLodStateBuffer.getVkBuffer(frameIndex),
-                    0,
-                    VK_WHOLE_SIZE,
-                    0
-                );
             }
+            // Persistent LOD state: fade16 = 0xFFFF (done/not transitioning), curLod = 0, prevLod = 0.
+            vkCmdFillBuffer(
+                command.vkCommandBuffer,
+                meshLodStateBuffer.getVkBuffer(0),
+                0,
+                VK_WHOLE_SIZE,
+                0x00FFFF00u
+            );
             recordBarrier(
                 command.vkCommandBuffer,
                 VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -164,6 +170,8 @@ namespace Lu{
             .addStorageBuffer(8, depthCountBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
             .addUniformBuffer(9, lod.getConfigBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
             .addStorageBuffer(10, meshLodStateBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+            .addStorageBuffer(11, indirectBufferDepthFade, VK_SHADER_STAGE_COMPUTE_BIT)
+            .addStorageBuffer(12, depthFadeCountBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
             .build();
 
             cullPipe.create(
@@ -187,6 +195,19 @@ namespace Lu{
                 true/*depthVertexMode*/,
                 InternalGraphicsPipelineConfig{
                     .vertexShader = "shader/mesh_depth.vert.spv",
+                    .sampleCount = VK_SAMPLE_COUNT_1_BIT,
+                    .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+                    .hasColorAttachments = false,
+                    .depthAttachmentFormat = depthVkFormat
+                }
+            );
+
+            depthFadePipe.create(
+                depthDescrSet.getVkPipelineLayout(),
+                true/*depthVertexMode*/,
+                InternalGraphicsPipelineConfig{
+                    .vertexShader = "shader/mesh_depth_fade.vert.spv",
+                    .fragmentShader = "shader/mesh_depth_fade.frag.spv",
                     .sampleCount = VK_SAMPLE_COUNT_1_BIT,
                     .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
                     .hasColorAttachments = false,
@@ -424,6 +445,22 @@ namespace Lu{
                 meshBuffer.size(),
                 sizeof(VkDrawIndexedIndirectCommand)
             );
+
+            // Phase 7: Dithered depth prepass for the small subset of meshes actively cross-fading.
+            vkCmdBindPipeline(
+                command.vkCommandBuffer,
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                depthFadePipe.getVkPipeline()
+            );
+            vkCmdDrawIndexedIndirectCount(
+                command.vkCommandBuffer,
+                indirectBufferDepthFade.getVkBuffer(frameIndex),
+                0,
+                depthFadeCountBuffer.getVkBuffer(frameIndex),
+                0,
+                meshBuffer.size(),
+                sizeof(VkDrawIndexedIndirectCommand)
+            );
         }
 
         bool hasTransparentPipelines() const { return hasTransparentPipes; }
@@ -593,6 +630,13 @@ namespace Lu{
             vkCmdFillBuffer(
                 cmd.vkCommandBuffer,
                 depthCountBuffer.getVkBuffer(frameIndex),
+                0,
+                VK_WHOLE_SIZE,
+                0
+            );
+            vkCmdFillBuffer(
+                cmd.vkCommandBuffer,
+                depthFadeCountBuffer.getVkBuffer(frameIndex),
                 0,
                 VK_WHOLE_SIZE,
                 0

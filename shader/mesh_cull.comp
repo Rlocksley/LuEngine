@@ -110,6 +110,14 @@ layout(set = 0, binding = 10) buffer MeshLodStateBuffer {
     uint states[];
 } meshLodStates;
 
+layout(set = 0, binding = 11) writeonly buffer DepthFadeIndirectDrawCommandBuffer {
+    DrawIndexedIndirectCommand commands[];
+} indirectBufferDepthFade;
+
+layout(set = 0, binding = 12) buffer DepthFadeDrawCountBuffer {
+    uint count;
+} depthFadeDrawCount;
+
 // ------------------------------------------------------------------
 // Helper Functions
 // ------------------------------------------------------------------
@@ -172,51 +180,122 @@ void main() {
         uint shaderIndex = mesh.pipelineId;
         bool skipDepth = (indirectCapacities.capacity[shaderIndex] & NO_DEPTH_PREPASS_BIT) != 0u;
 
+        // Unpack persistent LOD state: bits 0..3 = curLod, bits 4..7 = prevLod, bits 8..23 = fade16 (0..65535).
+        uint state = meshLodStates.states[gID];
+        uint curLod = state & 0xFu;
+        uint prevLod = (state >> 4) & 0xFu;
+        uint fade16 = (state >> 8) & 0xFFFFu;
+
         // Tier 1 GPU-driven SSE LOD selection with per-mesh hysteresis.
-        uint lod = 0u;
+        uint targetLod = 0u;
         if ((mesh.flags & MESH_FLAG_NO_LOD) == 0u && !skipDepth) {
             float distToSurface = max(0.0, length(worldCenter - camera.camPos.xyz) - worldRadius);
-            uint prevLod = meshLodStates.states[gID] & 0xFu;
-            lod = selectCameraLod(
+            targetLod = selectCameraLod(
                 meshInfo,
                 worldScale,
                 distToSurface,
                 camera.nearClip,
                 camera.projection[1][1],
                 camera.screenSize.y,
-                prevLod,
+                curLod,
                 lodConfig
             );
         }
-        meshLodStates.states[gID] = (meshLodStates.states[gID] & ~0xFu) | (lod & 0xFu);
 
-        GeometryLodSlice slice = meshInfo.lods[lod];
-        if (slice.indexCount == 0u) {
-            return;
-        }
+        bool crossFadeEnabled = ((lodConfig.flags & LOD_CONFIG_FLAG_CROSS_FADE) != 0u)
+            && !skipDepth
+            && ((mesh.flags & MESH_FLAG_NO_LOD) == 0u);
 
-        // Every visible triangle mesh contributes to the depth prepass, regardless of pipeline.
-        DrawIndexedIndirectCommand cmd;
-        cmd.indexCount    = slice.indexCount;
-        cmd.instanceCount = 1;
-        cmd.firstIndex    = slice.firstIndex;
-        cmd.vertexOffset  = slice.vertexOffset;
-        cmd.firstInstance = gID;           // Pass global ID to Vertex Shader (gl_InstanceIndex)
-
-        if (!skipDepth) {
-            uint depthCmdIndex = atomicAdd(depthDrawCount.count, 1);
-            if (depthCmdIndex < indirectBufferDepth.commands.length()) {
-                indirectBufferDepth.commands[depthCmdIndex] = cmd;
+        if (!crossFadeEnabled) {
+            curLod = targetLod;
+            prevLod = targetLod;
+            fade16 = 0xFFFFu;
+        } else {
+            if (targetLod != curLod) {
+                // Start a new smooth cross-fade from curLod -> targetLod.
+                prevLod = curLod;
+                curLod = targetLod;
+                fade16 = 256u; // Non-zero start (~0.4%) so fadeCode >= 1 immediately
+            } else if (fade16 < 0xFFFFu) {
+                float dt = clamp(camera.deltaTime, 0.0, 0.1);
+                float dur = max(lodConfig.crossFadeDuration, 0.01);
+                uint step16 = max(1u, uint(round((dt / dur) * 65535.0)));
+                fade16 = min(0xFFFFu, fade16 + step16);
+                if (fade16 >= 0xFFFFu) {
+                    prevLod = curLod;
+                }
             }
         }
 
-        uint cmdIndex = 0;
-        if (!tryReserveCommandSlot(shaderIndex, cmdIndex)) {
-            return;
-        }
+        meshLodStates.states[gID] = (curLod & 0xFu) | ((prevLod & 0xFu) << 4) | ((fade16 & 0xFFFFu) << 8);
 
-        // 9. Write to the specific Indirect Buffer
-        // We use the nonuniform index here to select the correct buffer from the array.
-        indirectBuffers[nonuniformEXT(shaderIndex)].commands[cmdIndex] = cmd;
+        bool isTransitioning = crossFadeEnabled && (fade16 < 0xFFFFu) && (curLod != prevLod);
+        if (!isTransitioning) {
+            GeometryLodSlice slice = meshInfo.lods[curLod];
+            if (slice.indexCount == 0u) {
+                return;
+            }
+
+            DrawIndexedIndirectCommand cmd;
+            cmd.indexCount    = slice.indexCount;
+            cmd.instanceCount = 1u;
+            cmd.firstIndex    = slice.firstIndex;
+            cmd.vertexOffset  = slice.vertexOffset;
+            cmd.firstInstance = gID; // fadeCode = 0 -> fast opaque path
+
+            if (!skipDepth) {
+                uint depthCmdIndex = atomicAdd(depthDrawCount.count, 1u);
+                if (depthCmdIndex < indirectBufferDepth.commands.length()) {
+                    indirectBufferDepth.commands[depthCmdIndex] = cmd;
+                }
+            }
+
+            uint cmdIndex = 0u;
+            if (!tryReserveCommandSlot(shaderIndex, cmdIndex)) {
+                return;
+            }
+            indirectBuffers[nonuniformEXT(shaderIndex)].commands[cmdIndex] = cmd;
+        } else {
+            // Emit complementary incoming (+t) and outgoing (-t) draws into dithered depth + color buffers.
+            uint fadeCode = clamp(fade16 >> 8, 1u, 255u);
+
+            GeometryLodSlice inSlice = meshInfo.lods[curLod];
+            if (inSlice.indexCount > 0u) {
+                DrawIndexedIndirectCommand inCmd;
+                inCmd.indexCount    = inSlice.indexCount;
+                inCmd.instanceCount = 1u;
+                inCmd.firstIndex    = inSlice.firstIndex;
+                inCmd.vertexOffset  = inSlice.vertexOffset;
+                inCmd.firstInstance = lodPackFirstInstance(gID, false, fadeCode);
+
+                uint dIdx = atomicAdd(depthFadeDrawCount.count, 1u);
+                if (dIdx < indirectBufferDepthFade.commands.length()) {
+                    indirectBufferDepthFade.commands[dIdx] = inCmd;
+                }
+                uint cIdx = 0u;
+                if (tryReserveCommandSlot(shaderIndex, cIdx)) {
+                    indirectBuffers[nonuniformEXT(shaderIndex)].commands[cIdx] = inCmd;
+                }
+            }
+
+            GeometryLodSlice outSlice = meshInfo.lods[prevLod];
+            if (outSlice.indexCount > 0u) {
+                DrawIndexedIndirectCommand outCmd;
+                outCmd.indexCount    = outSlice.indexCount;
+                outCmd.instanceCount = 1u;
+                outCmd.firstIndex    = outSlice.firstIndex;
+                outCmd.vertexOffset  = outSlice.vertexOffset;
+                outCmd.firstInstance = lodPackFirstInstance(gID, true, fadeCode);
+
+                uint dIdx = atomicAdd(depthFadeDrawCount.count, 1u);
+                if (dIdx < indirectBufferDepthFade.commands.length()) {
+                    indirectBufferDepthFade.commands[dIdx] = outCmd;
+                }
+                uint cIdx = 0u;
+                if (tryReserveCommandSlot(shaderIndex, cIdx)) {
+                    indirectBuffers[nonuniformEXT(shaderIndex)].commands[cIdx] = outCmd;
+                }
+            }
+        }
     }
 }
