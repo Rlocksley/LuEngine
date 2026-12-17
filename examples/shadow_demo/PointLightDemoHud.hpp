@@ -10,7 +10,14 @@
 #include "UILabel.hpp"
 #include "UIButton.hpp"
 #include "UIGauge.hpp"
+#include "UIDrawer.hpp"
+#include "UITabContainer.hpp"
+#include "UIToggle.hpp"
+#include "UISlider.hpp"
+#include "UIDropdown.hpp"
 #include "UITooltip.hpp"
+#include "UIToastStack.hpp"
+#include "UIToastStackModule.hpp"
 #include "ClickBox2D.hpp"
 #include "component/Mesh2D.hpp"
 #include "component/Transform2D.hpp"
@@ -48,9 +55,11 @@ namespace HudColors {
 } // namespace HudColors
 
 struct PointLightHudState {
-    // Root anchored panels
+    // Root anchored panels & overlays
     flecs::entity topBar{};
     flecs::entity statsCard{};
+    flecs::entity controlDrawer{};
+    flecs::entity toastStack{};
 
     // Top bar telemetry leaves
     flecs::entity fpsBadgePanel{};
@@ -68,6 +77,7 @@ struct PointLightHudState {
     flecs::entity btnPause{};
     flecs::entity btnPip{};
     flecs::entity btnStats{};
+    flecs::entity btnControls{};
 
     // Statistics Card leaves
     flecs::entity cardSubtitleLabel{};
@@ -89,10 +99,35 @@ struct PointLightHudState {
     float historyBarStartX{10.0f};
     float historyBarStride{9.2f};
 
+    // Control Center Drawer — Pipeline Tab widgets
+    flecs::entity togCache{};
+    flecs::entity tog25D{};
+    flecs::entity togOcc{};
+    flecs::entity togLod{};
+    flecs::entity dropPcf{};
+    flecs::entity sliderBudget{};
+
+    // Control Center Drawer — Scene Tab widgets
+    flecs::entity sliderActiveLights{};
+    flecs::entity sliderIntensity{};
+    flecs::entity sliderRadius{};
+    flecs::entity sliderAnimSpeed{};
+    flecs::entity togPause{};
+    flecs::entity togObstacles{};
+    flecs::entity togMoonlight{};
+
+    // Control Center Drawer — Display Tab widgets
+    flecs::entity togPip{};
+    flecs::entity dropTheme{};
+    flecs::entity togCompactHud{};
+    flecs::entity togConsoleLog{};
+
     // Cached sync state
+    bool suppressCallbacks{false};
     float textRefreshAccum{0.0f};
     bool appliedHudVisible{true};
     bool appliedStatsCardVisible{true};
+    bool appliedDrawerOpen{false};
 };
 
 struct PointLightHudModule {
@@ -101,6 +136,26 @@ struct PointLightHudModule {
 
         auto hud = std::make_shared<PointLightHudState>();
         world.set<std::shared_ptr<PointLightHudState>>(hud);
+
+        // =====================================================================
+        // 0. TOAST NOTIFICATION STACK (Bottom-Right)
+        // =====================================================================
+        hud->toastStack = world.entity("PLDemoToastStack")
+            .set<Transform2D>({.positionZ = Lu::UI::Layer::Toast})
+            .add<Transform2DGpu>()
+            .set(UIAnchor{.preset = UIAnchorPreset::BottomRight, .offset = {-16.f, -16.f}, .size = {320.f, 360.f}})
+            .set(UIToastStack{
+                .width = 320.f,
+                .spacing = 8.f,
+                .growUpward = true,
+                .maxVisible = 4u,
+                .layerZ = Lu::UI::Layer::Toast,
+                .pauseOnHover = true
+            });
+
+        if (auto* ctrl = world.try_get_mut<ControlState>()) {
+            ctrl->toastStackEntity = hud->toastStack;
+        }
 
         // =====================================================================
         // 1. TOP TELEMETRY PILL BAR (StretchTop, Glassmorphic)
@@ -158,7 +213,7 @@ struct PointLightHudModule {
             .set<Transform2D>({.position = {120.f, 15.f}, .positionZ = 4u})
             .add<Transform2DGpu>()
             .set(UILabel{
-                .text = "-- ms  |  1% Low -- FPS  |  256 Lights (224S / 32D)",
+                .text = "-- ms  |  1% Low -- FPS  |  256 Lights",
                 .fontSize = 13.f,
                 .color = HudColors::bright()
             });
@@ -199,64 +254,75 @@ struct PointLightHudModule {
             return btn;
         };
 
-        float px = 492.f;
-        hud->pillCache = makeStatusPill("PLPillCache", px, 84.f, "CACHE", "C", true,
+        float px = 486.f;
+        hud->pillCache = makeStatusPill("PLPillCache", px, 82.f, "CACHE", "C", true,
             "Static-Light Atlas Caching",
             "Skips re-rasterizing shadow faces for static point lights whose radius contains no moving casters.",
             HudColors::emerald(),
             [](flecs::world& w) {
                 if (auto* ctrl = w.try_get_mut<ControlState>()) {
                     ctrl->staticCache = !ctrl->staticCache;
+                    ctrl->uiSyncDirty = true;
                     applyShadowControlsToEngine(*ctrl);
+                    pushDemoToast(w, "Static-Light Caching", ctrl->staticCache ? "Enabled" : "Disabled");
                 }
             });
-        px += 90.f;
+        px += 88.f;
 
-        hud->pill25D = makeStatusPill("PLPill25D", px, 74.f, "2.5D", "T", true,
+        hud->pill25D = makeStatusPill("PLPill25D", px, 72.f, "2.5D", "T", true,
             "Harada 2.5D Depth-Bitmask Culling",
             "Uses a 32-bit depth-slice mask per 16x16 screen tile to cull point lights behind depth discontinuities.",
             HudColors::cyan(),
             [](flecs::world& w) {
                 if (auto* ctrl = w.try_get_mut<ControlState>()) {
                     ctrl->cull25D = !ctrl->cull25D;
+                    ctrl->uiSyncDirty = true;
                     applyShadowControlsToEngine(*ctrl);
+                    pushDemoToast(w, "Harada 2.5D Culling", ctrl->cull25D ? "Enabled" : "Disabled");
                 }
             });
-        px += 80.f;
+        px += 78.f;
 
-        hud->pillOcc = makeStatusPill("PLPillOcc", px, 74.f, "OCC", "O", true,
+        hud->pillOcc = makeStatusPill("PLPillOcc", px, 72.f, "OCC", "O", true,
             "GPU Light Occlusion Bitmask",
-            "Skips shadow rendering for point lights that touched zero visible screen tiles in the depth prepass.",
+            "Skips shadow rendering for static point lights that touched zero visible screen tiles in the depth prepass.",
             HudColors::violet(),
             [](flecs::world& w) {
                 if (auto* ctrl = w.try_get_mut<ControlState>()) {
                     ctrl->gpuOcclusion = !ctrl->gpuOcclusion;
+                    ctrl->uiSyncDirty = true;
                     applyShadowControlsToEngine(*ctrl);
+                    pushDemoToast(w, "GPU Light Occlusion", ctrl->gpuOcclusion ? "Enabled" : "Disabled");
                 }
             });
-        px += 80.f;
+        px += 78.f;
 
-        hud->pillPcf = makeStatusPill("PLPillPcf", px, 96.f, "PCF:AUTO", "Q", true,
+        hud->pillPcf = makeStatusPill("PLPillPcf", px, 94.f, "PCF:AUTO", "Q", true,
             "Shadow PCF Tap Mode",
             "Cycles between distance-adaptive Vogel-disk PCF (16->8->4->1) and fixed 16 / 8 / 4 / 1-tap modes.",
             HudColors::amber(),
             [](flecs::world& w) {
                 if (auto* ctrl = w.try_get_mut<ControlState>()) {
                     ctrl->pcfModeIdx = (ctrl->pcfModeIdx + 1u) % 5u;
+                    ctrl->uiSyncDirty = true;
                     applyShadowControlsToEngine(*ctrl);
+                    pushDemoToast(w, "PCF Quality", pcfLabel(ctrl->pcfModeIdx));
                 }
             });
-        px += 102.f;
+        px += 100.f;
 
-        hud->pillBudget = makeStatusPill("PLPillBudget", px, 108.f, "BUDGET:UNL", "B", false,
+        hud->pillBudget = makeStatusPill("PLPillBudget", px, 106.f, "BUDGET:UNL", "B", false,
             "Per-Frame Shadow View Budget",
-            "Toggles between Unlimited shadow views and a 128 views/frame cap to prevent worst-case frame spikes.",
+            "Toggles between Unlimited shadow views and a 128 views/frame cap (use Controls drawer for finer steps).",
             HudColors::amber(),
             [](flecs::world& w) {
                 if (auto* ctrl = w.try_get_mut<ControlState>()) {
                     ctrl->budgetCapped = !ctrl->budgetCapped;
                     ctrl->viewBudget = ctrl->budgetCapped ? 128u : 0u;
+                    ctrl->uiSyncDirty = true;
                     applyShadowControlsToEngine(*ctrl);
+                    pushDemoToast(w, "Shadow View Budget",
+                                  ctrl->viewBudget > 0u ? (std::to_string(ctrl->viewBudget) + " views/frame") : "Unlimited");
                 }
             });
 
@@ -265,7 +331,7 @@ struct PointLightHudModule {
             .set(flecs::Parent{hud->topBar})
             .set<Transform2D>({.positionZ = 6u})
             .add<Transform2DGpu>()
-            .set(UIAnchor{.preset = UIAnchorPreset::TopRight, .offset = {-12.f, 9.f}, .size = {266.f, 30.f}});
+            .set(UIAnchor{.preset = UIAnchorPreset::TopRight, .offset = {-12.f, 9.f}, .size = {362.f, 30.f}});
 
         hud->btnPause = world.entity("PLBtnPause")
             .set(flecs::Parent{rightCluster})
@@ -278,10 +344,13 @@ struct PointLightHudModule {
                 .variant = UIButtonVariant::Secondary,
                 .hotkeyText = "P",
                 .hotkeyFontSize = 9.5f,
-                .size = {82.f, 30.f},
+                .size = {80.f, 30.f},
                 .onClicked = [](flecs::entity e) {
-                    if (auto* ctrl = e.world().try_get_mut<ControlState>()) {
+                    flecs::world w = e.world();
+                    if (auto* ctrl = w.try_get_mut<ControlState>()) {
                         ctrl->paused = !ctrl->paused;
+                        ctrl->uiSyncDirty = true;
+                        pushDemoToast(w, "Simulation", ctrl->paused ? "Paused" : "Resumed");
                     }
                 }
             })
@@ -294,7 +363,7 @@ struct PointLightHudModule {
 
         hud->btnPip = world.entity("PLBtnPip")
             .set(flecs::Parent{rightCluster})
-            .set<Transform2D>({.position = {88.f, 0.f}, .positionZ = 2u})
+            .set<Transform2D>({.position = {86.f, 0.f}, .positionZ = 2u})
             .add<Transform2DGpu>()
             .set(UIButton{
                 .text = "Atlas PiP",
@@ -303,11 +372,14 @@ struct PointLightHudModule {
                 .variant = UIButtonVariant::Secondary,
                 .hotkeyText = "D",
                 .hotkeyFontSize = 9.5f,
-                .size = {92.f, 30.f},
+                .size = {88.f, 30.f},
                 .onClicked = [](flecs::entity e) {
-                    if (auto* ctrl = e.world().try_get_mut<ControlState>()) {
+                    flecs::world w = e.world();
+                    if (auto* ctrl = w.try_get_mut<ControlState>()) {
                         ctrl->debugMode = (ctrl->debugMode == 0u) ? 1u : 0u;
+                        ctrl->uiSyncDirty = true;
                         applyShadowControlsToEngine(*ctrl);
+                        pushDemoToast(w, "Shadow Atlas PiP", ctrl->debugMode ? "Visible" : "Hidden");
                     }
                 }
             })
@@ -320,20 +392,21 @@ struct PointLightHudModule {
 
         hud->btnStats = world.entity("PLBtnStats")
             .set(flecs::Parent{rightCluster})
-            .set<Transform2D>({.position = {186.f, 0.f}, .positionZ = 2u})
+            .set<Transform2D>({.position = {180.f, 0.f}, .positionZ = 2u})
             .add<Transform2DGpu>()
             .set(UIButton{
                 .text = "Stats",
                 .fontSize = 11.5f,
                 .useStyle = true,
-                .variant = UIButtonVariant::Primary,
+                .variant = UIButtonVariant::Secondary,
                 .hotkeyText = "H",
                 .hotkeyFontSize = 9.5f,
                 .selected = true,
-                .size = {80.f, 30.f},
+                .size = {74.f, 30.f},
                 .onClicked = [](flecs::entity e) {
                     if (auto* ctrl = e.world().try_get_mut<ControlState>()) {
                         ctrl->statsCardVisible = !ctrl->statsCardVisible;
+                        ctrl->uiSyncDirty = true;
                     }
                 }
             })
@@ -341,6 +414,35 @@ struct PointLightHudModule {
                 .title = "Toggle Statistics Card",
                 .subtitle = "Hotkey: [H] | Hide All: [U]",
                 .body = "Collapses or expands the detailed Shadow & GPU Telemetry card.",
+                .delay = 0.20f
+            });
+
+        hud->btnControls = world.entity("PLBtnControls")
+            .set(flecs::Parent{rightCluster})
+            .set<Transform2D>({.position = {260.f, 0.f}, .positionZ = 2u})
+            .add<Transform2DGpu>()
+            .set(UIButton{
+                .text = "Controls",
+                .fontSize = 11.5f,
+                .useStyle = true,
+                .variant = UIButtonVariant::Primary,
+                .iconKind = Lu::UI::IconKind::Gear,
+                .iconSize = {14.f, 14.f},
+                .hotkeyText = "Tab",
+                .hotkeyFontSize = 9.f,
+                .selected = false,
+                .size = {102.f, 30.f},
+                .onClicked = [](flecs::entity e) {
+                    if (auto* ctrl = e.world().try_get_mut<ControlState>()) {
+                        ctrl->drawerOpen = !ctrl->drawerOpen;
+                    }
+                }
+            })
+            .set(UITooltip{
+                .title = "Control Center Drawer",
+                .subtitle = "Hotkey: [Tab]",
+                .body = "Opens the slide-out configuration drawer for Pipeline, Scene & Light, and Display settings.",
+                .accentColor = HudColors::cyan(),
                 .delay = 0.20f
             });
 
@@ -378,7 +480,6 @@ struct PointLightHudModule {
         constexpr float kGaugeY = 56.f;
         constexpr float kGaugeR = 40.f;
 
-        // Left Gauge: Atlas Utilization
         auto atlasBox = world.entity("PLAtlasGaugeHit")
             .set(flecs::Parent{hud->statsCard})
             .set<Transform2D>({.position = {20.f, kGaugeY}, .positionZ = 4u})
@@ -435,7 +536,6 @@ struct PointLightHudModule {
                 .align = Lu::TextAlign::Center
             });
 
-        // Right Gauge: Static Cache Hit %
         auto cacheBox = world.entity("PLCacheGaugeHit")
             .set(flecs::Parent{hud->statsCard})
             .set<Transform2D>({.position = {184.f, kGaugeY}, .positionZ = 4u})
@@ -498,7 +598,7 @@ struct PointLightHudModule {
 
         auto makeMeter = [&](const char* name, float y, const glm::vec4& colStart, const glm::vec4& colEnd,
                              const char* initLabel, const char* tipTitle, const char* tipBody) {
-            auto bar = world.entity(name)
+            return world.entity(name)
                 .set(flecs::Parent{hud->statsCard})
                 .set<Transform2D>({.position = {kBarX, y}, .positionZ = 4u})
                 .add<Transform2DGpu>()
@@ -523,7 +623,6 @@ struct PointLightHudModule {
                     .maxWidth = 265.f,
                     .delay = 0.18f
                 });
-            return bar;
         };
 
         hud->barRenderedViews = makeMeter("PLBarRenderedViews", 184.f,
@@ -536,7 +635,7 @@ struct PointLightHudModule {
             HudColors::violet(), HudColors::cyan(),
             "Occluded Skipped: 0 (0%)",
             "GPU Light Occlusion Culling",
-            "Shadow-casting point lights completely hidden behind walls/pillars and skipped via GPU tile visibility readback.");
+            "Shadow-casting static point lights hidden behind walls/pillars and skipped via GPU tile visibility readback.");
 
         hud->barAtlasScale = makeMeter("PLBarAtlasScale", 244.f,
             HudColors::cyan(), HudColors::emerald(),
@@ -598,13 +697,12 @@ struct PointLightHudModule {
                 .delay = 0.18f
             });
 
-        // Create 32 pooled GPU quads + 16.67ms reference hairline inside chartWell
         const flecs::entity quadMesh = Lu::UI::Style::resolveMesh(world, {});
         const flecs::entity crispPipe = Lu::UI::Style::resolveSurfacePipeline(world, {}, 1.0f);
         const flecs::entity glassPipe = Lu::UI::Style::resolveSurfacePipeline(world, {}, 0.5f);
 
         hud->historyChartTopY = 10.f;
-        hud->historyChartHeight = kWellH - 18.f; // 74px usable height
+        hud->historyChartHeight = kWellH - 18.f;
         hud->historyBarStartX = 8.f;
         const float usableW = kWellW - 16.f;
         hud->historyBarStride = usableW / static_cast<float>(TelemetrySnapshot::kHistoryBars);
@@ -617,7 +715,6 @@ struct PointLightHudModule {
         barSurf.bevelStrength = 0.15f;
         const glm::vec4 barParams = Lu::UI::Style::encodeSurfaceParams(barSurf);
 
-        // 16.67ms (50% of 33.33ms scale) hairline reference
         if (quadMesh.id() != 0 && glassPipe.id() != 0) {
             const float refY = hud->historyChartTopY + hud->historyChartHeight * 0.5f;
             auto refT = world.entity("PLHistoryRefLineT")
@@ -656,31 +753,688 @@ struct PointLightHudModule {
             }
         }
 
-        // Footer Controls Hint
         world.entity("PLStatsFooter")
             .set(flecs::Parent{hud->statsCard})
             .set<Transform2D>({.position = {16.f, 404.f}, .positionZ = 3u})
             .add<Transform2DGpu>()
             .set(UILabel{
-                .text = "WASD + RMB: Fly  |  1-4: Theme\nH: Stats  |  U: Hide HUD  |  C/T/O/Q/B/D/P",
+                .text = "WASD + RMB: Fly  |  Tab: Controls  |  1-4: Theme\nH: Stats  |  U: Hide HUD  |  C/T/O/Q/B/D/P",
                 .fontSize = 10.5f,
                 .color = HudColors::muted(),
                 .lineSpacing = 1.25f
             });
 
         // =====================================================================
-        // 3. ZERO-REBUILD LIVE TELEMETRY SYNC SYSTEM
+        // 3. SLIDE-OUT CONTROL CENTER DRAWER (Section 2: Pipeline / Scene / Display)
+        // =====================================================================
+        hud->controlDrawer = world.entity("PLDemoControlDrawer")
+            .set<Transform2D>({.positionZ = Lu::UI::Layer::ActiveWindow + 5000u})
+            .add<Transform2DGpu>()
+            .set(UIDrawer{
+                .edge = UIDrawerEdge::Right,
+                .extent = 384.f,
+                .crossLength = 0.f,
+                .marginStart = 52.f,
+                .marginEnd = 10.f,
+                .title = "CONTROL CENTER",
+                .subtitle = "Shadow Pipeline, Scene & Display",
+                .titleIconKind = Lu::UI::IconKind::Gear,
+                .headerHeight = 46.f,
+                .contentPadding = {10.f, 10.f},
+                .open = false,
+                .pinned = false,
+                .showPinButton = true,
+                .showCloseButton = true,
+                .glass = true,
+                .showScrim = false,
+                .dismissOnEscape = true,
+                .dismissOnOutsideClick = false,
+                .smoothTime = 0.11f,
+                .createContent = [hud](flecs::entity contentSlot, glm::vec2 contentSize) {
+                    flecs::world w = contentSlot.world();
+                    const float tabW = std::max(320.f, contentSize.x);
+                    const float tabH = std::max(460.f, contentSize.y);
+                    const float innerW = tabW - 24.f;
+
+                    auto makeSectionHeader = [](flecs::world& cw, flecs::entity parent, float y, const char* txt) {
+                        cw.entity()
+                            .set(flecs::Parent{parent})
+                            .set<Transform2D>({.position = {12.f, y}, .positionZ = 2u})
+                            .add<Transform2DGpu>()
+                            .set(UILabel{
+                                .text = txt,
+                                .fontSize = 11.f,
+                                .color = HudColors::cyan()
+                            });
+                    };
+
+                    auto makeRowLabel = [](flecs::world& cw, flecs::entity parent, float y, const char* txt) {
+                        cw.entity()
+                            .set(flecs::Parent{parent})
+                            .set<Transform2D>({.position = {12.f, y}, .positionZ = 2u})
+                            .add<Transform2DGpu>()
+                            .set(UILabel{
+                                .text = txt,
+                                .fontSize = 12.5f,
+                                .color = HudColors::bright()
+                            });
+                    };
+
+                    std::vector<UITabDef> tabs;
+
+                    // ---------------------------------------------------------
+                    // TAB 0: PIPELINE (Shadow Optimizations, PCF & View Budget)
+                    // ---------------------------------------------------------
+                    tabs.push_back(UITabDef{
+                        .title = "Pipeline",
+                        .createContent = [hud, innerW, makeSectionHeader, makeRowLabel](flecs::entity page, glm::vec2) {
+                            flecs::world cw = page.world();
+                            const auto* ctrl = cw.try_get<ControlState>();
+                            const bool initCache = ctrl ? ctrl->staticCache : true;
+                            const bool init25D   = ctrl ? ctrl->cull25D : true;
+                            const bool initOcc   = ctrl ? ctrl->gpuOcclusion : true;
+                            const bool initLod   = ctrl ? ctrl->shadowLod : true;
+                            const uint32_t initPcf = ctrl ? ctrl->pcfModeIdx : 0u;
+                            const uint32_t initBudgetStep = ctrl ? viewsToBudgetStep(ctrl->viewBudget) : 0u;
+
+                            float y = 12.f;
+                            makeSectionHeader(cw, page, y, "SHADOW OPTIMIZATIONS");
+                            y += 24.f;
+
+                            hud->togCache = cw.entity("PLCtrlTogCache")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UIToggle{
+                                    .checked = initCache,
+                                    .label = "Static-Light Atlas Caching [C]",
+                                    .style = UIToggleStyle::Switch,
+                                    .fontSize = 13.f,
+                                    .accentColor = HudColors::emerald(),
+                                    .onChanged = [hud](flecs::entity e, bool on) {
+                                        if (hud->suppressCallbacks) return;
+                                        flecs::world ew = e.world();
+                                        if (auto* c = ew.try_get_mut<ControlState>()) {
+                                            c->staticCache = on;
+                                            applyShadowControlsToEngine(*c);
+                                            pushDemoToast(ew, "Static-Light Caching", on ? "Enabled" : "Disabled");
+                                        }
+                                    }
+                                });
+                            y += 34.f;
+
+                            hud->tog25D = cw.entity("PLCtrlTog25D")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UIToggle{
+                                    .checked = init25D,
+                                    .label = "Harada 2.5D Tiled Culling [T]",
+                                    .style = UIToggleStyle::Switch,
+                                    .fontSize = 13.f,
+                                    .accentColor = HudColors::cyan(),
+                                    .onChanged = [hud](flecs::entity e, bool on) {
+                                        if (hud->suppressCallbacks) return;
+                                        flecs::world ew = e.world();
+                                        if (auto* c = ew.try_get_mut<ControlState>()) {
+                                            c->cull25D = on;
+                                            applyShadowControlsToEngine(*c);
+                                            pushDemoToast(ew, "Harada 2.5D Culling", on ? "Enabled" : "Disabled");
+                                        }
+                                    }
+                                });
+                            y += 34.f;
+
+                            hud->togOcc = cw.entity("PLCtrlTogOcc")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UIToggle{
+                                    .checked = initOcc,
+                                    .label = "GPU Light Occlusion [O]",
+                                    .style = UIToggleStyle::Switch,
+                                    .fontSize = 13.f,
+                                    .accentColor = HudColors::violet(),
+                                    .onChanged = [hud](flecs::entity e, bool on) {
+                                        if (hud->suppressCallbacks) return;
+                                        flecs::world ew = e.world();
+                                        if (auto* c = ew.try_get_mut<ControlState>()) {
+                                            c->gpuOcclusion = on;
+                                            applyShadowControlsToEngine(*c);
+                                            pushDemoToast(ew, "GPU Light Occlusion", on ? "Enabled" : "Disabled");
+                                        }
+                                    }
+                                });
+                            y += 34.f;
+
+                            hud->togLod = cw.entity("PLCtrlTogLod")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UIToggle{
+                                    .checked = initLod,
+                                    .label = "Shadow LOD Selection",
+                                    .style = UIToggleStyle::Switch,
+                                    .fontSize = 13.f,
+                                    .accentColor = HudColors::amber(),
+                                    .onChanged = [hud](flecs::entity e, bool on) {
+                                        if (hud->suppressCallbacks) return;
+                                        flecs::world ew = e.world();
+                                        if (auto* c = ew.try_get_mut<ControlState>()) {
+                                            c->shadowLod = on;
+                                            applyShadowControlsToEngine(*c);
+                                            pushDemoToast(ew, "Shadow LOD", on ? "Enabled" : "Disabled");
+                                        }
+                                    }
+                                });
+                            y += 44.f;
+
+                            makeSectionHeader(cw, page, y, "FILTERING & BUDGET");
+                            y += 22.f;
+
+                            makeRowLabel(cw, page, y, "PCF Filter Mode [Q]");
+                            y += 22.f;
+
+                            hud->dropPcf = cw.entity("PLCtrlDropPcf")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 5u})
+                                .add<Transform2DGpu>()
+                                .set(UIDropdown{
+                                    .options = {
+                                        "Adaptive (16->1)",
+                                        "Fixed 16-tap",
+                                        "Fixed 8-tap",
+                                        "Fixed 4-tap",
+                                        "1-tap Hard"
+                                    },
+                                    .selectedIndex = initPcf,
+                                    .size = {innerW, 34.f},
+                                    .rowHeight = 28.f,
+                                    .fontSize = 13.f,
+                                    .onSelected = [hud](flecs::entity e, uint32_t idx) {
+                                        if (hud->suppressCallbacks) return;
+                                        flecs::world ew = e.world();
+                                        if (auto* c = ew.try_get_mut<ControlState>()) {
+                                            c->pcfModeIdx = idx;
+                                            applyShadowControlsToEngine(*c);
+                                            pushDemoToast(ew, "PCF Quality", pcfLabel(idx));
+                                        }
+                                    }
+                                });
+                            y += 48.f;
+
+                            makeRowLabel(cw, page, y, "Shadow View Budget [B]");
+                            y += 22.f;
+
+                            hud->sliderBudget = cw.entity("PLCtrlSliderBudget")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UISlider{
+                                    .min = 0.f,
+                                    .max = 6.f,
+                                    .value = static_cast<float>(initBudgetStep),
+                                    .step = 1.f,
+                                    .size = {innerW, 28.f},
+                                    .showTicks = true,
+                                    .showReadout = true,
+                                    .readoutWidth = 72.f,
+                                    .wheelStep = 1.f,
+                                    .fontSize = 12.5f,
+                                    .fillColor = HudColors::amber(),
+                                    .formatValue = [](float v) {
+                                        const uint32_t views = budgetStepToViews(static_cast<uint32_t>(std::round(v)));
+                                        return (views == 0u) ? std::string("Unlim") : (std::to_string(views) + " v");
+                                    },
+                                    .onChanged = [hud](flecs::entity e, float v) {
+                                        if (hud->suppressCallbacks) return;
+                                        flecs::world ew = e.world();
+                                        if (auto* c = ew.try_get_mut<ControlState>()) {
+                                            const uint32_t views = budgetStepToViews(static_cast<uint32_t>(std::round(v)));
+                                            c->viewBudget = views;
+                                            c->budgetCapped = (views > 0u);
+                                            applyShadowControlsToEngine(*c);
+                                        }
+                                    }
+                                });
+                        }
+                    });
+
+                    // ---------------------------------------------------------
+                    // TAB 1: SCENE (Live Point-Light & Motion Configuration)
+                    // ---------------------------------------------------------
+                    tabs.push_back(UITabDef{
+                        .title = "Scene",
+                        .createContent = [hud, innerW, makeSectionHeader, makeRowLabel](flecs::entity page, glm::vec2) {
+                            flecs::world cw = page.world();
+                            const auto* ctrl = cw.try_get<ControlState>();
+                            const float initLights = ctrl ? static_cast<float>(ctrl->activePointLights) : 256.f;
+                            const float initInt    = ctrl ? ctrl->intensityScale : 1.0f;
+                            const float initRad    = ctrl ? ctrl->radiusScale : 1.0f;
+                            const float initSpd    = ctrl ? ctrl->animSpeed : 1.0f;
+                            const bool initPaused  = ctrl ? ctrl->paused : false;
+                            const bool initObs     = ctrl ? ctrl->patrolObstaclesActive : true;
+                            const bool initMoon    = ctrl ? ctrl->moonlightEnabled : true;
+
+                            float y = 12.f;
+                            makeSectionHeader(cw, page, y, "POINT LIGHT ARRAY");
+                            y += 22.f;
+
+                            makeRowLabel(cw, page, y, "Active Point Lights");
+                            y += 20.f;
+                            hud->sliderActiveLights = cw.entity("PLCtrlSliderLights")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UISlider{
+                                    .min = 16.f,
+                                    .max = 256.f,
+                                    .value = initLights,
+                                    .step = 16.f,
+                                    .size = {innerW, 28.f},
+                                    .showTicks = true,
+                                    .showReadout = true,
+                                    .readoutWidth = 64.f,
+                                    .wheelStep = 16.f,
+                                    .fontSize = 12.5f,
+                                    .fillColor = HudColors::emerald(),
+                                    .formatValue = [](float v) {
+                                        char b[24];
+                                        std::snprintf(b, sizeof(b), "%u", static_cast<uint32_t>(std::round(v)));
+                                        return std::string(b);
+                                    },
+                                    .onChanged = [hud](flecs::entity e, float v) {
+                                        if (hud->suppressCallbacks) return;
+                                        if (auto* c = e.world().try_get_mut<ControlState>()) {
+                                            c->activePointLights = static_cast<uint32_t>(std::round(v));
+                                            c->sceneConfigDirty = true;
+                                        }
+                                    }
+                                });
+                            y += 38.f;
+
+                            makeRowLabel(cw, page, y, "Light Intensity Scale");
+                            y += 20.f;
+                            hud->sliderIntensity = cw.entity("PLCtrlSliderIntensity")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UISlider{
+                                    .min = 0.25f,
+                                    .max = 2.50f,
+                                    .value = initInt,
+                                    .step = 0.05f,
+                                    .size = {innerW, 28.f},
+                                    .showReadout = true,
+                                    .readoutWidth = 64.f,
+                                    .wheelStep = 0.05f,
+                                    .fontSize = 12.5f,
+                                    .fillColor = HudColors::amber(),
+                                    .formatValue = [](float v) {
+                                        char b[24];
+                                        std::snprintf(b, sizeof(b), "%.2fx", v);
+                                        return std::string(b);
+                                    },
+                                    .onChanged = [hud](flecs::entity e, float v) {
+                                        if (hud->suppressCallbacks) return;
+                                        if (auto* c = e.world().try_get_mut<ControlState>()) {
+                                            c->intensityScale = v;
+                                            c->sceneConfigDirty = true;
+                                        }
+                                    }
+                                });
+                            y += 38.f;
+
+                            makeRowLabel(cw, page, y, "Light Radius Scale");
+                            y += 20.f;
+                            hud->sliderRadius = cw.entity("PLCtrlSliderRadius")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UISlider{
+                                    .min = 0.50f,
+                                    .max = 1.75f,
+                                    .value = initRad,
+                                    .step = 0.05f,
+                                    .size = {innerW, 28.f},
+                                    .showReadout = true,
+                                    .readoutWidth = 64.f,
+                                    .wheelStep = 0.05f,
+                                    .fontSize = 12.5f,
+                                    .fillColor = HudColors::cyan(),
+                                    .formatValue = [](float v) {
+                                        char b[24];
+                                        std::snprintf(b, sizeof(b), "%.2fx", v);
+                                        return std::string(b);
+                                    },
+                                    .onChanged = [hud](flecs::entity e, float v) {
+                                        if (hud->suppressCallbacks) return;
+                                        if (auto* c = e.world().try_get_mut<ControlState>()) {
+                                            c->radiusScale = v;
+                                            c->sceneConfigDirty = true;
+                                        }
+                                    }
+                                });
+                            y += 44.f;
+
+                            makeSectionHeader(cw, page, y, "MOTION & ENVIRONMENT");
+                            y += 22.f;
+
+                            makeRowLabel(cw, page, y, "Animation Speed");
+                            y += 20.f;
+                            hud->sliderAnimSpeed = cw.entity("PLCtrlSliderAnimSpeed")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UISlider{
+                                    .min = 0.0f,
+                                    .max = 3.0f,
+                                    .value = initSpd,
+                                    .step = 0.1f,
+                                    .size = {innerW, 28.f},
+                                    .showReadout = true,
+                                    .readoutWidth = 64.f,
+                                    .wheelStep = 0.1f,
+                                    .fontSize = 12.5f,
+                                    .fillColor = HudColors::violet(),
+                                    .formatValue = [](float v) {
+                                        char b[24];
+                                        std::snprintf(b, sizeof(b), "%.1fx", v);
+                                        return std::string(b);
+                                    },
+                                    .onChanged = [hud](flecs::entity e, float v) {
+                                        if (hud->suppressCallbacks) return;
+                                        if (auto* c = e.world().try_get_mut<ControlState>()) {
+                                            c->animSpeed = v;
+                                        }
+                                    }
+                                });
+                            y += 40.f;
+
+                            hud->togPause = cw.entity("PLCtrlTogPause")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UIToggle{
+                                    .checked = initPaused,
+                                    .label = "Pause All Motion [P]",
+                                    .style = UIToggleStyle::Switch,
+                                    .fontSize = 13.f,
+                                    .accentColor = HudColors::amber(),
+                                    .onChanged = [hud](flecs::entity e, bool on) {
+                                        if (hud->suppressCallbacks) return;
+                                        if (auto* c = e.world().try_get_mut<ControlState>()) {
+                                            c->paused = on;
+                                        }
+                                    }
+                                });
+                            y += 34.f;
+
+                            hud->togObstacles = cw.entity("PLCtrlTogObstacles")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UIToggle{
+                                    .checked = initObs,
+                                    .label = "Patrolling Obstacles Active",
+                                    .style = UIToggleStyle::Switch,
+                                    .fontSize = 13.f,
+                                    .accentColor = HudColors::crimson(),
+                                    .onChanged = [hud](flecs::entity e, bool on) {
+                                        if (hud->suppressCallbacks) return;
+                                        flecs::world ew = e.world();
+                                        if (auto* c = ew.try_get_mut<ControlState>()) {
+                                            c->patrolObstaclesActive = on;
+                                            pushDemoToast(ew, "Patrolling Obstacles",
+                                                          on ? "Moving (invalidating overlapped caches)" : "Frozen (static caches stabilize)");
+                                        }
+                                    }
+                                });
+                            y += 34.f;
+
+                            hud->togMoonlight = cw.entity("PLCtrlTogMoonlight")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UIToggle{
+                                    .checked = initMoon,
+                                    .label = "Moonlight Directional Shadow",
+                                    .style = UIToggleStyle::Switch,
+                                    .fontSize = 13.f,
+                                    .accentColor = HudColors::cyan(),
+                                    .onChanged = [hud](flecs::entity e, bool on) {
+                                        if (hud->suppressCallbacks) return;
+                                        if (auto* c = e.world().try_get_mut<ControlState>()) {
+                                            c->moonlightEnabled = on;
+                                            c->sceneConfigDirty = true;
+                                        }
+                                    }
+                                });
+                        }
+                    });
+
+                    // ---------------------------------------------------------
+                    // TAB 2: DISPLAY (Atlas PiP, Theme, Compact HUD, Reset)
+                    // ---------------------------------------------------------
+                    tabs.push_back(UITabDef{
+                        .title = "Display",
+                        .createContent = [hud, innerW, makeSectionHeader, makeRowLabel](flecs::entity page, glm::vec2) {
+                            flecs::world cw = page.world();
+                            const auto* ctrl = cw.try_get<ControlState>();
+                            const bool initPip     = ctrl ? (ctrl->debugMode != 0u) : false;
+                            const uint32_t initTh  = ctrl ? ctrl->themeIdx : 0u;
+                            const bool initCompact = ctrl ? !ctrl->statsCardVisible : false;
+                            const bool initConsole = ctrl ? ctrl->consoleTelemetry : true;
+
+                            float y = 12.f;
+                            makeSectionHeader(cw, page, y, "DEBUG & APPEARANCE");
+                            y += 24.f;
+
+                            hud->togPip = cw.entity("PLCtrlTogPip")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UIToggle{
+                                    .checked = initPip,
+                                    .label = "Shadow Atlas PiP Overlay [D]",
+                                    .style = UIToggleStyle::Switch,
+                                    .fontSize = 13.f,
+                                    .accentColor = HudColors::cyan(),
+                                    .onChanged = [hud](flecs::entity e, bool on) {
+                                        if (hud->suppressCallbacks) return;
+                                        flecs::world ew = e.world();
+                                        if (auto* c = ew.try_get_mut<ControlState>()) {
+                                            c->debugMode = on ? 1u : 0u;
+                                            applyShadowControlsToEngine(*c);
+                                            pushDemoToast(ew, "Shadow Atlas PiP", on ? "Visible" : "Hidden");
+                                        }
+                                    }
+                                });
+                            y += 40.f;
+
+                            makeRowLabel(cw, page, y, "UI Theme [1-4]");
+                            y += 22.f;
+
+                            hud->dropTheme = cw.entity("PLCtrlDropTheme")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 5u})
+                                .add<Transform2DGpu>()
+                                .set(UIDropdown{
+                                    .options = {
+                                        "Arcane Obsidian",
+                                        "Imperial Gold",
+                                        "Grim Iron",
+                                        "Tactical Slate"
+                                    },
+                                    .selectedIndex = initTh,
+                                    .size = {innerW, 34.f},
+                                    .rowHeight = 28.f,
+                                    .fontSize = 13.f,
+                                    .onSelected = [hud](flecs::entity e, uint32_t idx) {
+                                        if (hud->suppressCallbacks) return;
+                                        flecs::world ew = e.world();
+                                        if (auto* c = ew.try_get_mut<ControlState>()) {
+                                            c->themeIdx = idx % 4u;
+                                            applyThemeByIndex(ew, c->themeIdx);
+                                            pushDemoToast(ew, "UI Theme", themeName(c->themeIdx));
+                                        }
+                                    }
+                                });
+                            y += 50.f;
+
+                            makeSectionHeader(cw, page, y, "HUD & LOGGING");
+                            y += 24.f;
+
+                            hud->togCompactHud = cw.entity("PLCtrlTogCompact")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UIToggle{
+                                    .checked = initCompact,
+                                    .label = "Compact HUD (Hide Stats Card) [H]",
+                                    .style = UIToggleStyle::Switch,
+                                    .fontSize = 13.f,
+                                    .accentColor = HudColors::amber(),
+                                    .onChanged = [hud](flecs::entity e, bool on) {
+                                        if (hud->suppressCallbacks) return;
+                                        if (auto* c = e.world().try_get_mut<ControlState>()) {
+                                            c->statsCardVisible = !on;
+                                        }
+                                    }
+                                });
+                            y += 34.f;
+
+                            hud->togConsoleLog = cw.entity("PLCtrlTogConsole")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UIToggle{
+                                    .checked = initConsole,
+                                    .label = "Periodic Console Telemetry",
+                                    .style = UIToggleStyle::Switch,
+                                    .fontSize = 13.f,
+                                    .accentColor = HudColors::emerald(),
+                                    .onChanged = [hud](flecs::entity e, bool on) {
+                                        if (hud->suppressCallbacks) return;
+                                        if (auto* c = e.world().try_get_mut<ControlState>()) {
+                                            c->consoleTelemetry = on;
+                                        }
+                                    }
+                                });
+                            y += 52.f;
+
+                            cw.entity("PLCtrlBtnReset")
+                                .set(flecs::Parent{page})
+                                .set<Transform2D>({.position = {12.f, y}, .positionZ = 3u})
+                                .add<Transform2DGpu>()
+                                .set(UIButton{
+                                    .text = "Reset All to Defaults",
+                                    .fontSize = 13.f,
+                                    .useStyle = true,
+                                    .variant = UIButtonVariant::Danger,
+                                    .size = {innerW, 36.f},
+                                    .onClicked = [](flecs::entity e) {
+                                        flecs::world ew = e.world();
+                                        if (auto* c = ew.try_get_mut<ControlState>()) {
+                                            resetControlStateToDefaults(ew, *c);
+                                        }
+                                    }
+                                });
+                        }
+                    });
+
+                    w.entity("PLDemoControlTabs")
+                        .set(flecs::Parent{contentSlot})
+                        .set<Transform2D>({.position = {0.f, 0.f}, .positionZ = 2u})
+                        .add<Transform2DGpu>()
+                        .set(UITabContainer{
+                            .size = {tabW, tabH},
+                            .tabPlacement = UITabPlacement::Top,
+                            .tabStyle = UITabStyle::Pill,
+                            .tabSize = {std::floor((tabW - 16.f) / 3.f), 32.f},
+                            .tabSpacing = 4.f,
+                            .activeTab = 0u,
+                            .keepPagesAlive = true,
+                            .useThemePanel = false,
+                            .insetContentWell = true,
+                            .glass = false,
+                            .tabs = std::move(tabs)
+                        });
+                },
+                .onOpenChanged = [hud](flecs::entity drawerEnt, bool isOpen) {
+                    if (auto* c = drawerEnt.world().try_get_mut<ControlState>()) {
+                        c->drawerOpen = isOpen;
+                    }
+                    hud->appliedDrawerOpen = isOpen;
+                }
+            });
+
+        // =====================================================================
+        // 4. ZERO-REBUILD LIVE TELEMETRY & BIDIRECTIONAL CONTROL SYNC SYSTEM
         // =====================================================================
         world.system("PointLightHudSyncSystem")
             .run([hud](flecs::iter& it) {
                 flecs::world w = it.world();
-                const auto* ctrl = w.try_get<ControlState>();
+                auto* ctrl = w.try_get_mut<ControlState>();
                 const auto* tracker = w.try_get<TelemetryTracker>();
                 if (!ctrl || !tracker) return;
 
                 const auto& snap = tracker->latest;
 
-                // 1) Visibility toggling via off-screen anchor offset (zero-rebuild, preserves state)
+                // 1) Sync Drawer open/close state with ControlState::drawerOpen
+                const bool wantDrawerOpen = ctrl->hudVisible && ctrl->drawerOpen;
+                if (hud->appliedDrawerOpen != wantDrawerOpen && hud->controlDrawer.is_alive()) {
+                    hud->appliedDrawerOpen = wantDrawerOpen;
+                    if (auto* d = hud->controlDrawer.try_get_mut<UIDrawer>()) {
+                        d->open = wantDrawerOpen;
+                    }
+                }
+
+                // 2) Bidirectional sync: hotkeys/resets -> Drawer controls (zero callback recursion)
+                if (ctrl->uiSyncDirty) {
+                    ctrl->uiSyncDirty = false;
+                    hud->suppressCallbacks = true;
+
+                    auto syncToggle = [](flecs::entity e, bool v) {
+                        if (e.is_alive()) {
+                            if (auto* t = e.try_get_mut<UIToggle>()) t->checked = v;
+                        }
+                    };
+                    auto syncDrop = [](flecs::entity e, uint32_t idx) {
+                        if (e.is_alive()) {
+                            if (auto* d = e.try_get_mut<UIDropdown>()) d->selectedIndex = idx;
+                        }
+                    };
+                    auto syncSlider = [](flecs::entity e, float v) {
+                        if (e.is_alive()) {
+                            if (auto* s = e.try_get_mut<UISlider>()) s->value = v;
+                        }
+                    };
+
+                    syncToggle(hud->togCache, ctrl->staticCache);
+                    syncToggle(hud->tog25D, ctrl->cull25D);
+                    syncToggle(hud->togOcc, ctrl->gpuOcclusion);
+                    syncToggle(hud->togLod, ctrl->shadowLod);
+                    syncDrop(hud->dropPcf, ctrl->pcfModeIdx);
+                    syncSlider(hud->sliderBudget, static_cast<float>(viewsToBudgetStep(ctrl->viewBudget)));
+
+                    syncSlider(hud->sliderActiveLights, static_cast<float>(ctrl->activePointLights));
+                    syncSlider(hud->sliderIntensity, ctrl->intensityScale);
+                    syncSlider(hud->sliderRadius, ctrl->radiusScale);
+                    syncSlider(hud->sliderAnimSpeed, ctrl->animSpeed);
+                    syncToggle(hud->togPause, ctrl->paused);
+                    syncToggle(hud->togObstacles, ctrl->patrolObstaclesActive);
+                    syncToggle(hud->togMoonlight, ctrl->moonlightEnabled);
+
+                    syncToggle(hud->togPip, ctrl->debugMode != 0u);
+                    syncDrop(hud->dropTheme, ctrl->themeIdx);
+                    syncToggle(hud->togCompactHud, !ctrl->statsCardVisible);
+                    syncToggle(hud->togConsoleLog, ctrl->consoleTelemetry);
+
+                    hud->suppressCallbacks = false;
+                }
+
+                // 3) Visibility toggling via off-screen anchor offset (zero-rebuild, preserves state)
                 if (hud->appliedHudVisible != ctrl->hudVisible ||
                     hud->appliedStatsCardVisible != ctrl->statsCardVisible) {
                     hud->appliedHudVisible = ctrl->hudVisible;
@@ -701,7 +1455,7 @@ struct PointLightHudModule {
 
                 if (!ctrl->hudVisible) return;
 
-                // 2) Update 32-bar frame-time sparkline every frame (pure GPU quad transform/color mutation)
+                // 4) Update 32-bar frame-time sparkline every frame (pure GPU quad transform/color mutation)
                 if (ctrl->statsCardVisible) {
                     constexpr float kMaxScaleMs = 33.33f;
                     for (uint32_t i = 0u; i < TelemetrySnapshot::kHistoryBars; ++i) {
@@ -731,7 +1485,7 @@ struct PointLightHudModule {
                     }
                 }
 
-                // 3) Sync interactive status pills & action buttons immediately
+                // 5) Sync Top Bar status pills & action buttons immediately
                 auto syncBtn = [](flecs::entity e, const char* txt, bool sel) {
                     if (!e.is_alive()) return;
                     if (auto* b = e.try_get_mut<UIButton>()) {
@@ -752,8 +1506,9 @@ struct PointLightHudModule {
                 syncBtn(hud->btnPause, ctrl->paused ? "Resume" : "Pause", ctrl->paused);
                 syncBtn(hud->btnPip, nullptr, ctrl->debugMode != 0u);
                 syncBtn(hud->btnStats, nullptr, ctrl->statsCardVisible);
+                syncBtn(hud->btnControls, nullptr, ctrl->drawerOpen);
 
-                // 4) Throttle text & gauge readouts to ~12 Hz for crisp legibility
+                // 6) Throttle text & gauge readouts to ~12 Hz for crisp legibility
                 hud->textRefreshAccum += it.delta_time();
                 if (hud->textRefreshAccum < 0.08f) return;
                 hud->textRefreshAccum = 0.0f;
@@ -772,10 +1527,11 @@ struct PointLightHudModule {
                 if (hud->topSubMetricsLabel.is_alive()) {
                     if (auto* lbl = hud->topSubMetricsLabel.try_get_mut<UILabel>()) {
                         std::snprintf(buf, sizeof(buf),
-                                      "%.1f ms  |  1%% Low %.0f FPS  |  %u Active Lights (%uS / %uD)",
+                                      "%.1f ms  |  1%% Low %.0f FPS  |  %u/%u Lights (%uS/%uD)",
                                       snap.smoothedMs,
                                       snap.onePercentLowFps,
                                       snap.activeShadowLights,
+                                      ctrl->activePointLights,
                                       snap.totalStaticLights,
                                       snap.totalDynamicLights);
                         lbl->text = buf;
@@ -791,7 +1547,6 @@ struct PointLightHudModule {
                     }
                 }
 
-                // Gauges
                 if (hud->atlasGauge.is_alive()) {
                     if (auto* g = hud->atlasGauge.try_get_mut<UIRadialGauge>()) {
                         g->value = std::clamp(snap.atlasUtilizationPct * 0.01f, 0.0f, 1.0f);
@@ -819,7 +1574,6 @@ struct PointLightHudModule {
                     }
                 }
 
-                // Progress meters
                 if (hud->barRenderedViews.is_alive()) {
                     if (auto* b = hud->barRenderedViews.try_get_mut<UIProgressBar>()) {
                         const float denom = static_cast<float>(ctrl->viewBudget > 0u ? ctrl->viewBudget : 256u);

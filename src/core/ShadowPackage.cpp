@@ -156,9 +156,10 @@ namespace Lu {
                                            const CubeFaceBasis& face,
                                            float range,
                                            const glm::vec4 camPlanes[6]) {
-                const glm::vec3 farCenter = apex + face.forward * range;
-                const glm::vec3 rx = face.right * range;
-                const glm::vec3 uy = face.up * range;
+                const float padRange = range + 0.5f;
+                const glm::vec3 farCenter = apex + face.forward * padRange;
+                const glm::vec3 rx = face.right * padRange;
+                const glm::vec3 uy = face.up * padRange;
                 const glm::vec3 verts[5] = {
                     apex,
                     farCenter - rx - uy,
@@ -1337,6 +1338,16 @@ namespace Lu {
                 sd.cascadeCount = 6u;
                 sd.flags = 1u | (canReuseCache ? 2u : 0u) | ((validFaceMask & 0x3Fu) << 8u);
                 cpuLightData[entry.shadowIndex] = sd;
+            }
+
+            // Invalidate cachedValid for any light not actively occupying its atlas rect this frame
+            // so a light returning to a previously overwritten rect can never sample another light's depth.
+            for (auto& entry : registeredLights) {
+                if (entry.entity == 0 || entry.shadowIndex == 0xFFFFFFFFu) continue;
+                const bool activeThisFrame = (cpuLightData[entry.shadowIndex].flags & 1u) != 0u;
+                if (!cachingEnabled || !activeThisFrame) {
+                    entry.cachedValid = false;
+                }
             }
 
             if (cpuMatrices.empty()) {

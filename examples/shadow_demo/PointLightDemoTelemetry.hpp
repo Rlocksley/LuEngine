@@ -115,7 +115,11 @@ struct PointLightTelemetryModule {
 
                 const float dt = it.delta_time();
                 if (!ctrl->paused) {
-                    ctrl->animTime += dt;
+                    const float scaledDt = dt * ctrl->animSpeed;
+                    ctrl->animTime += scaledDt;
+                    if (ctrl->patrolObstaclesActive) {
+                        ctrl->obstacleTime += scaledDt;
+                    }
                 }
 
                 const auto st = Lu::Core::GetLatestShadowStats();

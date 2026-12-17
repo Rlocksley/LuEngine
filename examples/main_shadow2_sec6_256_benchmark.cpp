@@ -174,7 +174,7 @@ struct Benchmark256Module {
             .set<Lu::Component::Transform>(moonTr)
             .add<Lu::Component::TransformGpu>();
 
-        world.entity()
+        auto moonLightEnt = world.entity()
             .set(flecs::Parent{moonRoot})
             .add<Lu::Component::Static>()
             .set(Lu::Component::Light{
@@ -189,6 +189,10 @@ struct Benchmark256Module {
                 .depthBias = 0.0005f,
                 .maxShadowDistance = 120.0f
             });
+
+        if (auto* ctrl = world.try_get_mut<ControlState>()) {
+            ctrl->moonLightEntity = moonLightEnt;
+        }
 
         // --- 3. 256 Shadow-Casting Point Lights (224 Static Cached + 32 Dynamic Orbiting) ---
         constexpr uint32_t kGridSide = 16u;
@@ -267,13 +271,16 @@ struct Benchmark256Module {
                     bulb.add<Lu::Component::Static>();
                 }
 
+                const float baseIntensity = isDynamic ? 15.0f : 11.5f;
+                const float baseRadius = isDynamic ? 15.0f : 12.5f;
+
                 auto lightEnt = world.entity()
                     .set(flecs::Parent{root})
                     .set(Lu::Component::Light{
                         .type = Lu::LightType::Point,
                         .color = col,
-                        .intensity = isDynamic ? 15.0f : 11.5f,
-                        .radius = isDynamic ? 15.0f : 12.5f,
+                        .intensity = baseIntensity,
+                        .radius = baseRadius,
                         .castShadows = true
                     })
                     .set(Lu::Component::ShadowSettings{
@@ -286,6 +293,19 @@ struct Benchmark256Module {
                 if (!isDynamic) {
                     lightEnt.add<Lu::Component::Static>();
                 }
+
+                root.set<PointLightNode>({
+                    .index = idx,
+                    .activationRank = computeInterleavedLightRank(gx, gz),
+                    .homePos = glm::vec3(x, y, z),
+                    .baseColor = col,
+                    .baseIntensity = baseIntensity,
+                    .baseRadius = baseRadius,
+                    .defaultDynamic = isDynamic,
+                    .currentlyDynamic = isDynamic,
+                    .lightEntity = lightEnt,
+                    .bulbEntity = bulb
+                });
             }
         }
 
@@ -345,10 +365,65 @@ struct Benchmark256Module {
         world.system<Lu::Component::Transform, const PatrolObstacle>("AnimatePatrolObstaclesSystem")
             .each([](flecs::iter& it, size_t, Lu::Component::Transform& tr, const PatrolObstacle& p) {
                 const auto* ctrl = it.world().try_get<ControlState>();
-                const float tm = ctrl ? ctrl->animTime : 0.0f;
+                const float tm = ctrl ? ctrl->obstacleTime : 0.0f;
                 const float t = tm * p.speed + p.phase;
                 tr.position = p.startPos + p.axis * (std::sin(t) * p.travel);
                 tr.rotation = glm::angleAxis(tm * p.rotSpeed + p.phase, glm::vec3(0.0f, 1.0f, 0.0f));
+            });
+
+        // Section 2: Live Scene & Light Configuration System (runs only when dirty)
+        auto pointNodeQuery = world.query<const PointLightNode>();
+        world.system("ApplySceneConfigSystem")
+            .immediate()
+            .run([pointNodeQuery](flecs::iter& it) {
+                flecs::world w = it.world();
+                auto* ctrl = w.try_get_mut<ControlState>();
+                if (!ctrl || !ctrl->sceneConfigDirty) return;
+                ctrl->sceneConfigDirty = false;
+
+                uint32_t activeStatic = 0u;
+                uint32_t activeDynamic = 0u;
+
+                pointNodeQuery.each([&](const PointLightNode& node) {
+                    const bool active = (node.activationRank < ctrl->activePointLights);
+                    if (active) {
+                        if (node.currentlyDynamic) ++activeDynamic;
+                        else ++activeStatic;
+                    }
+
+                    if (node.lightEntity.is_alive()) {
+                        if (auto* l = node.lightEntity.try_get_mut<Lu::Component::Light>()) {
+                            l->intensity = active ? (node.baseIntensity * ctrl->intensityScale) : 0.0f;
+                            l->radius = node.baseRadius * ctrl->radiusScale;
+                            l->castShadows = active;
+                            node.lightEntity.modified<Lu::Component::Light>();
+                        }
+                    }
+
+                    if (node.bulbEntity.is_alive()) {
+                        if (auto* mat = node.bulbEntity.try_get_mut<Lu::Component::Material>()) {
+                            const float emScale = active
+                                ? ((node.currentlyDynamic ? 5.5f : 3.8f) * std::clamp(ctrl->intensityScale, 0.35f, 2.2f))
+                                : 0.05f;
+                            mat->emission = glm::vec4(node.baseColor * emScale, 1.0f);
+                            mat->albedo = active
+                                ? glm::vec4(node.baseColor, 1.0f)
+                                : glm::vec4(0.14f, 0.15f, 0.18f, 1.0f);
+                            node.bulbEntity.modified<Lu::Component::Material>();
+                        }
+                    }
+                });
+
+                ctrl->totalStaticLights = activeStatic;
+                ctrl->totalDynamicLights = activeDynamic;
+
+                if (ctrl->moonLightEntity.is_alive()) {
+                    if (auto* ml = ctrl->moonLightEntity.try_get_mut<Lu::Component::Light>()) {
+                        ml->intensity = ctrl->moonlightEnabled ? 0.35f : 0.0f;
+                        ml->castShadows = ctrl->moonlightEnabled;
+                        ctrl->moonLightEntity.modified<Lu::Component::Light>();
+                    }
+                }
             });
 
         world.system<const Lu::Component::InputState>("Shadow2Sec6HotkeySystem")
@@ -361,69 +436,97 @@ struct Benchmark256Module {
                 auto* ctrl = w.try_get_mut<ControlState>();
                 if (!ctrl) return;
 
+                if (input.wasKeyPressedThisFrame(Lu::KeyCode::keyTab)) {
+                    ctrl->drawerOpen = !ctrl->drawerOpen;
+                }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::keyC)) {
                     ctrl->staticCache = !ctrl->staticCache;
+                    ctrl->uiSyncDirty = true;
                     applyShadowControlsToEngine(*ctrl);
+                    pushDemoToast(w, "Static-Light Caching", ctrl->staticCache ? "Enabled" : "Disabled");
                     std::cout << "[Sec6] Static-Light Atlas Caching: " << (ctrl->staticCache ? "ON" : "OFF") << "\n";
                 }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::keyT)) {
                     ctrl->cull25D = !ctrl->cull25D;
+                    ctrl->uiSyncDirty = true;
                     applyShadowControlsToEngine(*ctrl);
+                    pushDemoToast(w, "Harada 2.5D Culling", ctrl->cull25D ? "Enabled" : "Disabled");
                     std::cout << "[Sec6] Harada 2.5D Depth-Bitmask Tiled Culling: " << (ctrl->cull25D ? "ON" : "OFF") << "\n";
                 }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::keyO)) {
                     ctrl->gpuOcclusion = !ctrl->gpuOcclusion;
+                    ctrl->uiSyncDirty = true;
                     applyShadowControlsToEngine(*ctrl);
+                    pushDemoToast(w, "GPU Light Occlusion", ctrl->gpuOcclusion ? "Enabled" : "Disabled");
                     std::cout << "[Sec6] GPU Light Occlusion Culling: " << (ctrl->gpuOcclusion ? "ON" : "OFF") << "\n";
                 }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::keyQ)) {
                     ctrl->pcfModeIdx = (ctrl->pcfModeIdx + 1u) % 5u;
+                    ctrl->uiSyncDirty = true;
                     applyShadowControlsToEngine(*ctrl);
+                    pushDemoToast(w, "PCF Quality", pcfLabel(ctrl->pcfModeIdx));
                     std::cout << "[Sec6] PCF Mode: " << pcfLabel(ctrl->pcfModeIdx) << "\n";
                 }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::keyB)) {
                     ctrl->budgetCapped = !ctrl->budgetCapped;
                     ctrl->viewBudget = ctrl->budgetCapped ? 128u : 0u;
+                    ctrl->uiSyncDirty = true;
                     applyShadowControlsToEngine(*ctrl);
+                    pushDemoToast(w, "Shadow View Budget",
+                                  ctrl->viewBudget > 0u ? "128 views/frame" : "Unlimited");
                     std::cout << "[Sec6] Shadow View Budget: " << (ctrl->viewBudget > 0u ? "128 views/frame" : "Unlimited") << "\n";
                 }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::keyD)) {
                     ctrl->debugMode = (ctrl->debugMode == 0u) ? 1u : 0u;
+                    ctrl->uiSyncDirty = true;
                     applyShadowControlsToEngine(*ctrl);
+                    pushDemoToast(w, "Shadow Atlas PiP", ctrl->debugMode ? "Visible" : "Hidden");
                     std::cout << "[Sec6] Shadow Atlas PiP: " << (ctrl->debugMode ? "ON" : "OFF") << "\n";
                 }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::keyP)) {
                     ctrl->paused = !ctrl->paused;
+                    ctrl->uiSyncDirty = true;
+                    pushDemoToast(w, "Simulation", ctrl->paused ? "Paused" : "Resumed");
                     std::cout << "[Sec6] Animation: " << (ctrl->paused ? "PAUSED" : "RUNNING") << "\n";
                 }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::keyH)) {
                     ctrl->statsCardVisible = !ctrl->statsCardVisible;
+                    ctrl->uiSyncDirty = true;
                 }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::keyU)) {
                     ctrl->hudVisible = !ctrl->hudVisible;
                 }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::key1)) {
                     ctrl->themeIdx = 0u;
+                    ctrl->uiSyncDirty = true;
                     applyThemeByIndex(w, ctrl->themeIdx);
+                    pushDemoToast(w, "UI Theme", themeName(ctrl->themeIdx));
                 }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::key2)) {
                     ctrl->themeIdx = 1u;
+                    ctrl->uiSyncDirty = true;
                     applyThemeByIndex(w, ctrl->themeIdx);
+                    pushDemoToast(w, "UI Theme", themeName(ctrl->themeIdx));
                 }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::key3)) {
                     ctrl->themeIdx = 2u;
+                    ctrl->uiSyncDirty = true;
                     applyThemeByIndex(w, ctrl->themeIdx);
+                    pushDemoToast(w, "UI Theme", themeName(ctrl->themeIdx));
                 }
                 if (input.wasKeyPressedThisFrame(Lu::KeyCode::key4)) {
                     ctrl->themeIdx = 3u;
+                    ctrl->uiSyncDirty = true;
                     applyThemeByIndex(w, ctrl->themeIdx);
+                    pushDemoToast(w, "UI Theme", themeName(ctrl->themeIdx));
                 }
             });
 
-        std::cout << "\n=== LuEngine Point-Light 256 Benchmark Showcase (Section 1: Live SDF Telemetry HUD) ===\n"
+        std::cout << "\n=== LuEngine Point-Light 256 Benchmark Showcase (Section 2: Control Center Drawer) ===\n"
                   << "Scene: 16-room occluded hall | " << kTotalLights << " shadow-casting point lights ("
                   << staticCount << " static cached + " << dynamicCount << " dynamic) + 1 moonlight + 16 patrolling obstacles\n"
                   << "  WASD + RMB   : Fly through rooms & corridors\n"
+                  << "  [Tab]        : Open / Close slide-out Control Center Drawer (Pipeline / Scene / Display)\n"
                   << "  [C/T/O/Q/B]  : Toggle Cache / 2.5D / GPU Occlusion / PCF Mode / View Budget\n"
                   << "  [D] / [P]    : Toggle Shadow Atlas PiP / Pause Animation\n"
                   << "  [H] / [U]    : Toggle Statistics Card / Toggle Entire HUD\n"
