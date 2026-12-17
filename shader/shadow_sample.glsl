@@ -1,0 +1,177 @@
+// Shadow evaluation header for LuEngine's Unified 2D Shadow Atlas (ShadowStrategy2).
+// Expects the including fragment shader to declare:
+//   - uniform ShadowConfigBuffer { ShadowConfigGpu shadowConfig; };
+//   - readonly buffer ShadowLightBuffer { ShadowLightData shadowLights[]; };
+//   - readonly buffer ShadowMatrixBuffer { mat4 shadowMatrices[]; };
+//   - uniform sampler2DShadow shadowAtlas;
+
+#ifndef LU_SHADOW_SAMPLE_GLSL
+#define LU_SHADOW_SAMPLE_GLSL
+
+#include "shadow_common.glsl"
+
+// WickedEngine's 16-tap Vogel disk offsets (shadowHF.hlsli).
+const vec2 SHADOW_VOGEL_16[16] = vec2[16](
+    vec2( 0.176776695,  0.000000000),
+    vec2(-0.225670791,  0.206970446),
+    vec2( 0.034572144, -0.393769890),
+    vec2( 0.273828298,  0.376128286),
+    vec2(-0.509464145, -0.147644311),
+    vec2( 0.517990947, -0.274704307),
+    vec2(-0.251283437,  0.586192369),
+    vec2(-0.213076457, -0.650013089),
+    vec2( 0.654032648,  0.320496410),
+    vec2(-0.766213417,  0.174348325),
+    vec2( 0.453363121, -0.680876255),
+    vec2( 0.145410866,  0.844577909),
+    vec2(-0.742994726, -0.491009951),
+    vec2( 0.916328073, -0.159712851),
+    vec2(-0.625838637,  0.717830062),
+    vec2(-0.070675761, -0.981741548)
+);
+
+float shadowIGN(vec2 fragCoord) {
+    return fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
+}
+
+float sampleShadowRectVogel(vec2 localUv,
+                            float refDepth,
+                            vec2 rectOrigin,
+                            vec2 rectSize,
+                            float penumbraScale) {
+    vec2 rcpAtlas = vec2(shadowConfig.rcpAtlasWidth, shadowConfig.rcpAtlasHeight);
+    vec2 borderInset = 0.75 * rcpAtlas;
+    vec2 uvMin = rectOrigin + borderInset;
+    vec2 uvMax = rectOrigin + rectSize - borderInset;
+    vec2 centerUv = clamp(rectOrigin + localUv * rectSize, uvMin, uvMax);
+
+    uint taps = shadowConfig.tapCount;
+    if (taps <= 1u) {
+        return texture(shadowAtlas, vec3(centerUv, refDepth));
+    }
+
+    vec2 spread = rcpAtlas * (penumbraScale * 8.0 + 2.0);
+    float angle = shadowIGN(gl_FragCoord.xy) * 6.28318530718;
+    float s = sin(angle);
+    float c = cos(angle);
+    mat2 rot = mat2(c, -s, s, c);
+
+    uint stepStride = (taps <= 4u) ? 4u : ((taps <= 8u) ? 2u : 1u);
+    uint sampleCount = (taps <= 4u) ? 4u : ((taps <= 8u) ? 8u : 16u);
+
+    float sum = 0.0;
+    for (uint i = 0u; i < sampleCount; ++i) {
+        vec2 offset = (rot * SHADOW_VOGEL_16[i * stepStride]) * spread;
+        vec2 tapUv = clamp(centerUv + offset, uvMin, uvMax);
+        sum += texture(shadowAtlas, vec3(tapUv, refDepth));
+    }
+    return sum / float(sampleCount);
+}
+
+bool projectDirCascade(uint matrixIdx,
+                       vec3 worldPos,
+                       vec3 worldNormal,
+                       float normalBiasMult,
+                       float cascadePixelWidth,
+                       out vec2 outUv,
+                       out float outNdcZ,
+                       out float outEdgeMax) {
+    mat4 vp = shadowMatrices[matrixIdx];
+    // Row 0 length of ortho VP equals 1.0 / cascadeRadius -> exact world texel size for this cascade.
+    float invRadius = max(length(vec3(vp[0][0], vp[1][0], vp[2][0])), 1e-5);
+    float texelWorldSize = (2.0 / invRadius) / max(cascadePixelWidth, 1.0);
+
+    vec3 biasedPos = worldPos + worldNormal * (normalBiasMult * texelWorldSize * 1.5);
+    vec4 clip = vp * vec4(biasedPos, 1.0);
+    vec3 ndc = clip.xyz / max(clip.w, 1e-6);
+
+    outEdgeMax = max(abs(ndc.x), abs(ndc.y));
+    outUv = ndc.xy * 0.5 + 0.5;
+    outNdcZ = ndc.z;
+    return (outEdgeMax <= 0.99 && ndc.z >= 0.001 && ndc.z <= 0.999);
+}
+
+float evaluateDirectionalShadow(ShadowLightData sd, vec3 worldPos, vec3 worldNormal) {
+    float cascadePxW = sd.atlasMulAdd.x * shadowConfig.atlasWidth;
+
+    for (uint c = 0u; c < sd.cascadeCount; ++c) {
+        vec2 uv;
+        float ndcZ;
+        float edgeMax;
+        if (projectDirCascade(sd.matrixOffset + c, worldPos, worldNormal, sd.biasParams.x, cascadePxW, uv, ndcZ, edgeMax)) {
+            vec2 rectOrigin = sd.atlasMulAdd.zw + vec2(float(c) * sd.atlasMulAdd.x, 0.0);
+            float refDepth = clamp(ndcZ + sd.biasParams.y, 0.0, 1.0);
+            float sh = sampleShadowRectVogel(uv, refDepth, rectOrigin, sd.atlasMulAdd.xy, sd.biasParams.z);
+
+            // Smoothly blend the outer 12% of cascade c with cascade c + 1.
+            float blendFactor = clamp((edgeMax - 0.87) / 0.12, 0.0, 1.0);
+            if (blendFactor > 0.0 && (c + 1u) < sd.cascadeCount) {
+                vec2 uvNext;
+                float ndcZNext;
+                float edgeNext;
+                if (projectDirCascade(sd.matrixOffset + c + 1u, worldPos, worldNormal, sd.biasParams.x, cascadePxW, uvNext, ndcZNext, edgeNext)) {
+                    vec2 nextOrigin = sd.atlasMulAdd.zw + vec2(float(c + 1u) * sd.atlasMulAdd.x, 0.0);
+                    float refNext = clamp(ndcZNext + sd.biasParams.y, 0.0, 1.0);
+                    float shNext = sampleShadowRectVogel(uvNext, refNext, nextOrigin, sd.atlasMulAdd.xy, sd.biasParams.z);
+                    sh = mix(sh, shNext, blendFactor);
+                }
+            }
+            return sh;
+        }
+    }
+    return 1.0;
+}
+
+vec3 evaluateShadowDebugTint(uint shadowIndex, vec3 worldPos, vec3 worldNormal) {
+    if (shadowConfig.debugMode != 2u || shadowConfig.enabled == 0u || shadowIndex == SHADOW_INVALID_INDEX) {
+        return vec3(1.0);
+    }
+    ShadowLightData sd = shadowLights[shadowIndex];
+    if ((sd.flags & SHADOW_FLAG_VALID) == 0u || sd.lightType != SHADOW_LIGHT_DIRECTIONAL) {
+        return vec3(1.0);
+    }
+    const vec3 kCascadeColors[4] = vec3[4](
+        vec3(1.0, 0.35, 0.35), // Cascade 0: Red
+        vec3(0.35, 1.0, 0.35), // Cascade 1: Green
+        vec3(0.35, 0.55, 1.0), // Cascade 2: Blue
+        vec3(1.0, 0.90, 0.30)  // Cascade 3: Yellow
+    );
+    float cascadePxW = sd.atlasMulAdd.x * shadowConfig.atlasWidth;
+    for (uint c = 0u; c < sd.cascadeCount; ++c) {
+        vec2 uv;
+        float ndcZ;
+        float edgeMax;
+        if (projectDirCascade(sd.matrixOffset + c, worldPos, worldNormal, sd.biasParams.x, cascadePxW, uv, ndcZ, edgeMax)) {
+            return kCascadeColors[min(c, 3u)];
+        }
+    }
+    return vec3(0.6, 0.6, 0.6);
+}
+
+float evaluateShadow(uint shadowIndex,
+                     vec3 worldPos,
+                     vec3 worldNormal,
+                     vec3 lightPos,
+                     vec3 lightDir,
+                     float viewDepth) {
+    if (shadowConfig.enabled == 0u || shadowIndex == SHADOW_INVALID_INDEX) {
+        return 1.0;
+    }
+
+    ShadowLightData sd = shadowLights[shadowIndex];
+    if ((sd.flags & SHADOW_FLAG_VALID) == 0u) {
+        return 1.0;
+    }
+
+    if (sd.lightType == SHADOW_LIGHT_DIRECTIONAL) {
+        float sh = evaluateDirectionalShadow(sd, worldPos, worldNormal);
+        float maxDist = max(sd.biasParams.w, 1.0);
+        float fade = smoothstep(maxDist * 0.85, maxDist, viewDepth);
+        return mix(sh, 1.0, fade);
+    }
+
+    // Spot (Section 3) and Point (Section 4) lights added next.
+    return 1.0;
+}
+
+#endif // LU_SHADOW_SAMPLE_GLSL

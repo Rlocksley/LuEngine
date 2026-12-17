@@ -20,12 +20,11 @@ namespace Lu{
         bool depthTestEnable{true};
         VkCompareOp depthCompareOp{VK_COMPARE_OP_LESS};
 
-        // Optional custom VSM shadow vertex shader (e.g. for vertex-deforming foliage, cloth, water).
-        // Empty = automatically uses the package's standard VSM shader
-        // (vsm_mesh_standard / vsm_skeleton_standard / vsm_multimesh_standard).
-        std::string vsmVertexShader{};
+        // Optional custom shadow vertex shader (e.g. for vertex-deforming foliage, cloth, water).
+        // Empty = automatically uses the package's standard shadow shader.
+        std::string shadowVertexShader{};
         // Optional shadow-pass cull mode override (VK_CULL_MODE_FLAG_BITS_MAX_ENUM = inherit cullMode / default).
-        VkCullModeFlags vsmCullMode{VK_CULL_MODE_FLAG_BITS_MAX_ENUM};
+        VkCullModeFlags shadowCullMode{VK_CULL_MODE_FLAG_BITS_MAX_ENUM};
     };
 
     // Transparent 3D graphics pipeline configuration (Weighted Blended OIT).
@@ -44,9 +43,9 @@ namespace Lu{
         bool depthTestEnable{true};
         VkCompareOp depthCompareOp{VK_COMPARE_OP_LESS};
 
-        // Optional custom VSM shadow vertex shader (empty = package standard VSM shader).
-        std::string vsmVertexShader{};
-        VkCullModeFlags vsmCullMode{VK_CULL_MODE_FLAG_BITS_MAX_ENUM};
+        // Optional custom shadow vertex shader (empty = package standard shadow shader).
+        std::string shadowVertexShader{};
+        VkCullModeFlags shadowCullMode{VK_CULL_MODE_FLAG_BITS_MAX_ENUM};
     };
 
     // Half-resolution volumetric 3D graphics pipeline configuration (SDF fire, smoke, glow, fog).

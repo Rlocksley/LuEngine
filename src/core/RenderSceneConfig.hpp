@@ -8,7 +8,7 @@
 namespace Lu {
     namespace Core {
 
-        enum class VsmQualityPreset : uint8_t {
+        enum class ShadowQualityPreset : uint8_t {
             Disabled = 0,
             Low,
             Medium,
@@ -16,43 +16,62 @@ namespace Lu {
             Ultra
         };
 
-        struct VsmConfig {
-            VsmQualityPreset preset{VsmQualityPreset::High};
-            uint32_t staticPoolPagesX{64};     // 64x32 = 2048 pages (8192x4096 D32_SFLOAT)
-            uint32_t staticPoolPagesY{32};
-            uint32_t dynamicPoolPagesX{32};    // 32x32 = 1024 pages (4096x4096 D32_SFLOAT)
-            uint32_t dynamicPoolPagesY{32};
-            uint32_t virtualPagesDim{VSM_VIRTUAL_PAGES_DIM};
-            uint32_t maxVirtualMaps{VSM_MAX_VIRTUAL_MAPS};
+        struct ShadowConfig {
+            ShadowQualityPreset preset{ShadowQualityPreset::High};
+            uint32_t maxAtlasDim{8192};           // Max 2D atlas width/height (grows dynamically up to this cap)
+            VkFormat atlasFormat{VK_FORMAT_D16_UNORM};
+            uint32_t maxShadowRes2D{1024};        // Max resolution for directional cascades & spotlights
+            uint32_t maxShadowResCube{256};       // Max per-face resolution for point lights
+            uint32_t dirCascadeCount{4};          // 1..SHADOW_MAX_DIR_CASCADES
+            uint32_t pcfTapCount{16};             // 1, 4, 8, or 16 Vogel-disk taps
+            uint32_t maxShadowViewsPerFrame{0};   // 0 = unlimited; >0 = view budget for dense scenes
+            bool debugOverlay{false};
+            uint32_t debugMode{0};                // 0=off, 1=atlas PiP, 2=cascade tint, 3=light heatmap
 
-            bool enabled() const { return preset != VsmQualityPreset::Disabled; }
-            uint32_t totalStaticPages() const { return staticPoolPagesX * staticPoolPagesY; }
-            uint32_t totalDynamicPages() const { return dynamicPoolPagesX * dynamicPoolPagesY; }
+            bool enabled() const { return preset != ShadowQualityPreset::Disabled && maxAtlasDim > 0u; }
 
-            static VsmConfig FromPreset(VsmQualityPreset p) {
-                VsmConfig c{};
+            static ShadowConfig FromPreset(ShadowQualityPreset p) {
+                ShadowConfig c{};
                 c.preset = p;
                 switch (p) {
-                    case VsmQualityPreset::Disabled:
-                        c.staticPoolPagesX = 0; c.staticPoolPagesY = 0;
-                        c.dynamicPoolPagesX = 0; c.dynamicPoolPagesY = 0;
-                        c.maxVirtualMaps = 0;
+                    case ShadowQualityPreset::Disabled:
+                        c.maxAtlasDim = 0;
+                        c.maxShadowRes2D = 0;
+                        c.maxShadowResCube = 0;
+                        c.dirCascadeCount = 0;
+                        c.pcfTapCount = 0;
                         break;
-                    case VsmQualityPreset::Low:
-                        c.staticPoolPagesX = 32; c.staticPoolPagesY = 16;  // 512 pages
-                        c.dynamicPoolPagesX = 16; c.dynamicPoolPagesY = 16; // 256 pages
+                    case ShadowQualityPreset::Low:
+                        c.maxAtlasDim = 2048;
+                        c.atlasFormat = VK_FORMAT_D16_UNORM;
+                        c.maxShadowRes2D = 512;
+                        c.maxShadowResCube = 128;
+                        c.dirCascadeCount = 3;
+                        c.pcfTapCount = 4;
                         break;
-                    case VsmQualityPreset::Medium:
-                        c.staticPoolPagesX = 32; c.staticPoolPagesY = 32;  // 1024 pages
-                        c.dynamicPoolPagesX = 32; c.dynamicPoolPagesY = 16; // 512 pages
+                    case ShadowQualityPreset::Medium:
+                        c.maxAtlasDim = 4096;
+                        c.atlasFormat = VK_FORMAT_D16_UNORM;
+                        c.maxShadowRes2D = 1024;
+                        c.maxShadowResCube = 256;
+                        c.dirCascadeCount = 3;
+                        c.pcfTapCount = 8;
                         break;
-                    case VsmQualityPreset::High:
-                        c.staticPoolPagesX = 64; c.staticPoolPagesY = 32;  // 2048 pages
-                        c.dynamicPoolPagesX = 32; c.dynamicPoolPagesY = 32; // 1024 pages
+                    case ShadowQualityPreset::High:
+                        c.maxAtlasDim = 8192;
+                        c.atlasFormat = VK_FORMAT_D16_UNORM;
+                        c.maxShadowRes2D = 1024;
+                        c.maxShadowResCube = 256;
+                        c.dirCascadeCount = 4;
+                        c.pcfTapCount = 16;
                         break;
-                    case VsmQualityPreset::Ultra:
-                        c.staticPoolPagesX = 64; c.staticPoolPagesY = 48;  // 3072 pages
-                        c.dynamicPoolPagesX = 64; c.dynamicPoolPagesY = 24; // 1536 pages
+                    case ShadowQualityPreset::Ultra:
+                        c.maxAtlasDim = 8192;
+                        c.atlasFormat = VK_FORMAT_D32_SFLOAT;
+                        c.maxShadowRes2D = 2048;
+                        c.maxShadowResCube = 512;
+                        c.dirCascadeCount = 4;
+                        c.pcfTapCount = 16;
                         break;
                 }
                 return c;
@@ -182,8 +201,8 @@ namespace Lu {
             uint32_t maxCombinedImageSamplers{16384};
             uint32_t maxStorageImages{1024};
 
-            // Virtual Shadow Mapping configuration (Disabled in LoadingPreset = 0 MB VRAM)
-            VsmConfig vsm{VsmConfig::FromPreset(VsmQualityPreset::High)};
+            // Unified 2D Shadow Atlas configuration (Disabled in LoadingPreset = 0 MB VRAM)
+            ShadowConfig shadow{ShadowConfig::FromPreset(ShadowQualityPreset::High)};
 
             // Tier 1 LOD configuration (Disabled in LoadingPreset)
             LodConfig lod{LodConfig::FromPreset(LodQualityPreset::High)};
@@ -217,7 +236,7 @@ namespace Lu {
                 cfg.maxStorageBuffers = 16384;
                 cfg.maxCombinedImageSamplers = 16384;
                 cfg.maxStorageImages = 256;
-                cfg.vsm = VsmConfig::FromPreset(VsmQualityPreset::Disabled);
+                cfg.shadow = ShadowConfig::FromPreset(ShadowQualityPreset::Disabled);
                 cfg.lod = LodConfig::FromPreset(LodQualityPreset::Disabled);
                 return cfg;
             }

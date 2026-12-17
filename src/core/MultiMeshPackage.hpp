@@ -17,7 +17,7 @@
 #include "Time.hpp"
 #include "TransformPackage.hpp"
 #include "TripleBuffers.hpp"
-#include "VirtualShadowPackage.hpp"
+#include "ShadowPackage.hpp"
 #include "LodPackage.hpp"
 #include "instance/MaterialInstance.hpp"
 #include "instance/TransformInstance.hpp"
@@ -176,7 +176,7 @@ namespace Lu{
                              const TransformPackage& transforms, const TexturePackage& textures,
                              const GeometryPackage<Vertex::Mesh>& geometry,
                              const Noise3DPackage& noise3D,
-                             const VirtualShadowPackage& vsm,
+                             const ShadowPackage& shadow,
                              const LodPackage& lod) :
                             instanceBuffer(MAX_ECS_REQUESTS_PROCESSED_PER_FRAME*MAX_FRAMES_IN_FLIGHT,
                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
@@ -270,11 +270,10 @@ namespace Lu{
                         10, noise3D.getSampler(), noise3D.getViews(),
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
-                    .addUniformBuffer(11, vsm.getConfigBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
-                    .addStorageBuffer(12, vsm.getProjectionBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
-                    .addStorageBuffer(13, vsm.getPageTableBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
-                    .addSampledImage(14, vsm.getNearestSampler(), vsm.getStaticAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
-                    .addSampledImage(15, vsm.getNearestSampler(), vsm.getDynamicAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .addUniformBuffer(11, shadow.getConfigBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .addStorageBuffer(12, shadow.getLightDataBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .addStorageBuffer(13, shadow.getMatrixBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .addSampledImage(14, shadow.getCompareSampler(), shadow.getAtlasView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
                     .addUniformBuffer(16, lod.getConfigBuffer(), VK_SHADER_STAGE_FRAGMENT_BIT)
                     .addStorageBuffer(17, multiMeshLodStateBuffer, VK_SHADER_STAGE_FRAGMENT_BIT)
                     .build();

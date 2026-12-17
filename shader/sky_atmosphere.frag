@@ -17,7 +17,7 @@ struct Light {
     vec4 params;
     uint type;
     uint transformId;
-    uint vsmId;
+    uint shadowIndex;
     uint shadowFlags;
 };
 

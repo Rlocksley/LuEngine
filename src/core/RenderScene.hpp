@@ -12,7 +12,7 @@
 #include "GeometryPackage.hpp"
 #include "LodPackage.hpp"
 #include "LightPackage.hpp"
-#include "VirtualShadowPackage.hpp"
+#include "ShadowPackage.hpp"
 #include "MeshPackage.hpp"
 #include "MultiMeshPackage.hpp"
 #include "SkeletonPackage.hpp"
@@ -90,7 +90,7 @@ namespace Lu {
                 LightPackage lights;
                 GeometryPackage<Vertex::Mesh> meshGeometry;
                 LodPackage lod;
-                VirtualShadowPackage vsm;
+                ShadowPackage shadow;
                 TexturePackage texture;
                 Noise3DPackage noise3D;
                 MeshPackage mesh;
@@ -121,18 +121,18 @@ namespace Lu {
                           cfg.maxIndicesPerMesh,
                           cfg.maxMeshInfos),
                       lod(cfg.lod),
-                      vsm(cfg.vsm, camera, lights, transform, meshGeometry, lod),
+                      shadow(cfg.shadow, camera, lights, transform, meshGeometry, lod),
                       texture(),
                       noise3D(),
-                      mesh(camera, lights, transform, texture, meshGeometry, vsm, lod),
-                      multiMesh(camera, lights, transform, texture, meshGeometry, noise3D, vsm, lod),
+                      mesh(camera, lights, transform, texture, meshGeometry, shadow, lod),
+                      multiMesh(camera, lights, transform, texture, meshGeometry, noise3D, shadow, lod),
                       skeletonGeometry(
                           cfg.maxSkeletonVertexBufferSize,
                           cfg.maxSkeletonIndexBufferSize,
                           cfg.maxVerticesPerSkeletonMesh,
                           cfg.maxIndicesPerSkeletonMesh,
                           cfg.maxSkeletonMeshInfos),
-                      skeleton(camera, lights, transform, texture, skeletonGeometry, vsm, lod),
+                      skeleton(camera, lights, transform, texture, skeletonGeometry, shadow, lod),
                       camera2D(),
                       transform2D(),
                       clip2D(),
@@ -147,9 +147,7 @@ namespace Lu {
                       mesh2D(camera2D, transform2D, clip2D, texture, mesh2DGeometry),
                       transparent2D(),
                       oit() {
-                    vsm.bindMeshBuffer(mesh.getMeshBuffer());
-                    vsm.bindSkeletonBuffers(skeleton.getMeshBuffer(), skeleton.getSkeletonBuffer(), skeletonGeometry);
-                    vsm.bindMultiMeshBuffers(multiMesh.getMultiMeshBuffer(), multiMesh.getMultiMeshParamsBuffer());
+                    shadow.bindMeshBuffer(mesh.getMeshBuffer());
                 }
             };
 

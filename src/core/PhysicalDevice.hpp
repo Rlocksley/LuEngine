@@ -22,6 +22,9 @@ namespace Lu
         //Depth Format
         inline VkFormat depthVkFormat;
 
+        // Shadow multi-viewport limit (clamped to <= 16)
+        inline uint32_t maxShadowViewports{1u};
+
         //WBOIT Formats
         inline VkFormat oitAccumVkFormat;
         inline VkFormat oitRevealVkFormat;

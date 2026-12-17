@@ -133,6 +133,7 @@ namespace Lu
             vulkan12Features.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
             vulkan12Features.drawIndirectCount = VK_TRUE;
             vulkan12Features.bufferDeviceAddress = VK_TRUE;
+            vulkan12Features.shaderOutputViewportIndex = VK_TRUE;
             vulkan12Features.pNext = &dynamicRenderingFeatures;
 
             VkPhysicalDeviceVulkan11Features vulkan11Features{};
@@ -149,6 +150,7 @@ namespace Lu
             deviceFeatures2.features.independentBlend = VK_TRUE;
             deviceFeatures2.features.shaderClipDistance = VK_TRUE;
             deviceFeatures2.features.depthClamp = VK_TRUE;
+            deviceFeatures2.features.multiViewport = VK_TRUE;
             deviceFeatures2.pNext = &vulkan11Features;
 
             vkGetPhysicalDeviceFeatures2(device, &deviceFeatures2);
@@ -159,6 +161,7 @@ namespace Lu
                      deviceFeatures2.features.independentBlend &&
                      deviceFeatures2.features.shaderClipDistance &&
                      deviceFeatures2.features.depthClamp &&
+                     deviceFeatures2.features.multiViewport &&
                    vulkan11Features.shaderDrawParameters &&
                    vulkan11Features.multiview &&
                    vulkan12Features.runtimeDescriptorArray &&
@@ -166,6 +169,7 @@ namespace Lu
                    vulkan12Features.shaderStorageBufferArrayNonUniformIndexing &&
                    vulkan12Features.drawIndirectCount &&
                    vulkan12Features.bufferDeviceAddress &&
+                   vulkan12Features.shaderOutputViewportIndex &&
                    dynamicRenderingFeatures.dynamicRendering &&
                    dgcFeatures.deviceGeneratedCommands &&
                    maintenance5Features.maintenance5;
@@ -431,6 +435,7 @@ namespace Lu
             pickVkPresentModeKHR();
 
             getVkPhysicalDeviceProperties();
+            maxShadowViewports = std::min(vkPhysicalDeviceProperties.limits.maxViewports, 16u);
             getVkPhysicalDeviceMemoryProperties();
             getVkSurfaceCapabilitiesKHR();
 

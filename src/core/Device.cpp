@@ -38,6 +38,7 @@ namespace Lu
             vulkan12Features.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
             vulkan12Features.drawIndirectCount = VK_TRUE;
             vulkan12Features.bufferDeviceAddress = VK_TRUE;
+            vulkan12Features.shaderOutputViewportIndex = VK_TRUE;
             vulkan12Features.pNext = &vulkan13Features;
             
             // Enable Vulkan 1.1 features (multiview is a promoted feature, so enable it here)
@@ -65,6 +66,7 @@ namespace Lu
             enabledFeatures2.features.independentBlend = VK_TRUE;
             enabledFeatures2.features.shaderClipDistance = VK_TRUE;
             enabledFeatures2.features.depthClamp = VK_TRUE;
+            enabledFeatures2.features.multiViewport = VK_TRUE;
             enabledFeatures2.pNext = &vulkan11Features;
             createInfo.pNext = &enabledFeatures2;
 

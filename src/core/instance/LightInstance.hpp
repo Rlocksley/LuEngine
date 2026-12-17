@@ -10,23 +10,23 @@ namespace Lu{
             glm::vec4 params{0.0f}; // x = radius, y = cos(innerCutoff), z = cos(outerCutoff), w = sourceRadius
             uint32_t type{0};   // 0 = point, 1 = spot, 2 = directional
             uint32_t transformId{0}; // ID of the transform associated with this light
-            uint32_t vsmId{0xFFFFFFFFu}; // Base virtual shadow map index (0xFFFFFFFFu = non-shadow-casting)
-            uint32_t shadowFlags{0};     // BIT0=CastShadows, BIT1=StaticCacheEnabled, bits[8..15]=vsmMapCount
+            uint32_t shadowIndex{0xFFFFFFFFu}; // Index into ShadowLightData[] (0xFFFFFFFFu = non-shadow-casting)
+            uint32_t shadowFlags{0};           // BIT0=CastShadows, BIT1=StaticCacheEnabled, bits[8..15]=cascadeCount/faceMask
 
             Light() = default;
 
             Light(const Component::Light& light, const uint32_t transformId,
-                  const uint32_t inVsmId = 0xFFFFFFFFu,
+                  const uint32_t inShadowIndex = 0xFFFFFFFFu,
                   const Component::ShadowSettings& shadow = {},
-                  const uint32_t vsmMapCount = 0u):
+                  const uint32_t shadowMapCount = 0u):
                 color(glm::vec4(light.color, light.intensity)),
                 params(glm::vec4(light.radius, cos(light.innerCutoff), cos(light.outerCutoff), shadow.sourceRadius)),
                 type(static_cast<uint32_t>(light.type)),
                 transformId(transformId),
-                vsmId(light.castShadows ? inVsmId : 0xFFFFFFFFu),
+                shadowIndex(light.castShadows ? inShadowIndex : 0xFFFFFFFFu),
                 shadowFlags((light.castShadows ? 1u : 0u) |
                             (shadow.staticCacheEnabled ? 2u : 0u) |
-                            ((vsmMapCount & 0xFFu) << 8))
+                            ((shadowMapCount & 0xFFu) << 8))
                 {}
         };
 

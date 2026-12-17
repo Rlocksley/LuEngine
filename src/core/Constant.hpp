@@ -75,19 +75,15 @@ namespace Lu{
         // positionZ (layer of a Transform2D) is clamped to this range; layer 65535 is the front-most.
         const uint32_t TRANSFORM_2D_LAYER_COUNT = 65536;
 
-        // ---- Virtual Shadow Mapping (VSM) ---------------------------------
-        // Must match the VSM shaders (vsm_*.comp, vsm_*.vert, vsm_sample.glsl)
-        const uint32_t VSM_PAGE_SIZE = 128;
-        const uint32_t VSM_VIRTUAL_PAGES_DIM = 16;             // 16x16 pages = 2048x2048 per virtual map/clipmap level/cubemap face
-        const uint32_t VSM_DIR_CLIPMAP_LEVELS = 6;             // 6 toroidal clipmap levels (12m -> 384m)
-        const uint32_t VSM_MAX_SHADOW_LIGHTS = 64;
-        const uint32_t VSM_MAX_VIRTUAL_MAPS = 128;
-        const uint32_t VSM_MAX_INVALIDATION_BOUNDS = 1024;
-        const uint32_t VSM_MAX_PIPE_SLOTS = 8;                 // Slot 0 = standard, slots 1..7 = custom VSM shaders per domain
-        const uint32_t VSM_MAX_MESH_DRAWS_PER_SLOT = 16384;
-        const uint32_t VSM_MAX_SKELETON_DRAWS_PER_SLOT = 8192;
-        const uint32_t VSM_MAX_MULTIMESH_DRAWS_PER_SLOT = 65536;
-        const uint32_t VSM_MAX_MULTIMESH_VISIBLE_INSTANCES = 4194304;
-        const uint32_t VSM_MAX_DRAWS_PER_PASS = VSM_MAX_MESH_DRAWS_PER_SLOT;
+        // ---- Unified 2D Shadow Atlas (ShadowStrategy2) --------------------
+        // Must match the shadow shaders (shadow_common.glsl, shadow_sample.glsl, shadow_*.comp/vert)
+        const uint32_t SHADOW_MAX_LIGHTS = 256;
+        const uint32_t SHADOW_MAX_DIR_CASCADES = 4;
+        const uint32_t SHADOW_MAX_VIEWS_PER_BATCH = 16;
+        const uint32_t SHADOW_MAX_BATCHES = 64;
+        const uint32_t SHADOW_MAX_TOTAL_VIEWS = SHADOW_MAX_BATCHES * SHADOW_MAX_VIEWS_PER_BATCH; // 1024
+        const uint32_t SHADOW_MAX_MATRICES = 256;
+        const uint32_t SHADOW_MAX_PIPE_SLOTS = 8;
+        const uint32_t SHADOW_MAX_MESH_DRAWS_PER_BATCH = 65536;
     }
 }

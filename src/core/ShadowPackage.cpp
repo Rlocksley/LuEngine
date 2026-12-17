@@ -1,0 +1,871 @@
+#include "ShadowPackage.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace Lu {
+    namespace Core {
+
+        namespace {
+            VkFormat resolveShadowDepthFormat(VkFormat preferred) {
+                std::vector<VkFormat> candidates;
+                candidates.push_back(preferred);
+                if (preferred != VK_FORMAT_D16_UNORM) candidates.push_back(VK_FORMAT_D16_UNORM);
+                if (preferred != VK_FORMAT_D32_SFLOAT) candidates.push_back(VK_FORMAT_D32_SFLOAT);
+                return findSupportedFormat(
+                    candidates,
+                    VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                    VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                    VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
+            }
+
+            // Extracts 6 normalized inward-facing world-space frustum planes from a Vulkan [0, 1] VP matrix.
+            // Note: For Reverse-Z (near = 1.0, far = 0.0), plane 4 (near) is (row3 - row2) and plane 5 (far) is row2.
+            void extractReverseZFrustumPlanes(const glm::mat4& vp, glm::vec4 outPlanes[6], bool extendNearForDir) {
+                const glm::vec4 row0(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);
+                const glm::vec4 row1(vp[0][1], vp[1][1], vp[2][1], vp[3][1]);
+                const glm::vec4 row2(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
+                const glm::vec4 row3(vp[0][3], vp[1][3], vp[2][3], vp[3][3]);
+
+                outPlanes[0] = row3 + row0; // Left:   x >= -w
+                outPlanes[1] = row3 - row0; // Right:  x <=  w
+                outPlanes[2] = row3 + row1; // Top:    y >= -w
+                outPlanes[3] = row3 - row1; // Bottom: y <=  w
+                outPlanes[4] = row3 - row2; // Near (Reverse-Z: z <= w)
+                outPlanes[5] = row2;        // Far  (Reverse-Z: z >= 0)
+
+                for (int i = 0; i < 6; ++i) {
+                    const float len = glm::length(glm::vec3(outPlanes[i]));
+                    if (len > 1e-6f) {
+                        outPlanes[i] /= len;
+                    }
+                }
+                if (extendNearForDir) {
+                    // Push near culling plane far back so tall off-slice casters still cast shadows (depthClamp handles clipping).
+                    outPlanes[4].w += 1000.0f;
+                }
+            }
+
+            // Builds a Vulkan Reverse-Z orthographic view-projection matrix:
+            //   x in [-halfExtent, +halfExtent] -> [-1, +1]
+            //   y in [-halfExtent, +halfExtent] -> [+1, -1] (Vulkan top-down)
+            //   z in [zNear, zFar]              -> [1.0, 0.0] (Reverse-Z)
+            glm::mat4 makeReverseZOrthoVP(const glm::vec3& eye,
+                                          const glm::vec3& right,
+                                          const glm::vec3& up,
+                                          const glm::vec3& forward,
+                                          float halfExtent,
+                                          float zNear,
+                                          float zFar) {
+                glm::mat4 view(1.0f);
+                view[0][0] = right.x;   view[1][0] = right.y;   view[2][0] = right.z;   view[3][0] = -glm::dot(right, eye);
+                view[0][1] = up.x;      view[1][1] = up.y;      view[2][1] = up.z;      view[3][1] = -glm::dot(up, eye);
+                view[0][2] = forward.x; view[1][2] = forward.y; view[2][2] = forward.z; view[3][2] = -glm::dot(forward, eye);
+                view[0][3] = 0.0f;      view[1][3] = 0.0f;      view[2][3] = 0.0f;      view[3][3] = 1.0f;
+
+                const float invExt = 1.0f / std::max(halfExtent, 1e-4f);
+                const float invZ = 1.0f / std::max(zFar - zNear, 1e-4f);
+
+                glm::mat4 proj(0.0f);
+                proj[0][0] = invExt;
+                proj[1][1] = -invExt; // Vulkan NDC Y points down
+                proj[2][2] = -invZ;
+                proj[3][2] = zFar * invZ;
+                proj[3][3] = 1.0f;
+
+                return proj * view;
+            }
+
+            void computeCascadeSplits(uint32_t cascadeCount, float nearClip, float maxDist, float outSplits[SHADOW_MAX_DIR_CASCADES + 1]) {
+                outSplits[0] = nearClip;
+                const float safeNear = std::max(nearClip, 0.1f);
+                const float safeFar = std::max(maxDist, safeNear + 1.0f);
+                const float lambda = 0.72f;
+                for (uint32_t i = 1u; i <= cascadeCount; ++i) {
+                    const float p = static_cast<float>(i) / static_cast<float>(cascadeCount);
+                    const float logSplit = safeNear * std::pow(safeFar / safeNear, p);
+                    const float linSplit = safeNear + (safeFar - safeNear) * p;
+                    outSplits[i] = lambda * logSplit + (1.0f - lambda) * linSplit;
+                }
+            }
+        } // namespace
+
+        ShadowPackage::ShadowPackage(const ShadowConfig& inConfig,
+                                     const CameraPackage& inCamera,
+                                     const LightPackage& inLights,
+                                     const TransformPackage& inTransforms,
+                                     const GeometryPackage<Vertex::Mesh>& inMeshGeometry,
+                                     const LodPackage& inLod)
+            : config(inConfig)
+            , camera(inCamera)
+            , lights(inLights)
+            , transforms(inTransforms)
+            , meshGeometry(inMeshGeometry)
+            , lod(inLod)
+            , configBuffer(1u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)
+            , lightDataBuffer(SHADOW_MAX_LIGHTS, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+            , matrixBuffer(SHADOW_MAX_MATRICES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+            , viewBuffer(SHADOW_MAX_TOTAL_VIEWS, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+            , meshVisibleItems(
+                config.enabled() ? SHADOW_MAX_TOTAL_MESH_DRAWS : 1u,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+            , meshIndirectDraws(
+                config.enabled() ? SHADOW_MAX_TOTAL_MESH_DRAWS : 1u,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
+            , meshDrawCounts(
+                SHADOW_MAX_BATCHES,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT) {
+            resolvedAtlasFormat = resolveShadowDepthFormat(config.atlasFormat);
+            createSamplers();
+
+            // Allocate at full preset atlas resolution when enabled so VkImageView stays permanently valid
+            // across all 3D package descriptor sets; LoadingPreset (Disabled) allocates a 1x1 dummy (0 MB).
+            if (config.enabled()) {
+                allocateAtlas(config.maxAtlasDim, config.maxAtlasDim);
+                createDebugOverlayPipeline();
+            } else {
+                allocateAtlas(1u, 1u);
+            }
+
+            cpuLightData.assign(SHADOW_MAX_LIGHTS, ShadowLightData{});
+            cpuMatrices.assign(1u, glm::mat4(1.0f));
+            cpuViews.clear();
+            cpuBatches.clear();
+        }
+
+        ShadowPackage::~ShadowPackage() {
+            if (shadowCompareSampler != VK_NULL_HANDLE) {
+                vkDestroySampler(vkDevice, shadowCompareSampler, nullptr);
+                shadowCompareSampler = VK_NULL_HANDLE;
+            }
+            if (shadowNearestSampler != VK_NULL_HANDLE) {
+                vkDestroySampler(vkDevice, shadowNearestSampler, nullptr);
+                shadowNearestSampler = VK_NULL_HANDLE;
+            }
+            shadowAtlas.destroy();
+        }
+
+        void ShadowPackage::createSamplers() {
+            // Hardware 2x2 bilinear comparison sampler for Reverse-Z shadow PCF (GREATER_OR_EQUAL).
+            VkSamplerCreateInfo cmpInfo{};
+            cmpInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+            cmpInfo.magFilter = VK_FILTER_LINEAR;
+            cmpInfo.minFilter = VK_FILTER_LINEAR;
+            cmpInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            cmpInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            cmpInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            cmpInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            cmpInfo.compareEnable = VK_TRUE;
+            cmpInfo.compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+            cmpInfo.maxAnisotropy = 1.0f;
+            cmpInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+
+            LU_CHECK_VULKAN(
+                vkCreateSampler(vkDevice, &cmpInfo, nullptr, &shadowCompareSampler),
+                "ShadowPackage",
+                "vkCreateSampler(compare)"
+            )
+
+            // Nearest non-comparison sampler for debug overlay visualization.
+            VkSamplerCreateInfo nearInfo{};
+            nearInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+            nearInfo.magFilter = VK_FILTER_NEAREST;
+            nearInfo.minFilter = VK_FILTER_NEAREST;
+            nearInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            nearInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            nearInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            nearInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            nearInfo.compareEnable = VK_FALSE;
+            nearInfo.maxAnisotropy = 1.0f;
+            nearInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+
+            LU_CHECK_VULKAN(
+                vkCreateSampler(vkDevice, &nearInfo, nullptr, &shadowNearestSampler),
+                "ShadowPackage",
+                "vkCreateSampler(nearest)"
+            )
+        }
+
+        void ShadowPackage::allocateAtlas(uint32_t width, uint32_t height) {
+            const uint32_t w = std::max(1u, width);
+            const uint32_t h = std::max(1u, height);
+            shadowAtlas = Image(
+                w, h,
+                resolvedAtlasFormat,
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                VK_SAMPLE_COUNT_1_BIT,
+                VK_IMAGE_ASPECT_DEPTH_BIT
+            );
+            atlasLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            stats.atlasWidth = w;
+            stats.atlasHeight = h;
+        }
+
+        void ShadowPackage::createDebugOverlayPipeline() {
+            debugDescrSet
+                .addSampledImage(0, shadowNearestSampler, shadowAtlas.vkImageView,
+                                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                                 VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::vec2))
+                .build();
+
+            debugPipe.create(
+                debugDescrSet.getVkPipelineLayout(),
+                false,
+                InternalGraphicsPipelineConfig{
+                    .vertexShader = "shader/shadow_debug_overlay.vert.spv",
+                    .fragmentShader = "shader/shadow_debug_overlay.frag.spv",
+                    .cullMode = VK_CULL_MODE_NONE,
+                    .depthTestEnable = false,
+                    .depthWriteEnable = false,
+                    .hasColorAttachments = true,
+                    .depthAttachmentFormat = depthVkFormat,
+                    .blendEnable = false
+                }
+            );
+            debugPipelineReady = true;
+        }
+
+        void ShadowPackage::bindMeshBuffer(const SlotBuffer<Mesh>& meshBuffer) {
+            if (!config.enabled() || meshPipelinesReady) return;
+
+            meshCullDescrSet
+                .addStorageBuffer(0, viewBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(1, transforms.getTransformBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(2, meshGeometry.getGeometryInfoBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(3, meshBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(4, meshVisibleItems, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(5, meshIndirectDraws, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(6, meshDrawCounts, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addUniformBuffer(7, lod.getConfigBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ShadowCullPush))
+                .build();
+
+            meshCullPipe.create(
+                meshCullDescrSet.getVkPipelineLayout(),
+                ComputePipelineConfig{
+                    .name = "shadow_cull_mesh",
+                    .computeShader = "shader/shadow_cull_mesh.comp.spv"
+                }
+            );
+
+            meshDrawDescrSet
+                .addStorageBuffer(0, viewBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(1, transforms.getTransformBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(2, meshBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(3, meshVisibleItems, VK_SHADER_STAGE_VERTEX_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowDrawPush))
+                .build();
+
+            // Negative rasterizer depth bias for Reverse-Z (matching WickedEngine RSTYPE_SHADOW).
+            const bool isD16 = (resolvedAtlasFormat == VK_FORMAT_D16_UNORM);
+            meshDrawPipe.create(
+                meshDrawDescrSet.getVkPipelineLayout(),
+                true /*depthVertexMode*/,
+                InternalGraphicsPipelineConfig{
+                    .vertexShader = "shader/shadow_mesh.vert.spv",
+                    .cullMode = VK_CULL_MODE_BACK_BIT,
+                    .frontFace = VK_FRONT_FACE_CLOCKWISE,
+                    .sampleCount = VK_SAMPLE_COUNT_1_BIT,
+                    .depthTestEnable = true,
+                    .depthWriteEnable = true,
+                    .depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL,
+                    .hasColorAttachments = false,
+                    .depthAttachmentFormat = resolvedAtlasFormat,
+                    .dynamicViewportCount = true,
+                    .depthClampEnable = true,
+                    .depthBiasEnable = true,
+                    .depthBiasConstantFactor = isD16 ? -1.0f : -10.0f,
+                    .depthBiasSlopeFactor = isD16 ? -4.0f : -3.4f
+                }
+            );
+            meshPipelinesReady = true;
+        }
+
+        void ShadowPackage::transitionAtlas(VkCommandBuffer cb,
+                                            VkImageLayout newLayout,
+                                            VkPipelineStageFlags srcStage,
+                                            VkPipelineStageFlags dstStage,
+                                            VkAccessFlags srcAccess,
+                                            VkAccessFlags dstAccess) {
+            if (atlasLayout == newLayout) return;
+
+            VkImageMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barrier.oldLayout = atlasLayout;
+            barrier.newLayout = newLayout;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = shadowAtlas.vkImage;
+            barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+            barrier.subresourceRange.baseMipLevel = 0;
+            barrier.subresourceRange.levelCount = 1;
+            barrier.subresourceRange.baseArrayLayer = 0;
+            barrier.subresourceRange.layerCount = 1;
+            barrier.srcAccessMask = srcAccess;
+            barrier.dstAccessMask = dstAccess;
+
+            vkCmdPipelineBarrier(
+                cb,
+                srcStage, dstStage,
+                0,
+                0, nullptr,
+                0, nullptr,
+                1, &barrier
+            );
+            atlasLayout = newLayout;
+        }
+
+        uint32_t ShadowPackage::registerOrUpdateLight(flecs::entity_t entity,
+                                                      const Component::Light& light,
+                                                      uint32_t transformId,
+                                                      const Component::ShadowSettings& settings) {
+            if (!config.enabled() || !light.castShadows) {
+                unregisterLight(entity);
+                return 0xFFFFFFFFu;
+            }
+
+            const auto it = entityToSlot.find(entity);
+            if (it != entityToSlot.end()) {
+                RegisteredLight& entry = registeredLights[it->second];
+                entry.light = light;
+                entry.settings = settings;
+                entry.transformId = transformId;
+                return entry.shadowIndex;
+            }
+
+            uint32_t slot = 0xFFFFFFFFu;
+            if (!freeSlots.empty()) {
+                slot = freeSlots.back();
+                freeSlots.pop_back();
+            } else if (registeredLights.size() < SHADOW_MAX_LIGHTS) {
+                slot = static_cast<uint32_t>(registeredLights.size());
+                registeredLights.emplace_back();
+            } else {
+                return 0xFFFFFFFFu;
+            }
+
+            RegisteredLight& entry = registeredLights[slot];
+            entry.entity = entity;
+            entry.light = light;
+            entry.settings = settings;
+            entry.transformId = transformId;
+            entry.shadowIndex = slot;
+            entityToSlot[entity] = slot;
+            return slot;
+        }
+
+        void ShadowPackage::unregisterLight(flecs::entity_t entity) {
+            const auto it = entityToSlot.find(entity);
+            if (it == entityToSlot.end()) return;
+            const uint32_t slot = it->second;
+            registeredLights[slot] = RegisteredLight{};
+            freeSlots.push_back(slot);
+            entityToSlot.erase(it);
+        }
+
+        void ShadowPackage::onSwapchainRecreated() {
+            // Recreate debug overlay pipeline when swapchain extent changes (static viewport/scissor).
+            if (config.enabled() && debugPipelineReady) {
+                debugPipe.create(
+                    debugDescrSet.getVkPipelineLayout(),
+                    false,
+                    InternalGraphicsPipelineConfig{
+                        .vertexShader = "shader/shadow_debug_overlay.vert.spv",
+                        .fragmentShader = "shader/shadow_debug_overlay.frag.spv",
+                        .cullMode = VK_CULL_MODE_NONE,
+                        .depthTestEnable = false,
+                        .depthWriteEnable = false,
+                        .hasColorAttachments = true,
+                        .depthAttachmentFormat = depthVkFormat,
+                        .blendEnable = false
+                    }
+                );
+            }
+        }
+
+        void ShadowPackage::appendViewToBatches(const ShadowView& view) {
+            if (cpuViews.size() >= SHADOW_MAX_TOTAL_VIEWS) return;
+            const uint32_t maxPerBatch = std::clamp(maxShadowViewports, 1u, SHADOW_MAX_VIEWS_PER_BATCH);
+            if (cpuBatches.empty() || cpuBatches.back().viewCount >= maxPerBatch) {
+                if (cpuBatches.size() >= SHADOW_MAX_BATCHES) return;
+                cpuBatches.push_back(ShadowBatch{static_cast<uint32_t>(cpuViews.size()), 0u});
+            }
+            cpuViews.push_back(view);
+            cpuBatches.back().viewCount++;
+        }
+
+        void ShadowPackage::prepareFrame(uint32_t /*frameIndex*/) {
+            const uint32_t debugOverride = GetShadowDebugMode();
+            const uint32_t activeDebugMode = (debugOverride != 0xFFFFFFFFu) ? debugOverride : config.debugMode;
+            const uint32_t tapOverride = GetShadowPcfTapOverride();
+            const uint32_t activeTaps = (tapOverride > 0u) ? tapOverride : config.pcfTapCount;
+
+            cpuConfig.atlasWidth = static_cast<float>(std::max(1u, shadowAtlas.width));
+            cpuConfig.atlasHeight = static_cast<float>(std::max(1u, shadowAtlas.height));
+            cpuConfig.rcpAtlasWidth = 1.0f / cpuConfig.atlasWidth;
+            cpuConfig.rcpAtlasHeight = 1.0f / cpuConfig.atlasHeight;
+            cpuConfig.enabled = config.enabled() ? 1u : 0u;
+            cpuConfig.tapCount = activeTaps;
+            cpuConfig.debugMode = activeDebugMode;
+            cpuConfig.activeLightCount = static_cast<uint32_t>(entityToSlot.size());
+
+            std::fill(cpuLightData.begin(), cpuLightData.end(), ShadowLightData{});
+            cpuMatrices.clear();
+            cpuViews.clear();
+            cpuBatches.clear();
+            usedAtlasWidth = 0u;
+            usedAtlasHeight = 0u;
+
+            if (!config.enabled() || entityToSlot.empty()) {
+                cpuMatrices.push_back(glm::mat4(1.0f));
+                stats.activeShadowLights = 0u;
+                stats.renderedViewsThisFrame = 0u;
+                stats.atlasUtilizationPct = 0.0f;
+                stats.iterativeScaleFactor = 1.0f;
+                return;
+            }
+
+            const Camera& cam = camera.getLatestCamera();
+            if (cam.farClip <= cam.nearClip || cam.screenSize.x <= 0.0f) {
+                cpuMatrices.push_back(glm::mat4(1.0f));
+                return;
+            }
+
+            // Precompute the 8 world-space frustum corners of the main camera (near & far planes).
+            const glm::mat4 invCamVP = glm::inverse(cam.viewProjection);
+            const glm::vec2 ndcXY[4] = {
+                {-1.0f, -1.0f}, {1.0f, -1.0f}, {1.0f, 1.0f}, {-1.0f, 1.0f}
+            };
+            glm::vec3 nearCorners[4];
+            glm::vec3 farCorners[4];
+            for (int i = 0; i < 4; ++i) {
+                glm::vec4 n = invCamVP * glm::vec4(ndcXY[i], 0.0f, 1.0f);
+                glm::vec4 f = invCamVP * glm::vec4(ndcXY[i], 1.0f, 1.0f);
+                nearCorners[i] = glm::vec3(n) / n.w;
+                farCorners[i] = glm::vec3(f) / f.w;
+            }
+
+            const uint32_t cascadeCount = std::clamp(config.dirCascadeCount, 1u, SHADOW_MAX_DIR_CASCADES);
+
+            // Pack all active shadow-casting lights using WickedEngine's iterative halving fallback.
+            float iterativeScale = 1.0f;
+            bool packedOk = false;
+            while (iterativeScale > 0.03f) {
+                rectPacker.clear();
+                for (const auto& entry : registeredLights) {
+                    if (entry.shadowIndex == 0xFFFFFFFFu || entry.entity == 0) continue;
+                    if (entry.light.type == LightType::Directional) {
+                        int res = static_cast<int>(static_cast<float>(config.maxShadowRes2D) * iterativeScale);
+                        res = (res / 16) * 16;
+                        if (res >= 16) {
+                            rectPacker.addRect(entry.shadowIndex, res * static_cast<int>(cascadeCount), res);
+                        }
+                    }
+                    // Spot (Section 3) and Point (Section 4) packing added in subsequent sections.
+                }
+                if (rectPacker.pack(static_cast<int>(shadowAtlas.width))) {
+                    packedOk = true;
+                    break;
+                }
+                iterativeScale *= 0.5f;
+            }
+
+            if (!packedOk || rectPacker.rects.empty()) {
+                cpuMatrices.push_back(glm::mat4(1.0f));
+                return;
+            }
+
+            usedAtlasWidth = static_cast<uint32_t>(rectPacker.width);
+            usedAtlasHeight = static_cast<uint32_t>(rectPacker.height);
+
+            // Build a quick lookup from shadowIndex -> packed rect.
+            std::unordered_map<uint32_t, ShadowRectPacker::Rect> packedMap;
+            packedMap.reserve(rectPacker.rects.size());
+            uint64_t usedTexels = 0;
+            for (const auto& r : rectPacker.rects) {
+                if (r.packed) {
+                    packedMap[r.id] = r;
+                    usedTexels += static_cast<uint64_t>(r.w) * static_cast<uint64_t>(r.h);
+                }
+            }
+
+            // Build Directional CSM views & matrices.
+            for (const auto& entry : registeredLights) {
+                if (entry.shadowIndex == 0xFFFFFFFFu || entry.entity == 0) continue;
+                const auto pit = packedMap.find(entry.shadowIndex);
+                if (pit == packedMap.end()) continue;
+                const ShadowRectPacker::Rect& rect = pit->second;
+
+                if (entry.light.type == LightType::Directional) {
+                    if (cpuMatrices.size() + cascadeCount > SHADOW_MAX_MATRICES) continue;
+
+                    const Transform& lt = transforms.getTransformById(entry.transformId);
+                    glm::vec3 lightDir = glm::vec3(lt.model * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f));
+                    const float dirLen = glm::length(lightDir);
+                    lightDir = (dirLen > 1e-5f) ? (lightDir / dirLen) : glm::vec3(0.0f, -1.0f, 0.0f);
+
+                    const glm::vec3 upRef = (std::abs(lightDir.y) > 0.98f)
+                        ? glm::vec3(0.0f, 0.0f, 1.0f)
+                        : glm::vec3(0.0f, 1.0f, 0.0f);
+                    const glm::vec3 right = glm::normalize(glm::cross(upRef, lightDir));
+                    const glm::vec3 up = glm::normalize(glm::cross(lightDir, right));
+
+                    const float maxShadowDist = std::min(cam.farClip, std::max(entry.settings.maxShadowDistance, 10.0f));
+                    float splits[SHADOW_MAX_DIR_CASCADES + 1];
+                    computeCascadeSplits(cascadeCount, cam.nearClip, maxShadowDist, splits);
+
+                    const int cascadeRes = rect.h;
+                    const uint32_t matrixOffset = static_cast<uint32_t>(cpuMatrices.size());
+                    const float camRange = std::max(cam.farClip - cam.nearClip, 1e-4f);
+
+                    for (uint32_t c = 0u; c < cascadeCount; ++c) {
+                        const float t0 = std::clamp((splits[c] - cam.nearClip) / camRange, 0.0f, 1.0f);
+                        const float t1 = std::clamp((splits[c + 1u] - cam.nearClip) / camRange, 0.0f, 1.0f);
+
+                        glm::vec3 sliceCorners[8];
+                        glm::vec3 center(0.0f);
+                        for (int i = 0; i < 4; ++i) {
+                            sliceCorners[i] = glm::mix(nearCorners[i], farCorners[i], t0);
+                            sliceCorners[i + 4] = glm::mix(nearCorners[i], farCorners[i], t1);
+                            center += sliceCorners[i] + sliceCorners[i + 4];
+                        }
+                        center /= 8.0f;
+
+                        float radius = 0.0f;
+                        for (int i = 0; i < 8; ++i) {
+                            radius = std::max(radius, glm::length(sliceCorners[i] - center));
+                        }
+                        // Quantize radius to 0.25m increments so camera rotation never changes texel size.
+                        radius = std::ceil(radius * 4.0f) * 0.25f;
+                        radius = std::max(radius, 1.0f);
+
+                        // Texel-snap cascade center in light space to eliminate shadow swimming.
+                        const float texelSize = (2.0f * radius) / static_cast<float>(cascadeRes);
+                        float lx = glm::dot(center, right);
+                        float ly = glm::dot(center, up);
+                        const float lz = glm::dot(center, lightDir);
+                        lx = std::floor(lx / texelSize) * texelSize;
+                        ly = std::floor(ly / texelSize) * texelSize;
+                        const glm::vec3 snappedCenter = right * lx + up * ly + lightDir * lz;
+
+                        const float zHalfRange = radius * 4.0f;
+                        const glm::vec3 eye = snappedCenter - lightDir * zHalfRange;
+                        const glm::mat4 vp = makeReverseZOrthoVP(eye, right, up, lightDir, radius, 0.0f, zHalfRange * 2.0f);
+                        cpuMatrices.push_back(vp);
+
+                        ShadowView sv{};
+                        sv.viewProj = vp;
+                        extractReverseZFrustumPlanes(vp, sv.frustumPlanes, true);
+                        sv.lightPosAndRange = glm::vec4(snappedCenter, 0.0f); // w=0 -> directional
+                        sv.viewportRect = glm::vec4(
+                            static_cast<float>(rect.x + static_cast<int>(c) * cascadeRes),
+                            static_cast<float>(rect.y),
+                            static_cast<float>(cascadeRes),
+                            static_cast<float>(cascadeRes)
+                        );
+                        sv.lightType = 2u;
+                        sv.cascadeOrFace = c;
+                        sv.lodBiasBits = 0u;
+                        sv.flags = 0u;
+                        appendViewToBatches(sv);
+                    }
+
+                    ShadowLightData sd{};
+                    sd.atlasMulAdd = glm::vec4(
+                        static_cast<float>(cascadeRes) * cpuConfig.rcpAtlasWidth,
+                        static_cast<float>(cascadeRes) * cpuConfig.rcpAtlasHeight,
+                        static_cast<float>(rect.x) * cpuConfig.rcpAtlasWidth,
+                        static_cast<float>(rect.y) * cpuConfig.rcpAtlasHeight
+                    );
+                    sd.biasParams = glm::vec4(
+                        entry.settings.normalBias,
+                        entry.settings.depthBias,
+                        entry.settings.sourceRadius,
+                        maxShadowDist
+                    );
+                    sd.cubeDepthRemap = glm::vec4(0.0f);
+                    sd.matrixOffset = matrixOffset;
+                    sd.lightType = 2u;
+                    sd.cascadeCount = cascadeCount;
+                    sd.flags = 1u; // SHADOW_FLAG_VALID
+                    cpuLightData[entry.shadowIndex] = sd;
+                }
+            }
+
+            if (cpuMatrices.empty()) {
+                cpuMatrices.push_back(glm::mat4(1.0f));
+            }
+
+            stats.activeShadowLights = static_cast<uint32_t>(packedMap.size());
+            stats.renderedViewsThisFrame = static_cast<uint32_t>(cpuViews.size());
+            stats.iterativeScaleFactor = iterativeScale;
+            const double totalTexels = static_cast<double>(shadowAtlas.width) * static_cast<double>(shadowAtlas.height);
+            stats.atlasUtilizationPct = (totalTexels > 0.0)
+                ? static_cast<float>((static_cast<double>(usedTexels) / totalTexels) * 100.0)
+                : 0.0f;
+        }
+
+        void ShadowPackage::copy(uint32_t frameIndex, const Command& command) {
+            configBuffer.clearCpu(frameIndex);
+            configBuffer.push_back(frameIndex, cpuConfig);
+            configBuffer.copyToGpu(frameIndex, command);
+
+            if (!cpuLightData.empty()) {
+                lightDataBuffer.clearCpu(frameIndex);
+                lightDataBuffer.push_range_back(frameIndex, cpuLightData);
+                lightDataBuffer.copyToGpu(frameIndex, command);
+            }
+
+            if (!cpuMatrices.empty()) {
+                matrixBuffer.clearCpu(frameIndex);
+                matrixBuffer.push_range_back(frameIndex, cpuMatrices);
+                matrixBuffer.copyToGpu(frameIndex, command);
+            }
+
+            if (!cpuViews.empty()) {
+                viewBuffer.clearCpu(frameIndex);
+                viewBuffer.push_range_back(frameIndex, cpuViews);
+                viewBuffer.copyToGpu(frameIndex, command);
+            }
+        }
+
+        void ShadowPackage::execute(uint32_t frameIndex,
+                                    const GeometryPackage<Vertex::Mesh>& inMeshGeometry,
+                                    uint32_t meshBufferSize,
+                                    const Command& command) {
+            VkCommandBuffer cb = command.vkCommandBuffer;
+
+            if (!config.enabled()) {
+                if (atlasLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+                    transitionAtlas(
+                        cb,
+                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        0,
+                        VK_ACCESS_SHADER_READ_BIT
+                    );
+                }
+                return;
+            }
+
+            if (cpuBatches.empty() || !meshPipelinesReady) {
+                if (atlasLayout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) {
+                    transitionAtlas(
+                        cb,
+                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                        0,
+                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    );
+                    VkRenderingAttachmentInfo depthAttachment{};
+                    depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                    depthAttachment.imageView = shadowAtlas.vkImageView;
+                    depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                    depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                    depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                    depthAttachment.clearValue.depthStencil = {0.0f, 0};
+
+                    VkRenderingInfo ri{};
+                    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                    ri.renderArea.offset = {0, 0};
+                    ri.renderArea.extent = {shadowAtlas.width, shadowAtlas.height};
+                    ri.layerCount = 1;
+                    ri.pDepthAttachment = &depthAttachment;
+                    vkCmdBeginRendering(cb, &ri);
+                    vkCmdEndRendering(cb);
+
+                    transitionAtlas(
+                        cb,
+                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                        VK_ACCESS_SHADER_READ_BIT
+                    );
+                }
+                return;
+            }
+
+            const uint32_t batchCount = static_cast<uint32_t>(cpuBatches.size());
+            const uint32_t sliceCapacity = SHADOW_MAX_TOTAL_MESH_DRAWS / std::max(batchCount, 1u);
+
+            // 1. Zero out per-batch draw counts.
+            vkCmdFillBuffer(
+                cb,
+                meshDrawCounts.getVkBuffer(frameIndex),
+                0,
+                static_cast<VkDeviceSize>(batchCount) * sizeof(uint32_t),
+                0u
+            );
+
+            {
+                VkMemoryBarrier fillBarrier{};
+                fillBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                fillBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                fillBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+                vkCmdPipelineBarrier(
+                    cb,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    0, 1, &fillBarrier, 0, nullptr, 0, nullptr
+                );
+            }
+
+            // 2. GPU-driven shadow culling across all batches.
+            if (meshBufferSize > 0u) {
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, meshCullPipe.getVkPipeline());
+                const VkDescriptorSet cullDs = meshCullDescrSet.getVkDescriptorSet(frameIndex);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                        meshCullDescrSet.getVkPipelineLayout(), 0, 1, &cullDs, 0, nullptr);
+                const uint32_t groups = (meshBufferSize + 255u) / 256u;
+
+                for (uint32_t b = 0u; b < batchCount; ++b) {
+                    ShadowCullPush pc{};
+                    pc.batchIndex = b;
+                    pc.viewStart = cpuBatches[b].viewStart;
+                    pc.viewCount = cpuBatches[b].viewCount;
+                    pc.meshCount = meshBufferSize;
+                    pc.sliceOffset = b * sliceCapacity;
+                    pc.sliceCapacity = sliceCapacity;
+                    vkCmdPushConstants(cb, meshCullDescrSet.getVkPipelineLayout(),
+                                       VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+                    vkCmdDispatch(cb, groups, 1u, 1u);
+                }
+            }
+
+            // Barrier: compute culling writes -> indirect draw + vertex shader reads.
+            {
+                VkMemoryBarrier cullBarrier{};
+                cullBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                cullBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                cullBarrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(
+                    cb,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                    0, 1, &cullBarrier, 0, nullptr, 0, nullptr
+                );
+            }
+
+            // 3. Single render pass on the 2D shadow atlas (clearing only the packed active region).
+            transitionAtlas(
+                cb,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_SHADER_READ_BIT,
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+            );
+
+            const uint32_t clearW = std::min(std::max(usedAtlasWidth, 1u), shadowAtlas.width);
+            const uint32_t clearH = std::min(std::max(usedAtlasHeight, 1u), shadowAtlas.height);
+
+            VkRenderingAttachmentInfo depthAttachment{};
+            depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            depthAttachment.imageView = shadowAtlas.vkImageView;
+            depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            depthAttachment.clearValue.depthStencil = {0.0f, 0}; // Reverse-Z far
+
+            VkRenderingInfo renderingInfo{};
+            renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            renderingInfo.renderArea.offset = {0, 0};
+            renderingInfo.renderArea.extent = {clearW, clearH};
+            renderingInfo.layerCount = 1;
+            renderingInfo.colorAttachmentCount = 0;
+            renderingInfo.pDepthAttachment = &depthAttachment;
+
+            vkCmdBeginRendering(cb, &renderingInfo);
+
+            if (meshBufferSize > 0u) {
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshDrawPipe.getVkPipeline());
+                const VkDescriptorSet drawDs = meshDrawDescrSet.getVkDescriptorSet(frameIndex);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                        meshDrawDescrSet.getVkPipelineLayout(), 0, 1, &drawDs, 0, nullptr);
+                const VkBuffer vb = inMeshGeometry.getVertexBuffer();
+                const VkBuffer ib = inMeshGeometry.getIndexBuffer();
+                const VkDeviceSize vbOffset = 0;
+                vkCmdBindVertexBuffers(cb, 0, 1, &vb, &vbOffset);
+                vkCmdBindIndexBuffer(cb, ib, 0, VK_INDEX_TYPE_UINT32);
+
+                for (uint32_t b = 0u; b < batchCount; ++b) {
+                    const uint32_t vStart = cpuBatches[b].viewStart;
+                    const uint32_t vCount = cpuBatches[b].viewCount;
+
+                    std::array<VkViewport, SHADOW_MAX_VIEWS_PER_BATCH> viewports{};
+                    std::array<VkRect2D, SHADOW_MAX_VIEWS_PER_BATCH> scissors{};
+                    for (uint32_t v = 0u; v < vCount; ++v) {
+                        const glm::vec4& r = cpuViews[vStart + v].viewportRect;
+                        viewports[v].x = r.x;
+                        viewports[v].y = r.y;
+                        viewports[v].width = r.z;
+                        viewports[v].height = r.w;
+                        viewports[v].minDepth = 0.0f;
+                        viewports[v].maxDepth = 1.0f;
+
+                        scissors[v].offset = {static_cast<int32_t>(r.x), static_cast<int32_t>(r.y)};
+                        scissors[v].extent = {static_cast<uint32_t>(r.z), static_cast<uint32_t>(r.w)};
+                    }
+
+                    vkCmdSetViewportWithCount(cb, vCount, viewports.data());
+                    vkCmdSetScissorWithCount(cb, vCount, scissors.data());
+
+                    ShadowDrawPush drawPc{vStart};
+                    vkCmdPushConstants(cb, meshDrawDescrSet.getVkPipelineLayout(),
+                                       VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(drawPc), &drawPc);
+
+                    const VkDeviceSize indirectOffset =
+                        static_cast<VkDeviceSize>(b * sliceCapacity) * sizeof(VkDrawIndexedIndirectCommand);
+                    const VkDeviceSize countOffset = static_cast<VkDeviceSize>(b) * sizeof(uint32_t);
+
+                    vkCmdDrawIndexedIndirectCount(
+                        cb,
+                        meshIndirectDraws.getVkBuffer(frameIndex),
+                        indirectOffset,
+                        meshDrawCounts.getVkBuffer(frameIndex),
+                        countOffset,
+                        sliceCapacity,
+                        sizeof(VkDrawIndexedIndirectCommand)
+                    );
+                }
+            }
+
+            vkCmdEndRendering(cb);
+
+            transitionAtlas(
+                cb,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT
+            );
+        }
+
+        void ShadowPackage::drawDebugOverlay(uint32_t frameIndex, const Command& command) {
+            if (!config.enabled() || !debugPipelineReady || cpuConfig.debugMode != 1u) return;
+
+            VkCommandBuffer cb = command.vkCommandBuffer;
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, debugPipe.getVkPipeline());
+            const VkDescriptorSet dbgDs = debugDescrSet.getVkDescriptorSet(frameIndex);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    debugDescrSet.getVkPipelineLayout(), 0, 1, &dbgDs, 0, nullptr);
+
+            const float uvW = (usedAtlasWidth > 0u)
+                ? (static_cast<float>(usedAtlasWidth) * cpuConfig.rcpAtlasWidth)
+                : 1.0f;
+            const float uvH = (usedAtlasHeight > 0u)
+                ? (static_cast<float>(usedAtlasHeight) * cpuConfig.rcpAtlasHeight)
+                : 1.0f;
+            const glm::vec2 usedUvScale(uvW, uvH);
+            vkCmdPushConstants(cb, debugDescrSet.getVkPipelineLayout(),
+                               VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(usedUvScale), &usedUvScale);
+            vkCmdDraw(cb, 6u, 1u, 0u, 0u);
+        }
+
+    } // namespace Core
+} // namespace Lu

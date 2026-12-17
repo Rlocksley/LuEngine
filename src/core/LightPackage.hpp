@@ -103,27 +103,27 @@ namespace Lu{
             }
 
             void createLight(LightEntity entity, const Component::Light& light, const uint32_t transformId,
-                             const uint32_t vsmId = 0xFFFFFFFFu,
+                             const uint32_t shadowIndex = 0xFFFFFFFFu,
                              const Component::ShadowSettings& shadowSettings = {},
-                             const uint32_t vsmMapCount = 0u) {
+                             const uint32_t shadowMapCount = 0u) {
                 const auto it = std::find(lightEntities.begin(), lightEntities.end(), entity);
                 if(it == lightEntities.end()) {
                     LU_ASSERT(lights.size() < MAX_LIGHTS,
                         "LightPackage", "createLight", "Light capacity exceeded.")
-                    lights.push_back(Light(light, transformId, vsmId, shadowSettings, vsmMapCount));
+                    lights.push_back(Light(light, transformId, shadowIndex, shadowSettings, shadowMapCount));
                     lightEntities.push_back(entity);
                 } else {
-                    lights[static_cast<size_t>(it - lightEntities.begin())] = Light(light, transformId, vsmId, shadowSettings, vsmMapCount);
+                    lights[static_cast<size_t>(it - lightEntities.begin())] = Light(light, transformId, shadowIndex, shadowSettings, shadowMapCount);
                 }
                 ++revision;
             }
 
-            void setLightVsmId(LightEntity entity, uint32_t vsmId) {
+            void setLightShadowIndex(LightEntity entity, uint32_t shadowIndex) {
                 const auto it = std::find(lightEntities.begin(), lightEntities.end(), entity);
                 if (it == lightEntities.end()) return;
                 const size_t idx = static_cast<size_t>(it - lightEntities.begin());
-                if (lights[idx].vsmId != vsmId) {
-                    lights[idx].vsmId = vsmId;
+                if (lights[idx].shadowIndex != shadowIndex) {
+                    lights[idx].shadowIndex = shadowIndex;
                     ++revision;
                 }
             }

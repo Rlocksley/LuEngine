@@ -1,6 +1,6 @@
 #version 460
 #extension GL_EXT_nonuniform_qualifier : require
-#include "vsm_sample.glsl"
+#include "shadow_common.glsl"
 #include "lod_common.glsl"
 
 layout(location = 0) in vec3 inWorldNormal;
@@ -49,7 +49,7 @@ struct Light {
     vec4 params;
     uint type;
     uint transformId;
-    uint vsmId;
+    uint shadowIndex;
     uint shadowFlags;
 };
 
@@ -90,20 +90,20 @@ layout(set = 0, binding = 5) readonly buffer MeshBuffer {
 
 layout(set = 0, binding = 6) uniform sampler2D textureArray[];
 
-layout(set = 0, binding = 7) uniform VsmConfigBuffer {
-    VsmConfigGpu vsmConfig;
+layout(set = 0, binding = 7) uniform ShadowConfigBuffer {
+    ShadowConfigGpu shadowConfig;
 };
 
-layout(set = 0, binding = 8) readonly buffer VsmProjectionBuffer {
-    VsmProjectionData vsmProjections[];
+layout(set = 0, binding = 8) readonly buffer ShadowLightBuffer {
+    ShadowLightData shadowLights[];
 };
 
-layout(set = 0, binding = 9) readonly buffer VsmPageTableBuffer {
-    uvec2 vsmPageTable[];
+layout(set = 0, binding = 9) readonly buffer ShadowMatrixBuffer {
+    mat4 shadowMatrices[];
 };
 
-layout(set = 0, binding = 10) uniform sampler2D vsmStaticAtlas;
-layout(set = 0, binding = 11) uniform sampler2D vsmDynamicAtlas;
+layout(set = 0, binding = 10) uniform sampler2DShadow shadowAtlas;
+#include "shadow_sample.glsl"
 
 layout(set = 0, binding = 12) uniform LodConfigBuffer {
     LodConfigGpu lodConfig;
@@ -191,134 +191,12 @@ vec3 evaluateLight(
     vec3 diffuseWeight = (1.0 - fresnel) * (1.0 - metallic);
     vec3 diffuse = diffuseWeight * albedo / PI;
 
-    float shadow = 1.0;
-    if (vsmConfig.enabled != 0u && light.vsmId != 0xFFFFFFFFu && light.vsmId < vsmConfig.activeVsmCount) {
-        uint mapCount = (light.shadowFlags >> 8) & 0xFFu;
-        uint selectedVsmId = 0xFFFFFFFFu;
-        vec2 vsmUv = vec2(0.0);
-        float vsmNdcZ = 1.0;
-        vec3 geomNormal = normalize(inWorldNormal);
+    vec3 geomNormal = normalize(inWorldNormal);
+    float viewDepth = length(inWorldPos - camera.camPos.xyz);
+    float shadow = evaluateShadow(light.shadowIndex, inWorldPos, geomNormal, lightPosition, lightDirection, viewDepth);
+    vec3 dbgTint = evaluateShadowDebugTint(light.shadowIndex, inWorldPos, geomNormal);
 
-        if (light.type == 2u) {
-            // Directional Clipmaps: pick finest covering level whose page is resident
-            for (uint level = 0u; level < mapCount; ++level) {
-                uint candId = light.vsmId + level;
-                if (candId >= vsmConfig.activeVsmCount) break;
-                VsmProjectionData candProj = vsmProjections[candId];
-                vec2 candUv;
-                float candZ;
-                if (projectToVsm(inWorldPos, geomNormal, toLight, candProj, candUv, candZ)) {
-                    if (candUv.x >= 0.02 && candUv.x <= 0.98 && candUv.y >= 0.02 && candUv.y <= 0.98) {
-                        uint dim = vsmConfig.virtualPagesDim;
-                        uvec2 vPage = min(uvec2(candUv * float(dim)), uvec2(dim - 1u));
-                        uvec2 tPage = vsmToroidalPage(vPage, candProj.pageOffsetFlags.xy, dim);
-                        uvec2 pt = vsmPageTable[candProj.meta.z + tPage.y * dim + tPage.x];
-                        bool hasPhys = ((pt.x & 0xFFFFu) != VSM_INVALID_PHYS_PAGE) ||
-                                       (((pt.x & VSM_FLAG_HAS_DYNAMIC) != 0u) && ((pt.y & 0xFFFFu) != VSM_INVALID_PHYS_PAGE));
-                        if (hasPhys) {
-                            selectedVsmId = candId;
-                            vsmUv = candUv;
-                            vsmNdcZ = candZ;
-                            break;
-                        }
-                    }
-                }
-            }
-        } else if (light.type == 1u) {
-            VsmProjectionData candProj = vsmProjections[light.vsmId];
-            if (projectToVsm(inWorldPos, geomNormal, toLight, candProj, vsmUv, vsmNdcZ)) {
-                selectedVsmId = light.vsmId;
-            }
-        } else if (light.type == 0u && mapCount == 6u) {
-            uint face = vsmSelectPointFace(inWorldPos - lightPosition);
-            uint faceVsmId = light.vsmId + face;
-            if (faceVsmId < vsmConfig.activeVsmCount) {
-                VsmProjectionData candProj = vsmProjections[faceVsmId];
-                if (projectToVsm(inWorldPos, geomNormal, toLight, candProj, vsmUv, vsmNdcZ)) {
-                    selectedVsmId = faceVsmId;
-                }
-            }
-        }
-
-        if (selectedVsmId != 0xFFFFFFFFu) {
-            VsmProjectionData proj = vsmProjections[selectedVsmId];
-            uint dim = vsmConfig.virtualPagesDim;
-            float virtualRes = float(dim * vsmConfig.pageSize);
-            float rotAngle = vsmInterleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
-            float s = sin(rotAngle);
-            float c = cos(rotAngle);
-            mat2 rot = mat2(c, -s, s, c);
-
-            if (vsmConfig.filterMode == 0u) {
-                // 1-tap crisp lookup
-                uvec2 vPage = min(uvec2(vsmUv * float(dim)), uvec2(dim - 1u));
-                uvec2 tPage = vsmToroidalPage(vPage, proj.pageOffsetFlags.xy, dim);
-                uvec2 ptEntry = vsmPageTable[proj.meta.z + tPage.y * dim + tPage.x];
-                shadow = sampleVsmTap(vsmUv, vsmNdcZ, proj.shadowParams.z, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
-            } else {
-                float filterTexels = clamp(2.25 + proj.shadowParams.x * 16.0, 2.0, 5.0);
-                bool earlyLit = false;
-
-                // Phase 11.2: SMRT / Variable-Penumbra PCSS contact-hardening blocker search
-                if (vsmConfig.filterMode >= 2u) {
-                    float searchRadiusUv = clamp(4.0 + proj.shadowParams.x * 48.0, 3.5, 10.0) / virtualRes;
-                    float blockerSum = 0.0;
-                    float blockerCount = 0.0;
-                    for (int b = 0; b < 8; ++b) {
-                        vec2 tapUv = vsmUv + (rot * VSM_POISSON_16[b * 2]) * searchRadiusUv;
-                        if (tapUv.x < 0.0 || tapUv.x > 1.0 || tapUv.y < 0.0 || tapUv.y > 1.0) continue;
-                        uvec2 vPage = min(uvec2(tapUv * float(dim)), uvec2(dim - 1u));
-                        uvec2 tPage = vsmToroidalPage(vPage, proj.pageOffsetFlags.xy, dim);
-                        uvec2 ptEntry = vsmPageTable[proj.meta.z + tPage.y * dim + tPage.x];
-                        float d = fetchVsmPhysicalDepth(tapUv, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
-                        if (d >= 0.0 && (vsmNdcZ + proj.shadowParams.z < d)) {
-                            blockerSum += d;
-                            blockerCount += 1.0;
-                        }
-                    }
-                    if (blockerCount < 0.5) {
-                        shadow = 1.0;
-                        earlyLit = true;
-                    } else {
-                        float avgBlocker = blockerSum / blockerCount;
-                        float deltaDepth = max(avgBlocker - vsmNdcZ, 0.0);
-                        float penumbraFactor = (light.type == 2u)
-                            ? clamp(deltaDepth * 140.0, 0.0, 1.0)
-                            : clamp(deltaDepth / max(vsmNdcZ, 0.002), 0.0, 1.0);
-                        // Razor-sharp contact shadow (~1.0 texel) -> wide soft penumbra (~6.5 texels)
-                        filterTexels = mix(1.0, clamp(4.5 + proj.shadowParams.x * 40.0, 4.0, 7.5), penumbraFactor);
-                    }
-                }
-
-                if (!earlyLit) {
-                    float filterRadiusUv = filterTexels / virtualRes;
-                    float sum = 0.0;
-                    for (int tap = 0; tap < 16; ++tap) {
-                        vec2 tapUv = vsmUv + (rot * VSM_POISSON_16[tap]) * filterRadiusUv;
-                        if (tapUv.x < 0.0 || tapUv.x > 1.0 || tapUv.y < 0.0 || tapUv.y > 1.0) {
-                            sum += 1.0;
-                            continue;
-                        }
-                        uvec2 vPage = min(uvec2(tapUv * float(dim)), uvec2(dim - 1u));
-                        uvec2 tPage = vsmToroidalPage(vPage, proj.pageOffsetFlags.xy, dim);
-                        uvec2 ptEntry = vsmPageTable[proj.meta.z + tPage.y * dim + tPage.x];
-                        sum += sampleVsmTap(tapUv, vsmNdcZ, proj.shadowParams.z, vsmConfig, ptEntry, vsmStaticAtlas, vsmDynamicAtlas);
-                    }
-                    shadow = sum * (1.0 / 16.0);
-                }
-            }
-
-            // Smooth distance fade for local lights
-            if (light.type != 2u) {
-                float camDist = length(inWorldPos - camera.camPos.xyz);
-                float maxDist = max(proj.lightPosAndMaxDist.w, 1.0);
-                float fade = smoothstep(maxDist * 0.85, maxDist, camDist);
-                shadow = mix(shadow, 1.0, fade);
-            }
-        }
-    }
-
-    vec3 radiance = light.color.rgb * light.color.a * attenuation * shadow;
+    vec3 radiance = light.color.rgb * dbgTint * light.color.a * attenuation * shadow;
     return (diffuse + specular) * radiance * nDotL;
 }
 

@@ -158,8 +158,7 @@ namespace Lu {
                     .capacity = Core::MAX_MULTI_MESH_INSTANCES,
                     .vertexShader = "shader/multi_mesh_foliage_compact.vert.spv",
                     .fragmentShader = "shader/multi_mesh_foliage_compact.frag.spv",
-                    .cullMode = VK_CULL_MODE_NONE,
-                    .vsmVertexShader = "shader/vsm_multimesh_foliage_compact.vert.spv"
+                    .cullMode = VK_CULL_MODE_NONE
                 });
 
                 std::vector<Vertex::Mesh> bladeVerts;

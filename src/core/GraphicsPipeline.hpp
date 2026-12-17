@@ -35,6 +35,7 @@ namespace Lu{
             std::vector<VkPipelineColorBlendAttachmentState> colorBlendAttachments{};
             bool alphaToCoverageEnable{false};
             bool dynamicViewportScissor{false};
+            bool dynamicViewportCount{false};
             bool depthClampEnable{false};
             bool depthBiasEnable{false};
             float depthBiasConstantFactor{0.0f};
@@ -234,10 +235,17 @@ namespace Lu{
 
             VkPipelineViewportStateCreateInfo viewportStateCreateInfo{};
             viewportStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-            viewportStateCreateInfo.viewportCount = 1;
-            viewportStateCreateInfo.pViewports = &viewport;
-            viewportStateCreateInfo.scissorCount = 1;
-            viewportStateCreateInfo.pScissors = &scissor;
+            if (config.dynamicViewportCount) {
+                viewportStateCreateInfo.viewportCount = 0;
+                viewportStateCreateInfo.pViewports = nullptr;
+                viewportStateCreateInfo.scissorCount = 0;
+                viewportStateCreateInfo.pScissors = nullptr;
+            } else {
+                viewportStateCreateInfo.viewportCount = 1;
+                viewportStateCreateInfo.pViewports = &viewport;
+                viewportStateCreateInfo.scissorCount = 1;
+                viewportStateCreateInfo.pScissors = &scissor;
+            }
 
             VkPipelineRasterizationStateCreateInfo rasterizationStateCreateInfo{};
             rasterizationStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
@@ -316,10 +324,15 @@ namespace Lu{
                 ? nullptr
                 : colorBlendAttachments.data();
 
-            std::array<VkDynamicState, 2> dynamicStates = {
-                VK_DYNAMIC_STATE_VIEWPORT,
-                VK_DYNAMIC_STATE_SCISSOR
-            };
+            std::array<VkDynamicState, 2> dynamicStates = config.dynamicViewportCount
+                ? std::array<VkDynamicState, 2>{
+                    VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT,
+                    VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT
+                }
+                : std::array<VkDynamicState, 2>{
+                    VK_DYNAMIC_STATE_VIEWPORT,
+                    VK_DYNAMIC_STATE_SCISSOR
+                };
             VkPipelineDynamicStateCreateInfo dynamicStateCreateInfo{};
             dynamicStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
             dynamicStateCreateInfo.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size());
@@ -336,7 +349,7 @@ namespace Lu{
             graphicsPipelineCreateInfo.pMultisampleState = &multisampleStateCreateInfo;
             graphicsPipelineCreateInfo.pDepthStencilState = &depthStencilStateCreateInfo;
             graphicsPipelineCreateInfo.pColorBlendState = config.hasColorAttachments ? &colorBlendStateCreateInfo : nullptr;
-            graphicsPipelineCreateInfo.pDynamicState = config.dynamicViewportScissor ? &dynamicStateCreateInfo : nullptr;
+            graphicsPipelineCreateInfo.pDynamicState = (config.dynamicViewportScissor || config.dynamicViewportCount) ? &dynamicStateCreateInfo : nullptr;
             graphicsPipelineCreateInfo.layout = pipelineLayout;
             graphicsPipelineCreateInfo.pNext = &renderingInfo;
             graphicsPipelineCreateInfo.renderPass = VK_NULL_HANDLE;

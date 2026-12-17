@@ -24,7 +24,7 @@ This roadmap is split into **6 ordered Sections** (`Section 1` → `Section 6`).
 | **Section 3** | Spot Light Shadows (Perspective Views, Frustum Culling, Distance-Scaled Atlas Packing) | `3.1` – `3.4` | `lu_shadow2_sec3_spotlights` |
 | **Section 4** | Point Light Shadows (6×1 Strip Atlas, Analytic Cubemap Depth, Per-Face Frustum Culling) | `4.1` – `4.4` | `lu_shadow2_sec4_pointlights` |
 | **Section 5** | Full Geometry & Transparency Coverage (`Skeleton`, `MultiMesh`, Alpha-Test, Shadow LOD, WBOIT/Volumetric) | `5.1` – `5.5` | `lu_shadow2_sec5_full_scene` |
-| **Section 6** | 256-Point-Light Performance Pack (2.5D Depth-Bitmask Tiled Culling, Static-Light Caching, Adaptive PCF) | `6.1` – `6.5` | `lu_shadow2_sec6_256_benchmark` |
+| **Section 6** | 256-Point-Light Performance Pack (2.5D Depth-Bitmask Tiled Culling, GPU Light Occlusion Bitmask, Static-Light Caching, Adaptive PCF) | `6.1` – `6.6` | `lu_shadow2_sec6_256_benchmark` |
 
 ---
 
@@ -404,7 +404,7 @@ struct alignas(16) ShadowView {
 
 ---
 
-## Section 6: 256-Point-Light Performance Upgrade Pack (2.5D Tiled Culling, Static-Light Caching & Adaptive PCF)
+## Section 6: 256-Point-Light Performance Upgrade Pack (2.5D Tiled Culling, GPU Light Occlusion, Static-Light Caching & Adaptive PCF)
 
 **Goal:** Eliminate the remaining bottlenecks that limit WickedEngine at 256 simultaneously visible shadow-casting point lights, turning LuEngine's shadow system into a genuine high-FPS 256-point-light renderer.
 
@@ -414,7 +414,15 @@ struct alignas(16) ShadowView {
   - For each Point/Spot light overlapping the tile frustum, compute its view-space `[lightMinZ, lightMaxZ]` bitmask `lightDepthMask` and reject the light immediately if `(tileDepthMask & lightDepthMask) == 0u`!
   - Result: Foreground pillars/characters no longer pull background point lights into their tile's shadow-sampling loop, dramatically cutting per-pixel shadow texture fetches in dense 256-light scenes.
 
-### Phase 6.2 — Static-Light Atlas Caching & Dirty-Region Invalidation
+### Phase 6.2 — Zero-Stall GPU Shadow-Light Occlusion Bitmask (`light_cull.comp` → `ShadowPackage`)
+- Replace WickedEngine's separate hardware occlusion queries with a zero-extra-pass GPU visibility feedback loop from `light_cull.comp`:
+  - Allocate a tiny per-frame-in-flight **32-byte host-visible buffer** (`uint32_t visibleShadowLightMask[8]` = 256 bits, cleared to `0` before `lights.cull()`).
+  - In `shader/light_cull.comp`, whenever a shadow-casting local light (`shadowIndex < SHADOW_MAX_LIGHTS`) survives at least one 16×16 tile's frustum + 2.5D depth-mask test, emit `atomicOr(visibleShadowLightMask[shadowIndex >> 5u], 1u << (shadowIndex & 31u))`.
+  - In `ShadowPackage::prepareFrame(frameIndex)`, read the **previous completed frame's** 32-byte bitmask (zero GPU stall, normal `MAX_FRAMES_IN_FLIGHT` ring):
+    - If a local light's bit is `0` (completely occluded behind walls/terrain across all screen tiles) AND the light was not newly created/moved in the last 2 frames (grace window to prevent pop-in), skip packing and rendering its shadow map completely!
+    - Directional lights always bypass occlusion culling.
+
+### Phase 6.3 — Static-Light Atlas Caching & Dirty-Region Invalidation
 - This is the single biggest win over WickedEngine's uncached re-render-every-frame approach:
   - Partition `shadowAtlas` (or assign persistent cached slots in `ShadowPackage`) for lights with `Component::ShadowSettings::staticCacheEnabled == true`:
     - Maintain a per-light `cachedValid` state + last transform/radius/cutoff hash + cached `atlasRect`.
@@ -423,22 +431,23 @@ struct alignas(16) ShadowView {
       - Only **dirty** lights and **dynamic** lights clear their individual atlas sub-rects (via a tiny fullscreen-quad-per-dirty-rect clear pass or `vkCmdClearAttachments` with `VkClearRect`s inside the single render pass instead of `LOAD_OP_CLEAR` on the whole atlas!) and re-rasterize.
   - Add a **per-frame shadow budget** option in `ShadowConfig` (`maxShadowViewsPerFrame`, default `0` = unlimited, e.g. `128` for ultra-dense scenes) that prioritizes closest/dynamic lights first and round-robins distant dirty lights across frames.
 
-### Phase 6.3 — Pack Only Visible Point-Light Faces (Atlas Space Multiplier)
+### Phase 6.4 — Pack Only Visible Point-Light Faces (Atlas Space Multiplier)
 - Upgrade `ShadowPackage` point-light packing from a fixed `6*res × res` strip (which wastes 30–65% of atlas area on frustum-culled faces!) to **compact per-face packing** or **2×3 / visible-face-only packing** (storing compact 6-face atlas offsets in a small `ShadowFaceRect[]` SSBO indexed by `shadowIndex * 6 + faceIndex`):
   - At 256 visible point lights averaging ~3 visible faces each, this **doubles effective texel area per face** inside the same `8192×8192` atlas!
 
-### Phase 6.4 — Adaptive Distance-Based PCF Tap Scaling & Performance Telemetry
+### Phase 6.5 — Adaptive Distance-Based PCF Tap Scaling & Performance Telemetry
 - In **`shader/shadow_sample.glsl`**:
   - Scale Vogel-disk tap count dynamically by receiver distance and light screen-space importance (e.g. 16 taps within 15 m, 8 taps at 15–45 m, 4 taps beyond 45 m, 1 tap for tiny distant lights), eliminating 50–75% of shadow texture bandwidth with virtually zero visual difference.
-- Add lightweight CPU/GPU telemetry counters in `ShadowPackage` (`activeShadowLights`, `renderedViewsThisFrame`, `cachedViewsSkipped`, `atlasUtilizationPct`, `iterativeScaleFactor`) accessible via `RenderScene` / `ShadowPackage::getStats()` for HUD/title display.
+- Add lightweight CPU/GPU telemetry counters in `ShadowPackage` (`activeShadowLights`, `occludedLightsSkipped`, `renderedViewsThisFrame`, `cachedViewsSkipped`, `atlasUtilizationPct`, `iterativeScaleFactor`) accessible via `RenderScene` / `ShadowPackage::getStats()` for HUD/title display.
 
-### Phase 6.5 — Visual Example 5: `lu_shadow2_sec6_256_benchmark`
+### Phase 6.6 — Visual Example 5: `lu_shadow2_sec6_256_benchmark`
 - Create **`examples/main_shadow2_sec6_256_benchmark.cpp`** and register `lu_shadow2_sec6_256_benchmark` in `examples/CMakeLists.txt`:
-  - Large multi-level architectural arena with 256 shadow-casting point lights (mix of static torches/lamps + dynamic moving lights) + 1 directional moonlight + moving dynamic/skinned actors.
+  - Large multi-level architectural arena with occluding walls/rooms and 256 shadow-casting point lights (mix of static torches/lamps + dynamic moving lights) + 1 directional moonlight + moving dynamic/skinned actors.
   - Interactive live toggles to measure every optimization directly:
     - `[C]` Toggle Static-Light Atlas Caching (`ON` vs `OFF`)
     - `[T]` Toggle 2.5D Depth-Bitmask Tiled Culling (`ON` vs `OFF`)
+    - `[O]` Toggle GPU Light Occlusion Bitmask (`ON` vs `OFF`)
     - `[Q]` Cycle PCF Mode (`Adaptive 16→4` / `Fixed 16` / `Fixed 8` / `Fixed 4` / `1-tap`)
     - `[B]` Toggle View Budget (`Unlimited` vs `128 views/frame`)
-    - `[D]` Toggle Atlas PiP + print live stats (`FPS`, `Frame ms`, `Rendered Views`, `Cached Skipped`, `Atlas %`, `Scale`) in the window title every 0.5 s.
-  - **Acceptance Check:** Smooth, high-FPS performance with 256 simultaneously active shadow-casting point lights, visibly measurable speedup when toggling `[C]` and `[T]`, and crisp visual fidelity with zero atlas overflow or flickering.
+    - `[D]` Toggle Atlas PiP + print live stats (`FPS`, `Frame ms`, `Occluded`, `Rendered Views`, `Cached Skipped`, `Atlas %`, `Scale`) in the window title every 0.5 s.
+  - **Acceptance Check:** Smooth, high-FPS performance with 256 simultaneously active shadow-casting point lights, visibly measurable speedup when toggling `[C]`, `[T]`, and `[O]`, and crisp visual fidelity with zero atlas overflow or flickering.

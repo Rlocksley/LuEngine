@@ -23,19 +23,11 @@ Info@LU: Swapchain :: created ::
 Info@LU: Framebuffers :: created :: 
 Info@LU: DepthMaps :: created :: 
 
-=== LuEngine Fantasy v2 Showcase (Phases 1-3: ProcTex + Flora + Atmosphere + VSM) ===
-  WASD + Mouse : Fly Camera
-  T / Y        : Scrub Time-of-Day (Dawn -> Golden Hour -> Noon -> Sunset -> Night)
-  C            : Toggle Automatic Day/Night Cycle
-  1 - 5        : VSM Debug Overlay (1=Off, 2=Clipmaps, 3=Cache, 4=Grid, 5=Atlas)
-  F            : Cycle VSM Filter (SMRT Contact-Hardening -> 16-tap PCF -> 1-tap)
+=== LuEngine ShadowStrategy2 — Section 2 (Directional CSM) ===
+  WASD + Mouse : Fly camera
+  [P]          : Pause / resume sun orbit
+  [1] [2] [3]  : Switch 4 / 8 / 16-tap Vogel-disk PCF
+  [D]          : Cycle Debug Overlay (Off -> Atlas PiP -> Cascade Tint)
 
-vkCreateGraphicsPipelines(): pCreateInfos[0].pVertexInputState Vertex attribute at location 1 not consumed by vertex shader.
-vkCreateGraphicsPipelines(): pCreateInfos[0].pVertexInputState Vertex attribute at location 2 not consumed by vertex shader.
-vkCreateGraphicsPipelines(): pCreateInfos[0].pVertexInputState Vertex attribute at location 1 not consumed by vertex shader.
-vkCreateGraphicsPipelines(): pCreateInfos[0].pVertexInputState Vertex attribute at location 2 not consumed by vertex shader.
-vkCreateGraphicsPipelines(): pCreateInfos[0].pVertexInputState Vertex attribute at location 3 not consumed by vertex shader.
-vkCreateGraphicsPipelines(): pCreateInfos[0].pVertexInputState Vertex attribute at location 1 not consumed by vertex shader.
-vkCreateGraphicsPipelines(): pCreateInfos[0].pVertexInputState Vertex attribute at location 2 not consumed by vertex shader.
-FPS | ECS: 215.761 | Renderer: 87.5661
-FPS | ECS: 240.087 | Renderer: 108.777
+FPS | ECS: 0 | Renderer: 2437.84
+FPS | ECS: 233.922 | Renderer: 2510.46
