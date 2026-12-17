@@ -1,0 +1,28 @@
+#version 460
+#include "ml_common.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t paramAddr;
+    uint     elemCount;
+    uint     seed;
+    float    scale;
+    float    decay;
+} pc;
+
+uint pcgHash(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+void main() {
+    const uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.elemCount) return;
+
+    FloatBuf theta = FloatBuf(pc.paramAddr);
+    const uint h = pcgHash(idx ^ (pc.seed * 1664525u + 1013904223u));
+    const float u = (float(h) / 4294967295.0) * 2.0 - 1.0;
+    theta.data[idx] = clamp(theta.data[idx] * pc.decay + u * pc.scale, -3.5, 3.5);
+}

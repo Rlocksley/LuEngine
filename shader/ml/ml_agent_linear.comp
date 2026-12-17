@@ -1,0 +1,37 @@
+#version 460
+#include "ml_common.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t xAddr;    // [N, inDim]
+    uint64_t wAddr;    // [outDim, inDim]
+    uint64_t bAddr;    // [outDim]
+    uint64_t yAddr;    // [N, outDim]
+    uint     batchSize;
+    uint     inDim;
+    uint     outDim;
+    uint     applyTanh;
+} pc;
+
+void main() {
+    const uint idx = gl_GlobalInvocationID.x;
+    const uint total = pc.batchSize * pc.outDim;
+    if (idx >= total) return;
+
+    const uint n = idx / pc.outDim;
+    const uint o = idx % pc.outDim;
+
+    ReadonlyFloatBuf X = ReadonlyFloatBuf(pc.xAddr);
+    ReadonlyFloatBuf W = ReadonlyFloatBuf(pc.wAddr);
+    ReadonlyFloatBuf B = ReadonlyFloatBuf(pc.bAddr);
+    FloatBuf Y = FloatBuf(pc.yAddr);
+
+    float acc = B.data[o];
+    const uint xBase = n * pc.inDim;
+    const uint wBase = o * pc.inDim;
+    for (uint k = 0; k < pc.inDim; ++k) {
+        acc += X.data[xBase + k] * W.data[wBase + k];
+    }
+    Y.data[idx] = (pc.applyTanh != 0u) ? tanh(acc) : acc;
+}

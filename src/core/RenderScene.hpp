@@ -67,7 +67,12 @@ namespace Lu {
             void onSwapchainRecreated();
 
             // Barrier synchronization for Phase 5/6 LoadingBarrier handshake.
+            // Holds the barrier token until all MAX_FRAMES_IN_FLIGHT frame slots have flushed
+            // their dirty GPU transfers so no frame slot ever renders stale level data.
             uint64_t takePendingBarrierToken() {
+                if (pendingUploadFrames > 0) {
+                    return 0;
+                }
                 const uint64_t t = pendingBarrierToken;
                 pendingBarrierToken = 0;
                 return t;
@@ -84,11 +89,19 @@ namespace Lu {
             WorldRenderBridge& getBridge() { return bridge; }
             const RenderSceneConfig& getConfig() const { return config; }
 
+            using PreEcsRequestsHook = std::function<void(
+                TexturePackage& textures,
+                bool& markDescriptorsDirty)>;
+
             using PreRenderComputeHook = std::function<void(
                 uint32_t frameIndex,
                 const Command& cmd,
                 TexturePackage& textures,
                 bool& markDescriptorsDirty)>;
+
+            void setPreEcsRequestsHook(PreEcsRequestsHook hook) {
+                preEcsRequestsHook_ = std::move(hook);
+            }
 
             void setPreRenderComputeHook(PreRenderComputeHook hook, std::function<void()> shutdownHook = {}) {
                 preRenderComputeHook_ = std::move(hook);
@@ -174,7 +187,9 @@ namespace Lu {
             DeferredDeletionQueue deletionQueue;
             std::array<bool, MAX_FRAMES_IN_FLIGHT> descriptorWritesDirty{};
             uint64_t pendingBarrierToken{0};
+            uint32_t pendingUploadFrames{0};
             std::atomic<uint64_t> completedBarrierToken{0};
+            PreEcsRequestsHook preEcsRequestsHook_{};
             PreRenderComputeHook preRenderComputeHook_{};
             std::function<void()> preRenderShutdownHook_{};
 

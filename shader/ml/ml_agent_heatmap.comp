@@ -1,0 +1,49 @@
+#version 460
+#include "ml_common.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba8) uniform writeonly image2D uHeatmap;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t hiddenAddr; // [N, 8]
+    uint64_t actionAddr; // [N, 2]
+    uint     width;
+    uint     height;
+    uint     stepIndex;
+    uint     pad;
+} pc;
+
+void main() {
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.width || y >= pc.height) return;
+
+    ReadonlyFloatBuf H = ReadonlyFloatBuf(pc.hiddenAddr);
+    ReadonlyFloatBuf A = ReadonlyFloatBuf(pc.actionAddr);
+
+    const vec2 uv = (vec2(x, y) + 0.5) / vec2(pc.width, pc.height);
+    const vec2 p = uv * 2.0 - 1.0;
+
+    // Visualize the agent's 8 hidden activations as a radial basis interference field
+    // plus a bright directional arrow indicator for its 2D steering action A[0..1].
+    float energy = 0.0;
+    for (uint i = 0; i < 8u; ++i) {
+        const float ang = float(i) * 0.78539816;
+        const vec2 dir = vec2(cos(ang), sin(ang));
+        energy += H.data[i] * cos(dot(p, dir) * 4.0 + float(pc.stepIndex) * 0.08);
+    }
+    float t = 0.5 + 0.5 * tanh(energy * 0.45);
+    vec3 col = mlColormapViridis(t);
+
+    // Draw steering vector overlay
+    const vec2 steer = vec2(A.data[0], A.data[1]);
+    const float steerLen = max(length(steer), 0.001);
+    const float proj = clamp(dot(p, steer) / (steerLen * steerLen), 0.0, 1.0);
+    const float distToSeg = length(p - steer * proj);
+    if (distToSeg < 0.045) {
+        col = mix(col, vec3(1.0, 0.96, 0.85), 0.92);
+    }
+
+    imageStore(uHeatmap, ivec2(x, y), vec4(col, 1.0));
+}

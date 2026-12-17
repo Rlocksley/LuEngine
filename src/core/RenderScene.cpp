@@ -25,6 +25,7 @@ namespace Lu {
                 preRenderShutdownHook_();
                 preRenderShutdownHook_ = {};
             }
+            preEcsRequestsHook_ = {};
             preRenderComputeHook_ = {};
             deletionQueue.flushAll();
             pkg.reset();
@@ -54,6 +55,13 @@ namespace Lu {
             bool texturesChanged = false;
 
             auto& p = *pkg;
+            if (preEcsRequestsHook_) {
+                bool mlTexDirty = false;
+                preEcsRequestsHook_(p.texture, mlTexDirty);
+                if (mlTexDirty) {
+                    texturesChanged = true;
+                }
+            }
             for (auto& request : vecEcsRequests) {
                 std::visit(variant_match{
                     [&](const EcsRequest::CreateTransform& req) {
@@ -370,7 +378,14 @@ namespace Lu {
             p.text.collectDirty(frameIndex);
             p.mesh2D.collectDirty(frameIndex);
 
-            return didWork;
+            if (didWork || texturesChanged) {
+                pendingUploadFrames = MAX_FRAMES_IN_FLIGHT;
+            }
+            if (pendingUploadFrames > 0) {
+                --pendingUploadFrames;
+                return true;
+            }
+            return false;
         }
 
         Camera2D RenderScene::recordCopyAndTransfer(uint32_t frameIndex, const Command& cmd, bool prepareTransparent2D) {

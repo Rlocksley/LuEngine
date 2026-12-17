@@ -9,6 +9,20 @@ add_library(lu_ml STATIC
     MLTensor.cpp
     MLTensorTransfer.hpp
     MLTensorTransfer.cpp
+    MLFunctionalTypes.hpp
+    MLOperator.hpp
+    MLOperator.cpp
+    MLGraph.hpp
+    MLGraph.cpp
+    MLBarrierPlanner.hpp
+    MLBarrierPlanner.cpp
+    MLFunctionSpace.hpp
+    MLFunctionSpace.cpp
+    MLBridge.hpp
+    MLPackage.hpp
+    MLPackage.cpp
+    MLModule.hpp
+    MLModule.cpp
 )
 
 target_include_directories(lu_ml PUBLIC

@@ -35,6 +35,8 @@
 #include "NavMeshModule.hpp"
 #include "NavAgentModule.hpp"
 #include "AIModule.hpp"
+#include "MLPackage.hpp"
+#include "MLModule.hpp"
 #include "component/Mesh.hpp"
 #include "component/CpuMeshGeometry.hpp"
 #include "component/Skeleton.hpp"
@@ -80,8 +82,11 @@ namespace Lu{
 
         std::vector<std::function<void(flecs::world&)>> moduleFuncs;
         std::vector<std::function<void(flecs::world&)>> loadingModuleFuncs;
+        Core::RenderScene::PreEcsRequestsHook gamePreEcsRequestsHook_{};
         Core::RenderScene::PreRenderComputeHook gamePreRenderComputeHook_{};
         std::function<void()> gamePreRenderShutdownHook_{};
+        std::shared_ptr<ML::MLBridge> mlBridge_{};
+        std::shared_ptr<ML::MLPackage> mlPackage_{};
 
         static void importSharedRenderModules(flecs::world& targetWorld) {
             targetWorld.import<Module::EcsRequestPhases>();
@@ -141,6 +146,29 @@ namespace Lu{
                                          std::function<void()> shutdownHook = {}) {
             gamePreRenderComputeHook_ = std::move(hook);
             gamePreRenderShutdownHook_ = std::move(shutdownHook);
+            return *this;
+        }
+
+        // Enables the Lu::ML SubEngine for this App: wires MLPackage into RenderScene::recordFullFrame
+        // and attaches a persistent MLBridge singleton to the Game ECS world (surviving LevelTransitions).
+        App& enableML(VkDeviceSize stagingBytesPerFrame = 8ull * 1024ull * 1024ull,
+                      VkDeviceSize readbackBytesPerFrame = 4ull * 1024ull * 1024ull) {
+            if (!mlBridge_) {
+                mlBridge_ = std::make_shared<ML::MLBridge>();
+                mlPackage_ = std::make_shared<ML::MLPackage>(mlBridge_, stagingBytesPerFrame, readbackBytesPerFrame);
+                auto pkg = mlPackage_;
+                gamePreEcsRequestsHook_ = [pkg](Core::TexturePackage& textures, bool& markDescriptorsDirty) {
+                    pkg->processBridgeCommands(textures, markDescriptorsDirty);
+                };
+                setGamePreRenderComputeHook(
+                    [pkg](uint32_t frameIndex, const Core::Command& cmd,
+                          Core::TexturePackage& textures, bool& markDescriptorsDirty) {
+                        pkg->recordInlineFrame(frameIndex, cmd, textures, markDescriptorsDirty);
+                    },
+                    [pkg]() {
+                        pkg->shutdown();
+                    });
+            }
             return *this;
         }
 
@@ -354,6 +382,9 @@ namespace Lu{
             if (!renderer) {
                 renderer = new Core::Renderer(*gameBridge, *loadingBridge, gameSceneConfig_, loadingSceneConfig_);
             }
+            if (gamePreEcsRequestsHook_) {
+                renderer->getGameScene().setPreEcsRequestsHook(std::move(gamePreEcsRequestsHook_));
+            }
             if (gamePreRenderComputeHook_) {
                 renderer->getGameScene().setPreRenderComputeHook(
                     std::move(gamePreRenderComputeHook_),
@@ -368,6 +399,10 @@ namespace Lu{
             world->import<Module::NavMeshModule>();
             world->import<Module::NavAgentModule>();
             world->import<Module::AIModule>();
+            if (mlBridge_) {
+                world->set<Component::MLWorldContext>({mlBridge_});
+                world->import<Module::MLModule>();
+            }
 
             #ifdef LU_DEBUG
             world->set<flecs::Rest>({});
