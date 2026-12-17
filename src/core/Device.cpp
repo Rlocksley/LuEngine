@@ -9,16 +9,53 @@ namespace Lu
         void createDevice()
         {
             float priority = 1.f;
-            VkDeviceQueueCreateInfo queueCreateInfo{};
-            queueCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-            queueCreateInfo.queueFamilyIndex = queueFamilyIndex;
-            queueCreateInfo.queueCount = 1;
-            queueCreateInfo.pQueuePriorities = &priority;
+            std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
+            {
+                VkDeviceQueueCreateInfo queueCreateInfo{};
+                queueCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+                queueCreateInfo.queueFamilyIndex = queueFamilyIndex;
+                queueCreateInfo.queueCount = 1;
+                queueCreateInfo.pQueuePriorities = &priority;
+                queueCreateInfos.push_back(queueCreateInfo);
+            }
+            if (hasDedicatedComputeQueue && computeQueueFamilyIndex != queueFamilyIndex) {
+                VkDeviceQueueCreateInfo computeQueueInfo{};
+                computeQueueInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+                computeQueueInfo.queueFamilyIndex = computeQueueFamilyIndex;
+                computeQueueInfo.queueCount = 1;
+                computeQueueInfo.pQueuePriorities = &priority;
+                queueCreateInfos.push_back(computeQueueInfo);
+            }
 
+            std::vector<const char*> enabledExtensions = deviceExtensions;
+            #ifdef VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME
+            if (supportsCooperativeMatrixKHR) {
+                enabledExtensions.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+            }
+            #endif
+
+            // Enforce strictly zero VK_NV_* vendor extensions.
+            for (const char* ext : enabledExtensions) {
+                LU_ASSERT(std::strncmp(ext, "VK_NV_", 6) != 0,
+                    "Device", "createDevice", "VK_NV_* vendor extensions are forbidden by MLStrategy.");
+            }
+
+            void* pNextTail = nullptr;
+
+            #ifdef VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME
+            VkPhysicalDeviceCooperativeMatrixFeaturesKHR coopMatFeatures{};
+            if (supportsCooperativeMatrixKHR) {
+                coopMatFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+                coopMatFeatures.cooperativeMatrix = VK_TRUE;
+                coopMatFeatures.pNext = pNextTail;
+                pNextTail = &coopMatFeatures;
+            }
+            #endif
 
             VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5Features{};
             maintenance5Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR;
             maintenance5Features.maintenance5 = VK_TRUE;
+            maintenance5Features.pNext = pNextTail;
 
             VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT dgcFeatures{};
             dgcFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_GENERATED_COMMANDS_FEATURES_EXT;
@@ -28,6 +65,7 @@ namespace Lu
             VkPhysicalDeviceVulkan13Features vulkan13Features{};
             vulkan13Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
             vulkan13Features.dynamicRendering = VK_TRUE;
+            vulkan13Features.synchronization2 = VK_TRUE;
             vulkan13Features.shaderDemoteToHelperInvocation = VK_TRUE;
             vulkan13Features.pNext = &dgcFeatures;
 
@@ -39,6 +77,9 @@ namespace Lu
             vulkan12Features.drawIndirectCount = VK_TRUE;
             vulkan12Features.bufferDeviceAddress = VK_TRUE;
             vulkan12Features.shaderOutputViewportIndex = VK_TRUE;
+            vulkan12Features.timelineSemaphore = VK_TRUE;
+            vulkan12Features.scalarBlockLayout = VK_TRUE;
+            vulkan12Features.shaderFloat16 = supportsShaderFloat16 ? VK_TRUE : VK_FALSE;
             vulkan12Features.pNext = &vulkan13Features;
             
             // Enable Vulkan 1.1 features (multiview is a promoted feature, so enable it here)
@@ -46,17 +87,19 @@ namespace Lu
             vulkan11Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
             vulkan11Features.shaderDrawParameters = VK_TRUE;
             vulkan11Features.multiview = VK_TRUE; // Enable multiview (promoted to core in Vulkan 1.1)
+            vulkan11Features.storageBuffer16BitAccess = supportsStorageBuffer16BitAccess ? VK_TRUE : VK_FALSE;
+            vulkan11Features.uniformAndStorageBuffer16BitAccess = supportsUniformAndStorageBuffer16BitAccess ? VK_TRUE : VK_FALSE;
             vulkan11Features.pNext = &vulkan12Features;
 
             VkDeviceCreateInfo createInfo{};
             createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
             createInfo.enabledLayerCount = 0;
             createInfo.ppEnabledLayerNames = nullptr;
-            createInfo.queueCreateInfoCount = 1;
-            createInfo.pQueueCreateInfos = &queueCreateInfo;
+            createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
+            createInfo.pQueueCreateInfos = queueCreateInfos.data();
             createInfo.pEnabledFeatures = nullptr;
-            createInfo.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size()); 
-            createInfo.ppEnabledExtensionNames = deviceExtensions.data();
+            createInfo.enabledExtensionCount = static_cast<uint32_t>(enabledExtensions.size()); 
+            createInfo.ppEnabledExtensionNames = enabledExtensions.data();
 
             VkPhysicalDeviceFeatures2 enabledFeatures2{};
             enabledFeatures2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;

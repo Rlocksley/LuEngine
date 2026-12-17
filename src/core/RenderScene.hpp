@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <memory>
 
 namespace Lu {
@@ -82,6 +83,17 @@ namespace Lu {
 
             WorldRenderBridge& getBridge() { return bridge; }
             const RenderSceneConfig& getConfig() const { return config; }
+
+            using PreRenderComputeHook = std::function<void(
+                uint32_t frameIndex,
+                const Command& cmd,
+                TexturePackage& textures,
+                bool& markDescriptorsDirty)>;
+
+            void setPreRenderComputeHook(PreRenderComputeHook hook, std::function<void()> shutdownHook = {}) {
+                preRenderComputeHook_ = std::move(hook);
+                preRenderShutdownHook_ = std::move(shutdownHook);
+            }
 
         private:
             struct Packages {
@@ -163,6 +175,8 @@ namespace Lu {
             std::array<bool, MAX_FRAMES_IN_FLIGHT> descriptorWritesDirty{};
             uint64_t pendingBarrierToken{0};
             std::atomic<uint64_t> completedBarrierToken{0};
+            PreRenderComputeHook preRenderComputeHook_{};
+            std::function<void()> preRenderShutdownHook_{};
 
             // Internal upload helper shared by recordUploadsOnly and recordFullFrame.
             Camera2D recordCopyAndTransfer(uint32_t frameIndex, const Command& cmd, bool prepareTransparent2D);

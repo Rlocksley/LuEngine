@@ -8,6 +8,8 @@ namespace Lu
     {
         inline VkQueue vkQueue;
         inline std::mutex vkQueueMutex;
+        inline VkQueue mlComputeQueue{VK_NULL_HANDLE};
+        inline std::mutex mlComputeQueueMutex;
 
         void getQueue();
     }

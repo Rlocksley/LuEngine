@@ -21,6 +21,11 @@ namespace Lu {
         }
 
         RenderScene::~RenderScene() {
+            if (preRenderShutdownHook_) {
+                preRenderShutdownHook_();
+                preRenderShutdownHook_ = {};
+            }
+            preRenderComputeHook_ = {};
             deletionQueue.flushAll();
             pkg.reset();
         }
@@ -421,6 +426,21 @@ namespace Lu {
             cmd.begin();
 
             recordCopyAndTransfer(frameIndex, cmd, /*prepareTransparent2D=*/true);
+
+            if (preRenderComputeHook_) {
+                bool markDescriptorsDirty = false;
+                preRenderComputeHook_(frameIndex, cmd, p.texture, markDescriptorsDirty);
+                if (markDescriptorsDirty) {
+                    descriptorWritesDirty.fill(true);
+                    p.mesh.updateDescriptorSetWrites(frameIndex);
+                    p.multiMesh.updateDescriptorSetWrites(frameIndex);
+                    p.skeleton.updateDescriptorSetWrites(frameIndex);
+                    p.shadow.updateDescriptorSetWrites(frameIndex);
+                    p.font.updateDescriptorSetWrites(frameIndex);
+                    p.mesh2D.updateDescriptorSetWrites(frameIndex);
+                    descriptorWritesDirty[frameIndex] = false;
+                }
+            }
 
             // Mesh Culling
             p.mesh.cull(frameIndex, cmd);

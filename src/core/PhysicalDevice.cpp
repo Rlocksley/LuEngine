@@ -121,10 +121,11 @@ namespace Lu
             dgcFeatures.deviceGeneratedCommands = VK_TRUE; 
             dgcFeatures.pNext = &maintenance5Features;
 
-            VkPhysicalDeviceDynamicRenderingFeatures dynamicRenderingFeatures{};
-            dynamicRenderingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
-            dynamicRenderingFeatures.dynamicRendering = VK_TRUE;
-            dynamicRenderingFeatures.pNext = &dgcFeatures;
+            VkPhysicalDeviceVulkan13Features vulkan13Features{};
+            vulkan13Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+            vulkan13Features.dynamicRendering = VK_TRUE;
+            vulkan13Features.synchronization2 = VK_TRUE;
+            vulkan13Features.pNext = &dgcFeatures;
 
             VkPhysicalDeviceVulkan12Features vulkan12Features{};
             vulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
@@ -134,7 +135,9 @@ namespace Lu
             vulkan12Features.drawIndirectCount = VK_TRUE;
             vulkan12Features.bufferDeviceAddress = VK_TRUE;
             vulkan12Features.shaderOutputViewportIndex = VK_TRUE;
-            vulkan12Features.pNext = &dynamicRenderingFeatures;
+            vulkan12Features.timelineSemaphore = VK_TRUE;
+            vulkan12Features.scalarBlockLayout = VK_TRUE;
+            vulkan12Features.pNext = &vulkan13Features;
 
             VkPhysicalDeviceVulkan11Features vulkan11Features{};
             vulkan11Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
@@ -170,7 +173,10 @@ namespace Lu
                    vulkan12Features.drawIndirectCount &&
                    vulkan12Features.bufferDeviceAddress &&
                    vulkan12Features.shaderOutputViewportIndex &&
-                   dynamicRenderingFeatures.dynamicRendering &&
+                   vulkan12Features.timelineSemaphore &&
+                   vulkan12Features.scalarBlockLayout &&
+                   vulkan13Features.dynamicRendering &&
+                   vulkan13Features.synchronization2 &&
                    dgcFeatures.deviceGeneratedCommands &&
                    maintenance5Features.maintenance5;
         }
@@ -201,6 +207,7 @@ namespace Lu
             (vkPhysicalDevice,
             &numberPropertiess, propertiess.data());
 
+            queueFamilyIndex = UINT32_MAX;
             for(uint32_t i = 0; i < numberPropertiess; i++)
             {
                 bool compute = false;
@@ -230,11 +237,126 @@ namespace Lu
                 if(compute&&graphics&&present)
                 {
                     queueFamilyIndex = i;
-                    return;
+                    break;
                 }
             }
-            
-            LU_LOGE("pickQueueFamilyIndex", "no suitable queueFamilyIndex", "found")
+
+            if(queueFamilyIndex == UINT32_MAX)
+            {
+                LU_LOGE("pickQueueFamilyIndex", "no suitable queueFamilyIndex", "found")
+            }
+
+            // Probe optional dedicated async compute queue family (COMPUTE without GRAPHICS)
+            computeQueueFamilyIndex = queueFamilyIndex;
+            hasDedicatedComputeQueue = false;
+            for(uint32_t i = 0; i < numberPropertiess; i++)
+            {
+                if((propertiess[i].queueFlags & VK_QUEUE_COMPUTE_BIT) &&
+                   !(propertiess[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+                {
+                    computeQueueFamilyIndex = i;
+                    hasDedicatedComputeQueue = true;
+                    break;
+                }
+            }
+        }
+
+        static void probeMLComputeCapabilities()
+        {
+            // Core Vulkan 1.3 / 1.2 / 1.1 features
+            VkPhysicalDeviceVulkan13Features vk13{};
+            vk13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+
+            VkPhysicalDeviceVulkan12Features vk12{};
+            vk12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+            vk12.pNext = &vk13;
+
+            VkPhysicalDeviceVulkan11Features vk11{};
+            vk11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+            vk11.pNext = &vk12;
+
+            VkPhysicalDeviceFeatures2 features2{};
+            features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            features2.pNext = &vk11;
+            vkGetPhysicalDeviceFeatures2(vkPhysicalDevice, &features2);
+
+            supportsSynchronization2 = (vk13.synchronization2 == VK_TRUE);
+            supportsTimelineSemaphore = (vk12.timelineSemaphore == VK_TRUE);
+            supportsScalarBlockLayout = (vk12.scalarBlockLayout == VK_TRUE);
+            supportsShaderFloat16 = (vk12.shaderFloat16 == VK_TRUE);
+            supportsStorageBuffer16BitAccess = (vk11.storageBuffer16BitAccess == VK_TRUE);
+            supportsUniformAndStorageBuffer16BitAccess = (vk11.uniformAndStorageBuffer16BitAccess == VK_TRUE);
+
+            // Subgroup properties
+            VkPhysicalDeviceSubgroupProperties subgroupProps{};
+            subgroupProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+            VkPhysicalDeviceProperties2 props2{};
+            props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            props2.pNext = &subgroupProps;
+            vkGetPhysicalDeviceProperties2(vkPhysicalDevice, &props2);
+
+            subgroupSize = subgroupProps.subgroupSize;
+            subgroupSupportedOperations = subgroupProps.supportedOperations;
+
+            // Optional VK_KHR_cooperative_matrix (strictly KHR, never VK_NV_*)
+            supportsCooperativeMatrixKHR = false;
+            coopMatM = coopMatN = coopMatK = 0;
+
+            #ifdef VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME
+            uint32_t extCount = 0;
+            vkEnumerateDeviceExtensionProperties(vkPhysicalDevice, nullptr, &extCount, nullptr);
+            std::vector<VkExtensionProperties> exts(extCount);
+            vkEnumerateDeviceExtensionProperties(vkPhysicalDevice, nullptr, &extCount, exts.data());
+
+            bool hasCoopMatExt = std::any_of(exts.begin(), exts.end(), [](const VkExtensionProperties& e) {
+                return std::strcmp(e.extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0;
+            });
+
+            if (hasCoopMatExt) {
+                VkPhysicalDeviceCooperativeMatrixFeaturesKHR coopFeatures{};
+                coopFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+                VkPhysicalDeviceFeatures2 coopFeat2{};
+                coopFeat2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                coopFeat2.pNext = &coopFeatures;
+                vkGetPhysicalDeviceFeatures2(vkPhysicalDevice, &coopFeat2);
+
+                auto pfnGetCoopMatProps = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
+                    vkGetInstanceProcAddr(vkInstance, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
+
+                if (coopFeatures.cooperativeMatrix && pfnGetCoopMatProps) {
+                    uint32_t propCount = 0;
+                    pfnGetCoopMatProps(vkPhysicalDevice, &propCount, nullptr);
+                    std::vector<VkCooperativeMatrixPropertiesKHR> matProps(propCount);
+                    for (auto& p : matProps) {
+                        p.sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
+                    }
+                    if (propCount > 0 && pfnGetCoopMatProps(vkPhysicalDevice, &propCount, matProps.data()) == VK_SUCCESS) {
+                        for (const auto& p : matProps) {
+                            if (p.scope == VK_SCOPE_SUBGROUP_KHR &&
+                                p.AType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
+                                p.BType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
+                                p.CType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
+                                p.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR) {
+                                // Prefer 16x16x16 (native Turing / RTX 2060 Super Tensor Core tile)
+                                if (p.MSize == 16 && p.NSize == 16 && p.KSize == 16) {
+                                    supportsCooperativeMatrixKHR = true;
+                                    coopMatM = p.MSize;
+                                    coopMatN = p.NSize;
+                                    coopMatK = p.KSize;
+                                    break;
+                                }
+                                if (!supportsCooperativeMatrixKHR) {
+                                    supportsCooperativeMatrixKHR = true;
+                                    coopMatM = p.MSize;
+                                    coopMatN = p.NSize;
+                                    coopMatK = p.KSize;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            #endif
         }
 
         void pickVkSurfaceFormatKHR()
@@ -431,6 +553,7 @@ namespace Lu
             }
 
             pickQueueFamilyIndex();
+            probeMLComputeCapabilities();
             pickVkSurfaceFormatKHR();
             pickVkPresentModeKHR();
 

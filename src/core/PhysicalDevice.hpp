@@ -8,9 +8,25 @@ namespace Lu
     {
         //PhysicalDeviceInfo
         inline uint32_t queueFamilyIndex;
+        inline uint32_t computeQueueFamilyIndex{UINT32_MAX};
+        inline bool hasDedicatedComputeQueue{false};
         inline VkPresentModeKHR vkPresentModeKHR;
         inline VkPhysicalDeviceProperties vkPhysicalDeviceProperties;
         inline VkPhysicalDeviceMemoryProperties vkPhysicalDeviceMemoryProperties;
+
+        // ML / Compute Capabilities (strictly core Vulkan 1.3 + VK_KHR_*, zero VK_NV_*)
+        inline bool supportsSynchronization2{false};
+        inline bool supportsTimelineSemaphore{false};
+        inline bool supportsScalarBlockLayout{false};
+        inline bool supportsShaderFloat16{false};
+        inline bool supportsStorageBuffer16BitAccess{false};
+        inline bool supportsUniformAndStorageBuffer16BitAccess{false};
+        inline bool supportsCooperativeMatrixKHR{false};
+        inline uint32_t subgroupSize{0};
+        inline VkSubgroupFeatureFlags subgroupSupportedOperations{0};
+        inline uint32_t coopMatM{0};
+        inline uint32_t coopMatN{0};
+        inline uint32_t coopMatK{0};
         
         //SurfaceInfo
         inline VkSurfaceFormatKHR vkSurfaceFormatKHR;

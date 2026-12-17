@@ -72,6 +72,40 @@ namespace Lu{
                 entityToTextureId.emplace(entity, id);
             }
 
+            // Registers or updates a non-owning external VkImageView (e.g., an ML ImageTensor)
+            // so 2D UI panels and 3D meshes can sample it directly with zero CPU readback.
+            TextureId registerExternalImageView(
+                TextureEntity entity,
+                uint32_t width, uint32_t height,
+                VkFormat format,
+                VkImage image,
+                VkImageView imageView,
+                const TextureParameters& params = {}) {
+                auto extTex = Texture::createExternal(width, height, format, image, imageView, params);
+                const auto it = entityToTextureId.find(entity);
+                if (it != entityToTextureId.end()) {
+                    textureArray[it->second] = std::move(extTex);
+                    return it->second;
+                }
+
+                TextureId id;
+                if (!freeIds.empty()) {
+                    id = freeIds.back();
+                    freeIds.pop_back();
+                } else {
+                    LU_ASSERT(textureCount < MAX_TEXTURES,
+                        "TexturePackage", "registerExternalImageView", "Texture capacity exceeded.")
+                    id = textureCount++;
+                }
+                textureArray[id] = std::move(extTex);
+                entityToTextureId.emplace(entity, id);
+                return id;
+            }
+
+            bool hasTexture(TextureEntity entity) const {
+                return entityToTextureId.find(entity) != entityToTextureId.end();
+            }
+
             bool destroyTexture(TextureEntity entity, uint32_t frameIndex, DeferredDeletionQueue& deletionQueue) {
                 const auto it = entityToTextureId.find(entity);
                 if (it == entityToTextureId.end()) return false;

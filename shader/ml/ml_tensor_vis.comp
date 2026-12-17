@@ -1,0 +1,55 @@
+#version 460
+
+#include "ml_common.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba8) uniform writeonly image2D uOutputImage;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t paramBufAddr;   // BufferTensor: 4 float wave parameters [freqA, freqB, phase, gain]
+    uint64_t statsBufAddr;   // BufferTensor: [H, W] scalar field for ReadbackRing inspection
+    uint     width;
+    uint     height;
+    float    timeSec;
+    uint     mode;
+} pc;
+
+void main() {
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.width || y >= pc.height) {
+        return;
+    }
+
+    ReadonlyFloatBuf params = ReadonlyFloatBuf(pc.paramBufAddr);
+    FloatBuf outField = FloatBuf(pc.statsBufAddr);
+
+    const float freqA = params.data[0];
+    const float freqB = params.data[1];
+    const float phase = params.data[2];
+    const float gain  = params.data[3];
+
+    const vec2 uv = (vec2(x, y) + 0.5) / vec2(pc.width, pc.height);
+    const vec2 p = uv * 2.0 - 1.0;
+
+    float val = 0.0;
+    if (pc.mode == 0u) {
+        const float r1 = length(p - vec2(-0.35, -0.20));
+        const float r2 = length(p - vec2( 0.35,  0.25));
+        const float w1 = sin(r1 * freqA * 6.2831853 - pc.timeSec * 2.6 + phase);
+        const float w2 = cos(r2 * freqB * 6.2831853 - pc.timeSec * 1.9);
+        val = 0.5 + 0.5 * clamp(0.5 * (w1 + w2) * gain, -1.0, 1.0);
+    } else {
+        // Gabor-like oriented convolutional kernel visualization
+        const float c = cos(pc.timeSec * 0.7 + phase);
+        const float s = sin(pc.timeSec * 0.7 + phase);
+        const vec2 q = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+        const float env = exp(-dot(p, p) * 2.2);
+        val = 0.5 + 0.5 * clamp(env * cos(q.x * freqA * 8.0) * gain, -1.0, 1.0);
+    }
+
+    outField.data[y * pc.width + x] = val;
+    const vec3 rgb = mlColormapViridis(val);
+    imageStore(uOutputImage, ivec2(x, y), vec4(rgb, 1.0));
+}

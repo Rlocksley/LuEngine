@@ -85,6 +85,7 @@ namespace Lu{
             VkImageView vkImageView{VK_NULL_HANDLE};
             VkSampler vkSampler{VK_NULL_HANDLE};
             TextureParameters parameters{};
+            bool ownsImageView{true};
 
             Texture() = default;
 
@@ -94,10 +95,19 @@ namespace Lu{
                     const TextureParameters& parameters = {}) : 
                     width(width), height(height), 
                     format(format), usage(usage), aspect(aspect),
-                    parameters(parameters) {
+                    parameters(parameters), ownsImageView(true) {
                 
                 create();
             }
+
+            // Creates a non-owning Texture wrapper around an externally managed VkImage/VkImageView
+            // (e.g., an ML ImageTensor). Only the VkSampler is owned and destroyed by this Texture.
+            static std::shared_ptr<Texture> createExternal(
+                const uint32_t width, const uint32_t height,
+                const VkFormat format,
+                const VkImage externalImage,
+                const VkImageView externalImageView,
+                const TextureParameters& parameters = {});
 
             ~Texture(){
                 destroy();
@@ -117,6 +127,7 @@ namespace Lu{
                 , vmaAllocation(other.vmaAllocation)
                 , vkSampler(other.vkSampler)
                 , parameters(other.parameters)
+                , ownsImageView(other.ownsImageView)
             {
                 // Reset the source object handles to prevent double destruction
                 other.width = 0;
@@ -129,6 +140,7 @@ namespace Lu{
                 other.vmaAllocation = nullptr; 
                 other.vkSampler = VK_NULL_HANDLE;
                 other.parameters = {};
+                other.ownsImageView = true;
             }
 
             Texture& operator=(Texture&& other) noexcept
@@ -149,6 +161,7 @@ namespace Lu{
                     aspect = other.aspect;
                     vkSampler = other.vkSampler;
                     parameters = other.parameters;
+                    ownsImageView = other.ownsImageView;
 
                     // 4. Reset the source object so its destructor won't free our new resources
                     other.width = 0;
@@ -161,6 +174,7 @@ namespace Lu{
                     other.aspect = VK_IMAGE_ASPECT_NONE;
                     other.vkSampler = VK_NULL_HANDLE;
                     other.parameters = {};
+                    other.ownsImageView = true;
                 }
                 return *this;
             }

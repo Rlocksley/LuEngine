@@ -171,7 +171,52 @@ namespace Lu{
                     0, 0, nullptr, 0, nullptr, 1, &shaderReadBarrier);
             }
 
-        void Texture::destroy(){
+            std::shared_ptr<Texture> Texture::createExternal(
+                const uint32_t width, const uint32_t height,
+                const VkFormat format,
+                const VkImage externalImage,
+                const VkImageView externalImageView,
+                const TextureParameters& parameters) {
+                auto tex = std::make_shared<Texture>();
+                tex->width = width;
+                tex->height = height;
+                tex->format = format;
+                tex->vkImage = externalImage;
+                tex->vkImageView = externalImageView;
+                tex->vmaAllocation = nullptr;
+                tex->usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+                tex->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+                tex->parameters = parameters;
+                tex->ownsImageView = false;
+
+                VkSamplerCreateInfo samplerCreateInfo{};
+                samplerCreateInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+                samplerCreateInfo.flags = parameters.samplerFlags;
+                samplerCreateInfo.minFilter = parameters.minFilter;
+                samplerCreateInfo.magFilter = parameters.magFilter;
+                samplerCreateInfo.addressModeU = parameters.addressModeU;
+                samplerCreateInfo.addressModeV = parameters.addressModeV;
+                samplerCreateInfo.addressModeW = parameters.addressModeW;
+                samplerCreateInfo.anisotropyEnable = parameters.anisotropyEnable;
+                samplerCreateInfo.maxAnisotropy = parameters.maxAnisotropy > 0.0f
+                    ? parameters.maxAnisotropy
+                    : vkPhysicalDeviceProperties.limits.maxSamplerAnisotropy;
+                samplerCreateInfo.borderColor = parameters.borderColor;
+                samplerCreateInfo.unnormalizedCoordinates = parameters.unnormalizedCoordinates;
+                samplerCreateInfo.compareEnable = parameters.compareEnable;
+                samplerCreateInfo.compareOp = parameters.compareOp;
+                samplerCreateInfo.mipmapMode = parameters.mipmapMode;
+                samplerCreateInfo.mipLodBias = parameters.mipLodBias;
+                samplerCreateInfo.minLod = parameters.minLod;
+                samplerCreateInfo.maxLod = parameters.maxLod;
+
+                LU_CHECK_VULKAN(
+                    vkCreateSampler(vkDevice, &samplerCreateInfo, nullptr, &tex->vkSampler),
+                    "Texture::createExternal", "vkCreateSampler");
+                return tex;
+            }
+
+            void Texture::destroy(){
             if(vkSampler != VK_NULL_HANDLE){
                 vkDestroySampler
                 (vkDevice, 
@@ -180,11 +225,13 @@ namespace Lu{
                 vkSampler = VK_NULL_HANDLE;
             }
 
-            if(vkImageView != VK_NULL_HANDLE){
+            if(ownsImageView && vkImageView != VK_NULL_HANDLE){
                 vkDestroyImageView
                 (vkDevice, 
                 vkImageView, 
                 nullptr);
+                vkImageView = VK_NULL_HANDLE;
+            } else {
                 vkImageView = VK_NULL_HANDLE;
             }
 
@@ -195,6 +242,8 @@ namespace Lu{
                 vmaAllocation);
                 vkImage = VK_NULL_HANDLE;
                 vmaAllocation = nullptr;
+            } else {
+                vkImage = VK_NULL_HANDLE;
             }
         }
     }

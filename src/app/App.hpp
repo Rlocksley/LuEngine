@@ -80,6 +80,8 @@ namespace Lu{
 
         std::vector<std::function<void(flecs::world&)>> moduleFuncs;
         std::vector<std::function<void(flecs::world&)>> loadingModuleFuncs;
+        Core::RenderScene::PreRenderComputeHook gamePreRenderComputeHook_{};
+        std::function<void()> gamePreRenderShutdownHook_{};
 
         static void importSharedRenderModules(flecs::world& targetWorld) {
             targetWorld.import<Module::EcsRequestPhases>();
@@ -132,6 +134,13 @@ namespace Lu{
 
         App& setGameSceneConfig(const Core::RenderSceneConfig& config) {
             gameSceneConfig_ = config;
+            return *this;
+        }
+
+        App& setGamePreRenderComputeHook(Core::RenderScene::PreRenderComputeHook hook,
+                                         std::function<void()> shutdownHook = {}) {
+            gamePreRenderComputeHook_ = std::move(hook);
+            gamePreRenderShutdownHook_ = std::move(shutdownHook);
             return *this;
         }
 
@@ -344,6 +353,11 @@ namespace Lu{
 
             if (!renderer) {
                 renderer = new Core::Renderer(*gameBridge, *loadingBridge, gameSceneConfig_, loadingSceneConfig_);
+            }
+            if (gamePreRenderComputeHook_) {
+                renderer->getGameScene().setPreRenderComputeHook(
+                    std::move(gamePreRenderComputeHook_),
+                    std::move(gamePreRenderShutdownHook_));
             }
 
             Core::FramerateMonitor framerateMonitor;
