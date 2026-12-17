@@ -206,7 +206,7 @@ namespace Lu {
             const DualBuffer<glm::mat4>& getMatrixBuffer() const { return matrixBuffer; }
             VkSampler getCompareSampler() const { return shadowCompareSampler; }
             VkSampler getNearestSampler() const { return shadowNearestSampler; }
-            VkImageView getAtlasView() const { return shadowAtlas.vkImageView; }
+            const VkImageView& getAtlasView() const { return shadowAtlas.vkImageView; }
             VkImage getAtlasImage() const { return shadowAtlas.vkImage; }
 
             // Late buffer bindings called from RenderScene::Packages constructor.
@@ -256,6 +256,7 @@ namespace Lu {
                 uint32_t transformId{0};
                 uint32_t shadowIndex{0xFFFFFFFFu};
                 uint32_t graceFrames{2u};
+                uint8_t occludedStreak{0u};
                 bool cachedValid{false};
                 glm::vec3 cachedPos{0.0f};
                 glm::vec3 cachedDir{0.0f, -1.0f, 0.0f};

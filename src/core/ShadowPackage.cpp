@@ -809,14 +809,34 @@ namespace Lu {
             std::array<uint32_t, 8> gpuVisMask{};
             const bool hasGpuVisMask = gpuOcclusionEnabled && lights.tryReadShadowVisibilityMask(frameIndex, gpuVisMask);
             const auto isGpuOccluded = [&](RegisteredLight& entry) -> bool {
-                if (!hasGpuVisMask) return false;
+                if (!hasGpuVisMask) {
+                    entry.occludedStreak = 0u;
+                    return false;
+                }
+                // Never cull moving/dynamic lights with 2-frame-lagged GPU readback:
+                // when a moving light peeks past a wall or pillar, skipping its shadow causes
+                // a 2-frame unshadowed flash on walls.
+                if (!entry.settings.staticCacheEnabled) {
+                    entry.occludedStreak = 0u;
+                    return false;
+                }
                 if (entry.graceFrames > 0u) {
                     --entry.graceFrames;
+                    entry.occludedStreak = 0u;
                     return false;
                 }
                 const uint32_t idx = entry.shadowIndex;
                 if (idx >= SHADOW_MAX_LIGHTS) return false;
-                return ((gpuVisMask[idx >> 5u] >> (idx & 31u)) & 1u) == 0u;
+                const bool visibleInMask = ((gpuVisMask[idx >> 5u] >> (idx & 31u)) & 1u) != 0u;
+                if (visibleInMask) {
+                    entry.occludedStreak = 0u;
+                    return false;
+                }
+                if (entry.occludedStreak < 4u) {
+                    ++entry.occludedStreak;
+                    return false;
+                }
+                return true;
             };
 
             const auto& movedDynamicPositions = transforms.getMovedDynamicPositions();
@@ -959,13 +979,27 @@ namespace Lu {
                         rectPacker.addRect(entry.shadowIndex, res, res);
                     }
                 }
-                for (const auto& pc : visiblePoints) {
-                    const auto& entry = registeredLights[pc.slot];
-                    const float distScale = std::min(1.0f, pc.range / std::max(0.001f, pc.distToCam)) * iterativeScale;
-                    int faceRes = static_cast<int>(static_cast<float>(config.maxShadowResCube) * distScale);
-                    faceRes = (faceRes / 16) * 16;
-                    if (faceRes >= 16) {
-                        rectPacker.addRect(entry.shadowIndex, faceRes * static_cast<int>(pc.visibleFaceCount), faceRes);
+                // Pack static-cached point lights first in stable shadowIndex order, then dynamic lights,
+                // so orbiting dynamic lights never displace static cached atlas rects.
+                auto quantizeCubeRes = [](int rawRes) -> int {
+                    if (rawRes >= 256) return 256;
+                    if (rawRes >= 128) return 128;
+                    if (rawRes >= 64)  return 64;
+                    if (rawRes >= 32)  return 32;
+                    if (rawRes >= 16)  return 16;
+                    return 0;
+                };
+                for (int pass = 0; pass < 2; ++pass) {
+                    const bool wantStatic = (pass == 0);
+                    for (const auto& pc : visiblePoints) {
+                        const auto& entry = registeredLights[pc.slot];
+                        if (entry.settings.staticCacheEnabled != wantStatic) continue;
+                        const float distScale = std::min(1.0f, pc.range / std::max(0.001f, pc.distToCam)) * iterativeScale;
+                        const int rawRes = static_cast<int>(static_cast<float>(config.maxShadowResCube) * distScale);
+                        const int faceRes = quantizeCubeRes(rawRes);
+                        if (faceRes >= 16) {
+                            rectPacker.addRect(entry.shadowIndex, faceRes * static_cast<int>(pc.visibleFaceCount), faceRes);
+                        }
                     }
                 }
                 if (rectPacker.pack(static_cast<int>(shadowAtlas.width))) {
@@ -1534,9 +1568,9 @@ namespace Lu {
             transitionAtlas(
                 cb,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-                VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
             );
 

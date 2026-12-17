@@ -1,0 +1,33 @@
+
+Explicitly Emit OnSet using Flecs Hooks (The Engine-Level Way)
+
+If you prefer separating your initialization code from your tracking code (highly recommended for complex architectures), you can go back to the Component Hook approach.
+To solve your issue where .add() didn't trigger your OnSet observer, you simply tell the engine to explicitly broadcast an OnSet notification the second a component is initialized via add:
+cpp
+// 1. Register a component hook that initializes defaults AND propagates OnSet
+world.component<MyComponent>()
+    .on_add([](flecs::iter& it) {
+        for (auto i : it) {
+            MyComponent* c = it.field<MyComponent>(1);
+            c[i].value = 42; // Set default fallback values
+            
+            // Force Flecs to acknowledge this addition as an "initial set" state
+            it.entity(i).modified<MyComponent>(); 
+        }
+    });
+
+// 2. Your observer now ONLY needs to care about OnSet
+world.observer<MyComponent>()
+    .event(flecs::OnSet)
+    .each([](flecs::iter& it, size_t i, MyComponent& c) {
+        // Triggers exactly once for .add() (because of .modified() in the hook)
+        // Triggers exactly once for .set() (because Flecs suppresses internal hooks cleanly)
+        std::cout << "Logic fired once. Value: " << c.value << std::endl;
+    });
+
+
+no, Phase 6 was not a great success, I executed main27.cpp and there are several bugs.
+
+1.] The Inventory Items are not Draggable, at least in most cases. There was a state of the GUI, when I clicked on the General Chat Text Input Field and then afterwards was able to Drag an Item to the Equipment slot, but it is not always working and the Z axis position of the Item Label is behind the Equipment Window and the Border of the Adventure Bag & Quad Stash Window Border.
+
+2.] The General and Combat Chat Window has no Scroll bar and no scroll function, you cant see the bottom of the chat. And if you write something in the Chat TextInputField it seems to be commited because the visible Text of the ChatWindow moves one line up but the window should jump to the end of the Chat such that you see the message you send.
