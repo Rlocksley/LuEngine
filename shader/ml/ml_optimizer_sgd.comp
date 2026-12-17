@@ -1,0 +1,35 @@
+#version 460
+#include "ml_common.glsl"
+
+// GPU SGD Descent Flow (with Momentum, Weight Decay, and Gradient Clipping).
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t paramAddr;
+    uint64_t gradAddr;
+    uint64_t velocityAddr;
+    uint     count;
+    float    lr;
+    float    momentum;
+    float    weightDecay;
+    float    gradClip;
+} pc;
+
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+
+    FloatBuf theta = FloatBuf(pc.paramAddr);
+    ReadonlyFloatBuf grad = ReadonlyFloatBuf(pc.gradAddr);
+    FloatBuf vel = FloatBuf(pc.velocityAddr);
+
+    float g = grad.data[i];
+    if (pc.gradClip > 0.0) {
+        g = clamp(g, -pc.gradClip, pc.gradClip);
+    }
+    g += pc.weightDecay * theta.data[i];
+
+    const float v = pc.momentum * vel.data[i] + g;
+    vel.data[i] = v;
+    theta.data[i] -= pc.lr * v;
+}

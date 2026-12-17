@@ -1,0 +1,39 @@
+#version 460
+#include "ml_common.glsl"
+
+// ImageTensor (Image2D) <-> BufferTensor [1, 1, H, W] bridge (forward & adjoint).
+// mode == 0: Image2D -> BufferTensor (reads .r channel, maps to float)
+// mode == 1: BufferTensor -> Image2D (visualizes scalar via Viridis or grayscale RGBA8)
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba8) uniform image2D uImage;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t bufAddr;
+    uint     width;
+    uint     height;
+    uint     mode;     // 0=ImgToBuf, 1=BufToImgViridis, 2=BufToImgGrayscale
+    float    scale;
+    float    bias;
+    uint     pad;
+} pc;
+
+void main() {
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.width || y >= pc.height) return;
+
+    FloatBuf B = FloatBuf(pc.bufAddr);
+    const uint idx = y * pc.width + x;
+
+    if (pc.mode == 0u) {
+        const vec4 px = imageLoad(uImage, ivec2(x, y));
+        B.data[idx] = px.r * pc.scale + pc.bias;
+    } else if (pc.mode == 1u) {
+        const float v = clamp(B.data[idx] * pc.scale + pc.bias, 0.0, 1.0);
+        imageStore(uImage, ivec2(x, y), vec4(mlColormapViridis(v), 1.0));
+    } else {
+        const float v = clamp(B.data[idx] * pc.scale + pc.bias, 0.0, 1.0);
+        imageStore(uImage, ivec2(x, y), vec4(v, v, v, 1.0));
+    }
+}

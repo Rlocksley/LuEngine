@@ -1,0 +1,50 @@
+#version 460
+#include "ml_common.glsl"
+
+// GPU AdamW Descent Flow (FP32 master weights, bias-corrected moments, decoupled weight decay).
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t paramAddr;
+    uint64_t gradAddr;
+    uint64_t mAddr;
+    uint64_t vAddr;
+    uint     count;
+    float    lr;
+    float    beta1;
+    float    beta2;
+    float    eps;
+    float    weightDecay;
+    float    invBiasCorr1; // 1 / (1 - beta1^t)
+    float    invBiasCorr2; // 1 / (1 - beta2^t)
+    float    gradClip;
+    uint     pad;
+} pc;
+
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+
+    FloatBuf theta = FloatBuf(pc.paramAddr);
+    ReadonlyFloatBuf grad = ReadonlyFloatBuf(pc.gradAddr);
+    FloatBuf M = FloatBuf(pc.mAddr);
+    FloatBuf V = FloatBuf(pc.vAddr);
+
+    float g = grad.data[i];
+    if (pc.gradClip > 0.0) {
+        g = clamp(g, -pc.gradClip, pc.gradClip);
+    }
+
+    const float m = pc.beta1 * M.data[i] + (1.0 - pc.beta1) * g;
+    const float v = pc.beta2 * V.data[i] + (1.0 - pc.beta2) * (g * g);
+    M.data[i] = m;
+    V.data[i] = v;
+
+    const float mHat = m * pc.invBiasCorr1;
+    const float vHat = v * pc.invBiasCorr2;
+
+    float w = theta.data[i];
+    w -= pc.lr * pc.weightDecay * w; // decoupled weight decay
+    w -= pc.lr * (mHat / (sqrt(max(vHat, 0.0)) + pc.eps));
+    theta.data[i] = w;
+}

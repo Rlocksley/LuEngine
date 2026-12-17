@@ -1,0 +1,67 @@
+#version 460
+#include "ml_common.glsl"
+
+// Elementwise activation forward + reverse-mode Fréchet adjoint (VJP).
+// opKind: 0=ReLU, 1=LeakyReLU(0.01), 2=Tanh, 3=Sigmoid, 4=GELU(approx)
+// isBackward: 0=forward (y = f(x)), 1=backward (dx = dy * f'(x))
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t xAddr;   // forward input x
+    uint64_t dyAddr;  // backward incoming cotangent dy (unused in forward)
+    uint64_t outAddr; // y (forward) or dx (backward)
+    uint     count;
+    uint     opKind;
+    uint     isBackward;
+    float    alpha;   // LeakyReLU slope (default 0.01)
+} pc;
+
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+
+    ReadonlyFloatBuf X = ReadonlyFloatBuf(pc.xAddr);
+    FloatBuf Out = FloatBuf(pc.outAddr);
+    const float x = X.data[i];
+
+    if (pc.isBackward == 0u) {
+        float y = x;
+        if (pc.opKind == 0u) {
+            y = max(0.0, x);
+        } else if (pc.opKind == 1u) {
+            y = (x > 0.0) ? x : (pc.alpha * x);
+        } else if (pc.opKind == 2u) {
+            y = tanh(x);
+        } else if (pc.opKind == 3u) {
+            y = 1.0 / (1.0 + exp(-x));
+        } else if (pc.opKind == 4u) {
+            // Tanh-approx GELU: 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
+            const float c = 0.7978845608 * (x + 0.044715 * x * x * x);
+            y = 0.5 * x * (1.0 + tanh(c));
+        }
+        Out.data[i] = y;
+    } else {
+        ReadonlyFloatBuf dY = ReadonlyFloatBuf(pc.dyAddr);
+        const float dy = dY.data[i];
+        float deriv = 1.0;
+        if (pc.opKind == 0u) {
+            deriv = (x > 0.0) ? 1.0 : 0.0;
+        } else if (pc.opKind == 1u) {
+            deriv = (x > 0.0) ? 1.0 : pc.alpha;
+        } else if (pc.opKind == 2u) {
+            const float t = tanh(x);
+            deriv = 1.0 - t * t;
+        } else if (pc.opKind == 3u) {
+            const float s = 1.0 / (1.0 + exp(-x));
+            deriv = s * (1.0 - s);
+        } else if (pc.opKind == 4u) {
+            const float k = 0.7978845608;
+            const float inner = k * (x + 0.044715 * x * x * x);
+            const float t = tanh(inner);
+            const float sech2 = 1.0 - t * t;
+            const float dinner = k * (1.0 + 3.0 * 0.044715 * x * x);
+            deriv = 0.5 * (1.0 + t) + 0.5 * x * sech2 * dinner;
+        }
+        Out.data[i] = dy * deriv;
+    }
+}

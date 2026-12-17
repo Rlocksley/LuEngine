@@ -1,0 +1,41 @@
+#version 460
+#include "ml_common.glsl"
+
+// MSE NonlinearFunctional: J(y, t) = (1/K) sum (y_i - t_i)^2, dY_i = (2/K) * (y_i - t_i).
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t predAddr;
+    uint64_t targetAddr;
+    uint64_t dPredAddr;
+    uint64_t lossOutAddr; // writes scalar mean MSE to lossOut[0]
+    uint     count;
+    uint     pad;
+} pc;
+
+shared float sPartial[8];
+
+void main() {
+    const uint lid = gl_LocalInvocationID.x;
+    ReadonlyFloatBuf P = ReadonlyFloatBuf(pc.predAddr);
+    ReadonlyFloatBuf T = ReadonlyFloatBuf(pc.targetAddr);
+    FloatBuf Loss = FloatBuf(pc.lossOutAddr);
+
+    const float invK = 1.0 / float(max(pc.count, 1u));
+    float localSum = 0.0;
+    for (uint i = lid; i < pc.count; i += 64u) {
+        const float diff = P.data[i] - T.data[i];
+        localSum += diff * diff;
+        if (pc.dPredAddr != 0ul) {
+            FloatBuf(pc.dPredAddr).data[i] = 2.0 * diff * invK;
+        }
+    }
+    const float sgSum = subgroupAdd(localSum);
+    if (subgroupElect()) sPartial[gl_SubgroupID] = sgSum;
+    barrier();
+    if (lid == 0u) {
+        float tot = 0.0;
+        for (uint s = 0u; s < gl_NumSubgroups; ++s) tot += sPartial[s];
+        Loss.data[0] = tot * invK;
+    }
+}

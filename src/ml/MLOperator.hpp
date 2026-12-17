@@ -26,6 +26,14 @@ namespace Lu::ML {
         void destroy();
     };
 
+    // Context passed to ElementaryOperator::emitAdjointNodes when AdjointGraphBuilder
+    // constructs the reverse-mode Fréchet adjoint DAG G*.
+    class ComputationalGraphArchitecture;
+    struct AdjointEmitResult {
+        std::vector<TensorId> dInputs{}; // same size as forward node.inputs (kInvalidTensorId if unused)
+        std::vector<TensorId> dParams{}; // same size as forward node.params (kInvalidTensorId if unused)
+    };
+
     // ElementaryOperator g_v : prod T_{v,i} -> prod T'_{v,j}
     // Represents a single Vulkan compute shader node in a ComputationalGraphArchitecture.
     class ElementaryOperator {
@@ -37,6 +45,19 @@ namespace Lu::ML {
         virtual uint32_t pushConstantSize() const = 0;
         virtual uint32_t storageImageBindingCount() const { return 0; }
         virtual bool supportsAdjoint() const noexcept { return false; }
+
+        // Emits reverse-mode Fréchet pullback nodes (VJP) into `trainArch`.
+        virtual AdjointEmitResult emitAdjointNodes(
+            ComputationalGraphArchitecture& /*trainArch*/,
+            const std::string& /*nodeName*/,
+            const std::vector<TensorId>& /*fwdInputs*/,
+            const std::vector<TensorId>& /*fwdParams*/,
+            const std::vector<TensorId>& /*fwdOutputs*/,
+            const std::vector<TensorId>& /*dOutputs*/) const {
+            LU_ASSERT(false, "ElementaryOperator", "emitAdjointNodes",
+                "Operator does not implement reverse-mode Fréchet adjoint.");
+            return {};
+        }
 
         // Infers output port descriptors given the resolved input/parameter port descriptors.
         virtual std::vector<TensorPortDesc> inferOutputs(

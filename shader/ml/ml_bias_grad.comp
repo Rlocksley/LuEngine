@@ -1,0 +1,45 @@
+#version 460
+#include "ml_common.glsl"
+
+// Deterministic subgroup-reduced bias gradient: dBias[col] = sum_{n=0}^{M-1} dY[n, col]
+// One workgroup (64 threads) per output column -> zero FP32 atomics, bit-deterministic.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t dYAddr;
+    uint64_t dBiasAddr;
+    uint     M;     // batchSize
+    uint     N;     // outDim
+    uint     accum; // 0=overwrite, 1=accumulate
+    uint     pad;
+} pc;
+
+shared float sPartial[8];
+
+void main() {
+    const uint col = gl_WorkGroupID.x;
+    if (col >= pc.N) return;
+
+    const uint lid = gl_LocalInvocationID.x;
+    ReadonlyFloatBuf dY = ReadonlyFloatBuf(pc.dYAddr);
+    FloatBuf dB = FloatBuf(pc.dBiasAddr);
+
+    float localSum = 0.0;
+    for (uint r = lid; r < pc.M; r += 64u) {
+        localSum += dY.data[r * pc.N + col];
+    }
+
+    const float sgSum = subgroupAdd(localSum);
+    if (subgroupElect()) {
+        sPartial[gl_SubgroupID] = sgSum;
+    }
+    barrier();
+
+    if (lid == 0u) {
+        float total = 0.0;
+        for (uint s = 0u; s < gl_NumSubgroups; ++s) {
+            total += sPartial[s];
+        }
+        dB.data[col] = (pc.accum != 0u) ? (dB.data[col] + total) : total;
+    }
+}

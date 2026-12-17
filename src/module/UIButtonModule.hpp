@@ -383,6 +383,14 @@ struct UIButton {
                 }
                 for (auto& item : batch) {
                     if (!item.e.is_alive()) continue;
+                    // Rebuilding parts replaces state.hit (ClickBox2D), so any in-flight press
+                    // would never receive ClickBox2DReleased; clear pressed before building visuals.
+                    if (item.button.pressed) {
+                        item.button.pressed = false;
+                        if (auto* liveBtn = item.e.try_get_mut<Component::UIButton>()) {
+                            liveBtn->pressed = false;
+                        }
+                    }
                     Component::UIButtonState state;
                     if (auto* prev = item.e.try_get_mut<Component::UIButtonState>()) {
                         UIButtonDetail::destroyParts(*prev);

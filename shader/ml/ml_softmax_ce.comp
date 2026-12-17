@@ -1,0 +1,129 @@
+#version 460
+#include "ml_common.glsl"
+
+// Fused Softmax + Cross-Entropy Functional (forward loss, softmax probs, and exact pullback dLogits).
+// One workgroup (64 threads) per sample n in [0..batchSize-1], plus a final single-workgroup mean pass
+// or per-sample loss buffer reduced cleanly. Here:
+//   passMode == 0: Per-sample Softmax + per-sample NLL loss + analytic pullback dLogits = (p - one_hot(y)) / N
+//   passMode == 1: Reduce per-sample loss[0..N-1] -> scalar mean loss[0] + accuracy[1]
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t logitsAddr;     // [N, C]
+    uint64_t targetAddr;     // [N] uint32 class index
+    uint64_t probsAddr;      // [N, C] (optional, 0 to skip)
+    uint64_t dLogitsAddr;    // [N, C] (optional, 0 to skip)
+    uint64_t sampleLossAddr; // [N] per-sample loss (and [0]=meanLoss, [1]=accuracy after pass 1)
+    uint64_t sampleAccAddr;  // [N] per-sample correct (0.0 or 1.0)
+    uint     batchSize;
+    uint     numClasses;
+    uint     passMode;
+    uint     pad;
+} pc;
+
+shared float sScratch[8];
+
+void main() {
+    const uint lid = gl_LocalInvocationID.x;
+
+    if (pc.passMode == 0u) {
+        const uint n = gl_WorkGroupID.x;
+        if (n >= pc.batchSize) return;
+
+        ReadonlyFloatBuf Logits = ReadonlyFloatBuf(pc.logitsAddr);
+        UintBuf Targets = UintBuf(pc.targetAddr);
+        FloatBuf SampleLoss = FloatBuf(pc.sampleLossAddr);
+        FloatBuf SampleAcc  = FloatBuf(pc.sampleAccAddr);
+
+        const uint base = n * pc.numClasses;
+        const uint targetClass = Targets.data[n];
+
+        // 1. Numerically stable max(logits)
+        float localMax = -3.402823e38;
+        uint localArgmax = 0u;
+        for (uint c = lid; c < pc.numClasses; c += 64u) {
+            const float v = Logits.data[base + c];
+            if (v > localMax) {
+                localMax = v;
+                localArgmax = c;
+            }
+        }
+        const float sgMax = subgroupMax(localMax);
+        if (subgroupElect()) sScratch[gl_SubgroupID] = sgMax;
+        barrier();
+        float maxVal = -3.402823e38;
+        for (uint s = 0u; s < gl_NumSubgroups; ++s) maxVal = max(maxVal, sScratch[s]);
+
+        // 2. Sum of exp(logit - maxVal)
+        float localSum = 0.0;
+        for (uint c = lid; c < pc.numClasses; c += 64u) {
+            localSum += exp(Logits.data[base + c] - maxVal);
+        }
+        const float sgSum = subgroupAdd(localSum);
+        if (subgroupElect()) sScratch[gl_SubgroupID] = sgSum;
+        barrier();
+        float sumExp = 0.0;
+        for (uint s = 0u; s < gl_NumSubgroups; ++s) sumExp += sScratch[s];
+        const float invSum = 1.0 / max(sumExp, 1e-20);
+
+        // 3. Write probs and analytic pullback dLogits = (p - one_hot(target)) / batchSize
+        const float invN = 1.0 / float(max(pc.batchSize, 1u));
+        for (uint c = lid; c < pc.numClasses; c += 64u) {
+            const float p = exp(Logits.data[base + c] - maxVal) * invSum;
+            if (pc.probsAddr != 0ul) {
+                FloatBuf(pc.probsAddr).data[base + c] = p;
+            }
+            if (pc.dLogitsAddr != 0ul) {
+                const float y = (c == targetClass) ? 1.0 : 0.0;
+                FloatBuf(pc.dLogitsAddr).data[base + c] = (p - y) * invN;
+            }
+        }
+
+        // 4. Thread 0 writes exact per-sample NLL loss and argmax correctness
+        if (lid == 0u) {
+            const float tLogit = (targetClass < pc.numClasses) ? Logits.data[base + targetClass] : maxVal;
+            const float nll = (maxVal - tLogit) + log(max(sumExp, 1e-20));
+            SampleLoss.data[n] = nll;
+
+            uint bestC = 0u;
+            float bestV = Logits.data[base];
+            for (uint c = 1u; c < pc.numClasses; ++c) {
+                const float v = Logits.data[base + c];
+                if (v > bestV) {
+                    bestV = v;
+                    bestC = c;
+                }
+            }
+            SampleAcc.data[n] = (bestC == targetClass) ? 1.0 : 0.0;
+        }
+    } else {
+        // Pass 1: Single workgroup reduces sampleLoss[0..N-1] and sampleAcc[0..N-1] -> scalar metrics [meanLoss, meanAcc]
+        FloatBuf SampleLoss = FloatBuf(pc.sampleLossAddr);
+        FloatBuf SampleAcc  = FloatBuf(pc.sampleAccAddr);
+
+        float lSum = 0.0;
+        float aSum = 0.0;
+        for (uint n = lid; n < pc.batchSize; n += 64u) {
+            lSum += SampleLoss.data[n];
+            aSum += SampleAcc.data[n];
+        }
+        const float sgL = subgroupAdd(lSum);
+        const float sgA = subgroupAdd(aSum);
+        if (subgroupElect()) {
+            sScratch[gl_SubgroupID] = sgL;
+            sScratch[gl_SubgroupID + 4u] = sgA;
+        }
+        barrier();
+        if (lid == 0u) {
+            float totL = 0.0;
+            float totA = 0.0;
+            for (uint s = 0u; s < gl_NumSubgroups; ++s) {
+                totL += sScratch[s];
+                totA += sScratch[s + 4u];
+            }
+            const float invN = 1.0 / float(max(pc.batchSize, 1u));
+            SampleLoss.data[0] = totL * invN;
+            SampleLoss.data[1] = totA * invN;
+        }
+    }
+}

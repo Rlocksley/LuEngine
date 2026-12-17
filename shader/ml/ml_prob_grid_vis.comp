@@ -1,0 +1,65 @@
+#version 460
+#include "ml_common.glsl"
+
+// Renders a 2D MLP classification probability grid [H*W, K] + ground-truth scatter points
+// directly into an ImageTensor (Image2D RGBA8) for live zero-copy UI display!
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba8) uniform writeonly image2D uOutImg;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t logitsAddr;   // [H*W, numClasses]
+    uint64_t ptsAddr;      // [numPts, 2] float (x, y in [-1, 1])
+    uint64_t labelsAddr;   // [numPts] uint32 class
+    uint     width;
+    uint     height;
+    uint     numClasses;
+    uint     numPts;
+} pc;
+
+vec3 classColor(uint c) {
+    if (c == 0u) return vec3(0.18, 0.68, 0.98); // Cyan
+    if (c == 1u) return vec3(0.98, 0.42, 0.30); // Coral / Ember
+    if (c == 2u) return vec3(0.28, 0.90, 0.56); // Emerald
+    return vec3(0.88, 0.58, 0.98);              // Violet
+}
+
+void main() {
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.width || y >= pc.height) return;
+
+    ReadonlyFloatBuf Logits = ReadonlyFloatBuf(pc.logitsAddr);
+    const uint idx = (y * pc.width + x) * pc.numClasses;
+
+    // Softmax over numClasses (up to 4)
+    float m = Logits.data[idx];
+    for (uint c = 1u; c < pc.numClasses; ++c) m = max(m, Logits.data[idx + c]);
+    float s = 0.0;
+    float p[4];
+    for (uint c = 0u; c < pc.numClasses && c < 4u; ++c) {
+        p[c] = exp(Logits.data[idx + c] - m);
+        s += p[c];
+    }
+    vec3 col = vec3(0.0);
+    for (uint c = 0u; c < pc.numClasses && c < 4u; ++c) {
+        col += (p[c] / max(s, 1e-20)) * classColor(c);
+    }
+    col *= 0.72; // slight darken so scatter points pop cleanly
+
+    // Overlay ground-truth training points
+    const vec2 coord = ((vec2(x, y) + 0.5) / vec2(pc.width, pc.height)) * 2.0 - 1.0;
+    if (pc.ptsAddr != 0ul && pc.labelsAddr != 0ul) {
+        ReadonlyFloatBuf Pts = ReadonlyFloatBuf(pc.ptsAddr);
+        UintBuf Lbl = UintBuf(pc.labelsAddr);
+        for (uint i = 0u; i < pc.numPts; ++i) {
+            const vec2 pt = vec2(Pts.data[i * 2u], Pts.data[i * 2u + 1u]);
+            const float d = length(coord - pt);
+            if (d < 0.042) {
+                col = (d < 0.028) ? mix(classColor(Lbl.data[i]), vec3(1.0), 0.35) : vec3(0.04, 0.06, 0.09);
+            }
+        }
+    }
+
+    imageStore(uOutImg, ivec2(x, y), vec4(col, 1.0));
+}

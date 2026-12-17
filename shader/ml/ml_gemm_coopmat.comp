@@ -1,0 +1,99 @@
+#version 460
+#include "ml_common.glsl"
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// VK_KHR_cooperative_matrix (16x16x16 FP16 x FP16 -> FP32) GEMM for Turing (RTX 2060 Super) Tensor Cores.
+// Strictly standard Khronos KHR extension (zero VK_NV_*).
+// One subgroup (32 threads on NVIDIA Turing) computes one 16x16 output tile of C[M, N].
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t aAddr;
+    uint64_t bAddr;
+    uint64_t biasAddr;
+    uint64_t cAddr;
+    uint     M;
+    uint     N;
+    uint     K;
+    uint     flags; // BIT0=transA, BIT1=transB, BIT2=addBias, BIT3=accumulateC
+} pc;
+
+shared float16_t sA[16 * 16];
+shared float16_t sB[16 * 16];
+shared float     sC[16 * 16];
+
+void main() {
+    const uint tileRow = gl_WorkGroupID.y * 16u;
+    const uint tileCol = gl_WorkGroupID.x * 16u;
+    const uint lid     = gl_LocalInvocationID.x; // 0..31
+
+    const bool transA  = (pc.flags & 1u) != 0u;
+    const bool transB  = (pc.flags & 2u) != 0u;
+    const bool addBias = (pc.flags & 4u) != 0u;
+    const bool accumC  = (pc.flags & 8u) != 0u;
+
+    ReadonlyFloatBuf A = ReadonlyFloatBuf(pc.aAddr);
+    ReadonlyFloatBuf B = ReadonlyFloatBuf(pc.bAddr);
+    FloatBuf C = FloatBuf(pc.cAddr);
+
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> matC =
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+
+    const uint numTiles = (pc.K + 15u) / 16u;
+    for (uint t = 0u; t < numTiles; ++t) {
+        const uint kBase = t * 16u;
+
+        // 32 threads load 256 elements (8 elements per thread) into FP16 shared tiles
+        for (uint i = lid; i < 256u; i += 32u) {
+            const uint r = i / 16u;
+            const uint c = i % 16u;
+
+            const uint gRowA = tileRow + r;
+            const uint gKA   = kBase + c;
+            float aVal = 0.0;
+            if (gRowA < pc.M && gKA < pc.K) {
+                aVal = transA ? A.data[gKA * pc.M + gRowA] : A.data[gRowA * pc.K + gKA];
+            }
+            sA[i] = float16_t(aVal);
+
+            const uint gKB   = kBase + r;
+            const uint gColB = tileCol + c;
+            float bVal = 0.0;
+            if (gKB < pc.K && gColB < pc.N) {
+                bVal = transB ? B.data[gColB * pc.K + gKB] : B.data[gKB * pc.N + gColB];
+            }
+            sB[i] = float16_t(bVal);
+        }
+
+        barrier();
+
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> matA;
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> matB;
+        coopMatLoad(matA, sA, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(matB, sB, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+        matC = coopMatMulAdd(matA, matB, matC);
+
+        barrier();
+    }
+
+    coopMatStore(matC, sC, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+    barrier();
+
+    for (uint i = lid; i < 256u; i += 32u) {
+        const uint r = i / 16u;
+        const uint c = i % 16u;
+        const uint gRow = tileRow + r;
+        const uint gCol = tileCol + c;
+        if (gRow < pc.M && gCol < pc.N) {
+            float val = sC[i];
+            if (addBias && pc.biasAddr != 0ul) {
+                ReadonlyFloatBuf bias = ReadonlyFloatBuf(pc.biasAddr);
+                val += bias.data[gCol];
+            }
+            const uint outIdx = gRow * pc.N + gCol;
+            C.data[outIdx] = accumC ? (C.data[outIdx] + val) : val;
+        }
+    }
+}

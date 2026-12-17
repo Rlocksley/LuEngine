@@ -23,6 +23,14 @@ add_library(lu_ml STATIC
     MLPackage.cpp
     MLModule.hpp
     MLModule.cpp
+    MLCoreOps.hpp
+    MLCoreOps.cpp
+    MLDescentFlows.hpp
+    MLDescentFlows.cpp
+    MLAdjoint.hpp
+    MLAdjoint.cpp
+    MLLeNet.hpp
+    MLLeNet.cpp
 )
 
 target_include_directories(lu_ml PUBLIC

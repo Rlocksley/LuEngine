@@ -1,0 +1,77 @@
+#version 460
+#include "ml_common.glsl"
+
+// Tiled shared-memory FP32 GEMM:
+//   C[M, N] = opA(A) * opB(B) + (hasBias ? bias[N] : 0)
+// Supports:
+//   Forward : A=X [M, K], B=W [N, K] (transB=1) -> C=Y [M, N]
+//   dX      : A=dY [M, N_out], B=W [N_out, K_in] (transB=0) -> C=dX [M, K_in]
+//   dW      : A=dY [B, M_out] (transA=1), B=X [B, N_in] (transB=0) -> C=dW [M_out, N_in]
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t aAddr;
+    uint64_t bAddr;
+    uint64_t biasAddr; // 0 if no bias
+    uint64_t cAddr;
+    uint     M;
+    uint     N;
+    uint     K;
+    uint     flags;    // BIT0=transA, BIT1=transB, BIT2=addBias, BIT3=accumulateC
+} pc;
+
+shared float tileA[16][17]; // +1 padding avoids shared-memory bank conflicts
+shared float tileB[16][17];
+
+void main() {
+    const uint row = gl_GlobalInvocationID.y;
+    const uint col = gl_GlobalInvocationID.x;
+    const uint lx  = gl_LocalInvocationID.x;
+    const uint ly  = gl_LocalInvocationID.y;
+
+    const bool transA = (pc.flags & 1u) != 0u;
+    const bool transB = (pc.flags & 2u) != 0u;
+    const bool addBias = (pc.flags & 4u) != 0u;
+    const bool accumC  = (pc.flags & 8u) != 0u;
+
+    ReadonlyFloatBuf A = ReadonlyFloatBuf(pc.aAddr);
+    ReadonlyFloatBuf B = ReadonlyFloatBuf(pc.bAddr);
+    FloatBuf C = FloatBuf(pc.cAddr);
+
+    float sum = 0.0;
+    const uint numTiles = (pc.K + 15u) / 16u;
+
+    for (uint t = 0u; t < numTiles; ++t) {
+        const uint kA = t * 16u + lx;
+        const uint kB = t * 16u + ly;
+
+        float aVal = 0.0;
+        if (row < pc.M && kA < pc.K) {
+            aVal = transA ? A.data[kA * pc.M + row] : A.data[row * pc.K + kA];
+        }
+        tileA[ly][lx] = aVal;
+
+        float bVal = 0.0;
+        if (kB < pc.K && col < pc.N) {
+            bVal = transB ? B.data[col * pc.K + kB] : B.data[kB * pc.N + col];
+        }
+        tileB[ly][lx] = bVal;
+
+        barrier();
+
+        for (uint i = 0u; i < 16u; ++i) {
+            sum += tileA[ly][i] * tileB[i][lx];
+        }
+
+        barrier();
+    }
+
+    if (row < pc.M && col < pc.N) {
+        if (addBias && pc.biasAddr != 0ul) {
+            ReadonlyFloatBuf bias = ReadonlyFloatBuf(pc.biasAddr);
+            sum += bias.data[col];
+        }
+        const uint outIdx = row * pc.N + col;
+        C.data[outIdx] = accumC ? (C.data[outIdx] + sum) : sum;
+    }
+}
