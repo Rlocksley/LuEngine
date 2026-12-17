@@ -35,7 +35,11 @@ namespace Lu::ML {
         std::vector<CompiledOperatorPipeline> pipelines;
         pipelines.reserve(arch.nodes().size());
         for (const auto& node : arch.nodes()) {
-            pipelines.push_back(CompileOperatorPipeline(*node.op));
+            if (node.op->isZeroCopyView()) {
+                pipelines.push_back(CompiledOperatorPipeline{});
+            } else {
+                pipelines.push_back(CompileOperatorPipeline(*node.op));
+            }
         }
 
         return std::make_shared<FunctionSpace>(
@@ -90,6 +94,9 @@ namespace Lu::ML {
 
         // 3. Dedicated Input / Output / State buffers and all ImageTensors
         for (TensorId tid = 0; tid < static_cast<TensorId>(tensors.size()); ++tid) {
+            if (sched.aliasOf[tid] != kInvalidTensorId) {
+                continue; // zero-copy view shares root tensor's storage
+            }
             const auto& desc = tensors[tid];
             if (desc.role == TensorRole::Parameter) {
                 continue; // lives in parameterBuffer_
@@ -204,11 +211,17 @@ namespace Lu::ML {
     }
 
     BufferTensor* FunctionPoint::bufferTensor(TensorId id) noexcept {
+        if (id < space_->schedule().aliasOf.size() && space_->schedule().aliasOf[id] != kInvalidTensorId) {
+            id = space_->schedule().aliasOf[id];
+        }
         auto it = dedicatedBuffers_.find(id);
         return (it != dedicatedBuffers_.end()) ? &it->second : nullptr;
     }
 
     const BufferTensor* FunctionPoint::bufferTensor(TensorId id) const noexcept {
+        if (id < space_->schedule().aliasOf.size() && space_->schedule().aliasOf[id] != kInvalidTensorId) {
+            id = space_->schedule().aliasOf[id];
+        }
         auto it = dedicatedBuffers_.find(id);
         return (it != dedicatedBuffers_.end()) ? &it->second : nullptr;
     }
@@ -226,6 +239,13 @@ namespace Lu::ML {
     TensorView FunctionPoint::resolveTensorView(TensorId id, uint32_t activeBatchSize) const {
         const auto& arch = space_->architecture();
         const auto& desc = arch.tensors()[id];
+
+        if (id < space_->schedule().aliasOf.size() && space_->schedule().aliasOf[id] != kInvalidTensorId) {
+            TensorView v = resolveTensorView(space_->schedule().aliasOf[id], activeBatchSize);
+            v.shape = desc.concreteShape(activeBatchSize);
+            v.byteSize = v.shape.byteSize(desc.dtype);
+            return v;
+        }
 
         if (desc.role == TensorRole::Parameter) {
             const auto* slice = space_->parameterSpace().find(desc.name);
@@ -304,6 +324,9 @@ namespace Lu::ML {
 
             for (NodeId nid : sched.waves[w]) {
                 const auto& node = nodes[nid];
+                if (node.op->isZeroCopyView()) {
+                    continue; // pure BDA metadata view: zero GPU dispatch cost
+                }
                 const auto& pipe = space_->pipelineForNode(nid);
 
                 std::vector<TensorView> inViews, paramViews, outViews;

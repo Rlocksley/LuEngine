@@ -159,7 +159,12 @@ namespace Lu::ML {
             }
         }
 
-        // 5. Mark every parameter gradient tensor as an output of trainArch (in ParameterSpace slice order)
+        // 5. Mark input gradient (if present) and every parameter gradient tensor as outputs of trainArch
+        if (auto itIn = cotangentMap.find(desc.inputId); itIn != cotangentMap.end()) {
+            desc.inputGradId = itIn->second;
+            desc.trainArch.markOutput(itIn->second);
+        }
+
         const ParameterSpace paramSpace = desc.trainArch.buildParameterSpace();
         desc.paramGradIds.resize(paramSpace.slices.size(), kInvalidTensorId);
         for (size_t i = 0; i < paramSpace.slices.size(); ++i) {

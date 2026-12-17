@@ -286,6 +286,8 @@ namespace Lu
             supportsShaderFloat16 = (vk12.shaderFloat16 == VK_TRUE);
             supportsStorageBuffer16BitAccess = (vk11.storageBuffer16BitAccess == VK_TRUE);
             supportsUniformAndStorageBuffer16BitAccess = (vk11.uniformAndStorageBuffer16BitAccess == VK_TRUE);
+            supportsVulkanMemoryModel = (vk12.vulkanMemoryModel == VK_TRUE);
+            supportsVulkanMemoryModelDeviceScope = (vk12.vulkanMemoryModelDeviceScope == VK_TRUE);
 
             // Subgroup properties
             VkPhysicalDeviceSubgroupProperties subgroupProps{};
@@ -312,7 +314,7 @@ namespace Lu
                 return std::strcmp(e.extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0;
             });
 
-            if (hasCoopMatExt) {
+            if (hasCoopMatExt && supportsVulkanMemoryModel) {
                 VkPhysicalDeviceCooperativeMatrixFeaturesKHR coopFeatures{};
                 coopFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
                 VkPhysicalDeviceFeatures2 coopFeat2{};

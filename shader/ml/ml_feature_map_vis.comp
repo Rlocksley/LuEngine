@@ -1,0 +1,62 @@
+#version 460
+#include "ml_common.glsl"
+
+// Visualizes a single-sample NCHW feature-map tensor [1, C, H, W] as a tiled 2D RGBA8 ImageTensor.
+// Supports both signed activation maps (mapped via scale/bias) and absolute sensitivity |dJ/dx| (mode=1).
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba8) uniform writeonly image2D uOutImage;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t bufAddr;
+    uint     channels;
+    uint     mapH;
+    uint     mapW;
+    uint     gridCols;
+    uint     gridRows;
+    uint     padPx;
+    uint     outW;
+    uint     outH;
+    uint     mode;    // 0=Viridis(v*scale+bias), 1=Viridis(|v|*scale), 2=Grayscale(v*scale+bias)
+    float    scale;
+    float    bias;
+    uint     pad;
+} pc;
+
+void main() {
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.outW || y >= pc.outH) return;
+
+    const uint cellW = pc.mapW + pc.padPx;
+    const uint cellH = pc.mapH + pc.padPx;
+    const uint col   = x / cellW;
+    const uint row   = y / cellH;
+    const uint lx    = x % cellW;
+    const uint ly    = y % cellH;
+
+    if (col >= pc.gridCols || row >= pc.gridRows || lx >= pc.mapW || ly >= pc.mapH) {
+        imageStore(uOutImage, ivec2(x, y), vec4(0.08, 0.09, 0.12, 1.0));
+        return;
+    }
+
+    const uint c = row * pc.gridCols + col;
+    if (c >= pc.channels) {
+        imageStore(uOutImage, ivec2(x, y), vec4(0.08, 0.09, 0.12, 1.0));
+        return;
+    }
+
+    ReadonlyFloatBuf B = ReadonlyFloatBuf(pc.bufAddr);
+    const float raw = B.data[(c * pc.mapH + ly) * pc.mapW + lx];
+
+    vec3 rgb;
+    if (pc.mode == 0u) {
+        rgb = mlColormapViridis(raw * pc.scale + pc.bias);
+    } else if (pc.mode == 1u) {
+        rgb = mlColormapViridis(abs(raw) * pc.scale);
+    } else {
+        const float g = clamp(raw * pc.scale + pc.bias, 0.0, 1.0);
+        rgb = vec3(g, g, g);
+    }
+    imageStore(uOutImage, ivec2(x, y), vec4(rgb, 1.0));
+}

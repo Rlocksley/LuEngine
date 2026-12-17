@@ -35,6 +35,9 @@ namespace Lu::ML {
         // poolSlot[tensorId] == UINT32_MAX for non-transient or Image tensors.
         std::vector<uint32_t> transientPoolSlot{};
         uint32_t numTransientPoolSlots{0};
+
+        // Zero-copy view aliasing: aliasOf[tensorId] == root TensorId (or kInvalidTensorId if owning).
+        std::vector<TensorId> aliasOf{};
     };
 
     // ComputationalGraphArchitecture G = (V, E, tau_in, tau_out, Theta)

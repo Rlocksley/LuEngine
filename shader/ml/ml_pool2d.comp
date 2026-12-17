@@ -1,0 +1,218 @@
+#version 460
+#include "ml_common.glsl"
+
+// Unified 2D Pooling & Bell Labs Subsampling Shader (Forward + Atomic-Free Adjoint).
+// Modes:
+//   0 = AvgPool2D Forward       : X -> Y
+//   1 = AvgPool2D Backward dX   : dY -> dX (gather)
+//   2 = MaxPool2D Forward       : X -> Y + argmax (U32)
+//   3 = MaxPool2D Backward dX   : dY + argmax -> dX (gather)
+//   4 = Subsample2D Forward     : X, scale[C], bias[C] -> Y (y = a[c] * sum(window) + b[c])
+//   5 = Subsample2D Backward dX : dY, scale[C] -> dX (gather)
+//   6 = Subsample2D Backward dP : X, dY -> dScale[C], dBias[C] (subgroup reduction, 1 WG per channel)
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t addr0; // X (fwd, sub_dP) | dY (bwd dX)
+    uint64_t addr1; // Y (fwd) | dX (bwd dX) | dY (sub_dP)
+    uint64_t addr2; // argmax (MaxPool fwd/bwd) | scale (Subsample fwd/bwd dX) | dScale (sub_dP)
+    uint64_t addr3; // bias (Subsample fwd) | dBias (sub_dP)
+    uint     batchSize;
+    uint     channels;
+    uint     inH;
+    uint     inW;
+    uint     outH;
+    uint     outW;
+    uint     kH;
+    uint     kW;
+    uint     strideH;
+    uint     strideW;
+    uint     padH;
+    uint     padW;
+    uint     mode;
+    uint     pad;
+} pc;
+
+shared float sPartA[8];
+shared float sPartB[8];
+
+void main() {
+    if (pc.mode == 6u) {
+        // Subsample2D parameter gradients: 1 workgroup (64 threads) per channel c
+        const uint c = gl_WorkGroupID.x;
+        if (c >= pc.channels) return;
+
+        const uint lid = gl_LocalInvocationID.x;
+        ReadonlyFloatBuf X  = ReadonlyFloatBuf(pc.addr0);
+        ReadonlyFloatBuf dY = ReadonlyFloatBuf(pc.addr1);
+        FloatBuf dA = FloatBuf(pc.addr2);
+        FloatBuf dB = FloatBuf(pc.addr3);
+
+        const uint HW_out = pc.outH * pc.outW;
+        const uint totalPerChan = pc.batchSize * HW_out;
+        float sumA = 0.0;
+        float sumB = 0.0;
+
+        for (uint i = lid; i < totalPerChan; i += 64u) {
+            const uint n  = i / HW_out;
+            const uint hw = i % HW_out;
+            const uint oh = hw / pc.outW;
+            const uint ow = hw % pc.outW;
+
+            const float dyVal = dY.data[((n * pc.channels + c) * pc.outH + oh) * pc.outW + ow];
+            float winSum = 0.0;
+            for (uint kh = 0u; kh < pc.kH; ++kh) {
+                const int ih = int(oh * pc.strideH + kh) - int(pc.padH);
+                if (ih < 0 || ih >= int(pc.inH)) continue;
+                for (uint kw = 0u; kw < pc.kW; ++kw) {
+                    const int iw = int(ow * pc.strideW + kw) - int(pc.padW);
+                    if (iw < 0 || iw >= int(pc.inW)) continue;
+                    winSum += X.data[((n * pc.channels + c) * pc.inH + uint(ih)) * pc.inW + uint(iw)];
+                }
+            }
+            sumA += dyVal * winSum;
+            sumB += dyVal;
+        }
+
+        const float sgA = subgroupAdd(sumA);
+        const float sgB = subgroupAdd(sumB);
+        if (subgroupElect()) {
+            sPartA[gl_SubgroupID] = sgA;
+            sPartB[gl_SubgroupID] = sgB;
+        }
+        barrier();
+
+        if (lid == 0u) {
+            float totA = 0.0;
+            float totB = 0.0;
+            for (uint s = 0u; s < gl_NumSubgroups; ++s) {
+                totA += sPartA[s];
+                totB += sPartB[s];
+            }
+            dA.data[c] = totA;
+            dB.data[c] = totB;
+        }
+        return;
+    }
+
+    const uint idx = gl_GlobalInvocationID.x;
+
+    if (pc.mode == 0u || pc.mode == 2u || pc.mode == 4u) {
+        // Forward passes: one thread per output element (n, c, oh, ow)
+        const uint total = pc.batchSize * pc.channels * pc.outH * pc.outW;
+        if (idx >= total) return;
+
+        uint tmp = idx;
+        const uint ow = tmp % pc.outW; tmp /= pc.outW;
+        const uint oh = tmp % pc.outH; tmp /= pc.outH;
+        const uint c  = tmp % pc.channels;
+        const uint n  = tmp / pc.channels;
+
+        ReadonlyFloatBuf X = ReadonlyFloatBuf(pc.addr0);
+        FloatBuf Y = FloatBuf(pc.addr1);
+
+        if (pc.mode == 0u) {
+            // AvgPool2D Forward
+            float sum = 0.0;
+            const float invArea = 1.0 / float(pc.kH * pc.kW);
+            for (uint kh = 0u; kh < pc.kH; ++kh) {
+                const int ih = int(oh * pc.strideH + kh) - int(pc.padH);
+                if (ih < 0 || ih >= int(pc.inH)) continue;
+                for (uint kw = 0u; kw < pc.kW; ++kw) {
+                    const int iw = int(ow * pc.strideW + kw) - int(pc.padW);
+                    if (iw < 0 || iw >= int(pc.inW)) continue;
+                    sum += X.data[((n * pc.channels + c) * pc.inH + uint(ih)) * pc.inW + uint(iw)];
+                }
+            }
+            Y.data[idx] = sum * invArea;
+        } else if (pc.mode == 2u) {
+            // MaxPool2D Forward
+            UintBuf ArgMax = UintBuf(pc.addr2);
+            float bestVal = -3.402823466e+38;
+            uint bestSpatial = 0u;
+            bool found = false;
+            for (uint kh = 0u; kh < pc.kH; ++kh) {
+                const int ih = int(oh * pc.strideH + kh) - int(pc.padH);
+                if (ih < 0 || ih >= int(pc.inH)) continue;
+                for (uint kw = 0u; kw < pc.kW; ++kw) {
+                    const int iw = int(ow * pc.strideW + kw) - int(pc.padW);
+                    if (iw < 0 || iw >= int(pc.inW)) continue;
+                    const float v = X.data[((n * pc.channels + c) * pc.inH + uint(ih)) * pc.inW + uint(iw)];
+                    if (!found || v > bestVal) {
+                        bestVal = v;
+                        bestSpatial = uint(ih) * pc.inW + uint(iw);
+                        found = true;
+                    }
+                }
+            }
+            Y.data[idx] = found ? bestVal : 0.0;
+            ArgMax.data[idx] = bestSpatial;
+        } else {
+            // Subsample2D Forward: y = scale[c] * sum(window) + bias[c]
+            ReadonlyFloatBuf Scale = ReadonlyFloatBuf(pc.addr2);
+            ReadonlyFloatBuf Bias  = ReadonlyFloatBuf(pc.addr3);
+            float sum = 0.0;
+            for (uint kh = 0u; kh < pc.kH; ++kh) {
+                const int ih = int(oh * pc.strideH + kh) - int(pc.padH);
+                if (ih < 0 || ih >= int(pc.inH)) continue;
+                for (uint kw = 0u; kw < pc.kW; ++kw) {
+                    const int iw = int(ow * pc.strideW + kw) - int(pc.padW);
+                    if (iw < 0 || iw >= int(pc.inW)) continue;
+                    sum += X.data[((n * pc.channels + c) * pc.inH + uint(ih)) * pc.inW + uint(iw)];
+                }
+            }
+            Y.data[idx] = Scale.data[c] * sum + Bias.data[c];
+        }
+    } else {
+        // Backward dX passes (modes 1, 3, 5): deterministic gather, one thread per (n, c, ih, iw)
+        const uint total = pc.batchSize * pc.channels * pc.inH * pc.inW;
+        if (idx >= total) return;
+
+        uint tmp = idx;
+        const uint iw = tmp % pc.inW; tmp /= pc.inW;
+        const uint ih = tmp % pc.inH; tmp /= pc.inH;
+        const uint c  = tmp % pc.channels;
+        const uint n  = tmp / pc.channels;
+
+        ReadonlyFloatBuf dY = ReadonlyFloatBuf(pc.addr0);
+        FloatBuf dX = FloatBuf(pc.addr1);
+
+        const uint mySpatial = ih * pc.inW + iw;
+        float sum = 0.0;
+
+        for (uint kh = 0u; kh < pc.kH; ++kh) {
+            const int numH = int(ih + pc.padH) - int(kh);
+            if (numH < 0 || (numH % int(pc.strideH)) != 0) continue;
+            const uint oh = uint(numH / int(pc.strideH));
+            if (oh >= pc.outH) continue;
+
+            for (uint kw = 0u; kw < pc.kW; ++kw) {
+                const int numW = int(iw + pc.padW) - int(kw);
+                if (numW < 0 || (numW % int(pc.strideW)) != 0) continue;
+                const uint ow = uint(numW / int(pc.strideW));
+                if (ow >= pc.outW) continue;
+
+                const uint outIdx = ((n * pc.channels + c) * pc.outH + oh) * pc.outW + ow;
+                if (pc.mode == 1u) {
+                    sum += dY.data[outIdx];
+                } else if (pc.mode == 3u) {
+                    UintBuf ArgMax = UintBuf(pc.addr2);
+                    if (ArgMax.data[outIdx] == mySpatial) {
+                        sum += dY.data[outIdx];
+                    }
+                } else {
+                    sum += dY.data[outIdx];
+                }
+            }
+        }
+
+        if (pc.mode == 1u) {
+            dX.data[idx] = sum / float(pc.kH * pc.kW);
+        } else if (pc.mode == 3u) {
+            dX.data[idx] = sum;
+        } else {
+            ReadonlyFloatBuf Scale = ReadonlyFloatBuf(pc.addr2);
+            dX.data[idx] = sum * Scale.data[c];
+        }
+    }
+}

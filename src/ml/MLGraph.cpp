@@ -238,11 +238,38 @@ namespace Lu::ML {
             }
         }
 
+        // Resolve zero-copy view aliases (e.g. Flatten / ReshapeView) and extend root tensor liveness.
+        sched.aliasOf.assign(numTensors, kInvalidTensorId);
+        std::vector<bool> rootPinned(numTensors, false);
+        for (uint32_t w = 0; w < static_cast<uint32_t>(sched.waves.size()); ++w) {
+            for (NodeId nid : sched.waves[w]) {
+                const auto& node = nodes_[nid];
+                if (node.op->isZeroCopyView() && !node.inputs.empty() && !node.outputs.empty()) {
+                    TensorId root = node.inputs[0];
+                    while (sched.aliasOf[root] != kInvalidTensorId) {
+                        root = sched.aliasOf[root];
+                    }
+                    const TensorId outTid = node.outputs[0];
+                    sched.aliasOf[outTid] = root;
+                    if (tensors_[outTid].role == TensorRole::Output) {
+                        rootPinned[root] = true;
+                    }
+                    sched.tensorLiveness[root].firstWave =
+                        std::min(sched.tensorLiveness[root].firstWave, sched.tensorLiveness[outTid].firstWave);
+                    sched.tensorLiveness[root].lastWave =
+                        std::max(sched.tensorLiveness[root].lastWave, sched.tensorLiveness[outTid].lastWave);
+                }
+            }
+        }
+
         // Liveness-interval greedy pooling for transient BufferND tensors.
         sched.transientPoolSlot.assign(numTensors, UINT32_MAX);
         std::vector<uint32_t> slotLastWave; // tracks the last wave each pool slot is occupied
         for (TensorId tid = 0; tid < static_cast<TensorId>(numTensors); ++tid) {
             const auto& desc = tensors_[tid];
+            if (sched.aliasOf[tid] != kInvalidTensorId || rootPinned[tid]) {
+                continue; // zero-copy view shares root tensor's memory; pinned roots stay dedicated
+            }
             if (desc.role != TensorRole::Transient || desc.storageKind != TensorStorageKind::BufferND) {
                 continue;
             }

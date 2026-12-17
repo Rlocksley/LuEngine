@@ -1,6 +1,6 @@
 # LuEngine ML SubEngine — Current Implementation State & Handoff (`MLStrategyState.md`)
 
-This document is the authoritative handoff snapshot for continuing implementation of **`MLStrategy.md`** in a fresh conversation (e.g., `"read MLStrategy.md and MLStrategyState.md and execute section 4"`).
+This document is the authoritative handoff snapshot for continuing implementation of **`MLStrategy.md`** in a fresh conversation (e.g., `"read MLStrategy.md and MLStrategyState.md and execute section 5"`).
 
 ---
 
@@ -11,8 +11,8 @@ This document is the authoritative handoff snapshot for continuing implementatio
 | **Section 1** | Vulkan 1.3 / `VK_KHR_*` Compute Capabilities, `lu_ml` Target & Unified `VkBuffer`/`VkImage` Tensors | **`[DONE]`** | `lu_ml_sec1_tensor_vis --smoke` (PASS, 0 validation errors) |
 | **Section 2** | Computational Functional Analysis Core, Compute-Shader DAG Runtime, Cadence/Sync & Multi-Agent Scheduling | **`[DONE]`** | `lu_ml_sec2_graph_runtime --smoke` (PASS, round-trip `SimLevel <-> OptLevel` + Mode-B burst, 0 validation errors) |
 | **Section 3** | Fréchet Differentiation Engine, Reverse-Mode Adjoint Graph Builder, Tiled + CoopMat GEMM, Descent Flows & MLP Playground | **`[DONE]`** | `lu_ml_sec3_mlp_playground --smoke` (PASS, SoftmaxCE `maxRelErr=3.99e-04`, MSE `maxRelErr=5.48e-04`, 2-Spiral `96.09%` acc, 0 validation errors) |
-| **Section 4** | Classical CNN Specialization (Bell Labs LeNet-1 / LeNet-5: Conv2D, AvgPool2D, MaxPool2D, Subsample2D, Flatten, BatchNorm2D & Filter Inspector) | **`[NEXT]`** | Planned: `lu_ml_sec4_cnn_filters` |
-| **Section 5** | Procedural Digit/Letter Dataset Generator (FreeType + Augmentations) & Dual-Level Training / Visual Evaluation Game | **`[PENDING]`** | Planned: `lu_ml_sec5_lenet_studio` |
+| **Section 4** | Classical CNN Specialization (Bell Labs LeNet-1 / LeNet-5: Conv2D, AvgPool2D, MaxPool2D, Subsample2D, Flatten, BatchNorm2D & Filter Inspector) | **`[DONE]`** | `lu_ml_sec4_cnn_filters --smoke` (PASS, 4/4 CNN Fréchet suites: Avg `7.47e-04`, Subsample `1.11e-03`, MaxPool `2.27e-03`, BatchNorm `1.22e-03`, 0 validation errors) |
+| **Section 5** | Procedural Digit/Letter Dataset Generator (FreeType + Augmentations) & Dual-Level Training / Visual Evaluation Game | **`[NEXT]`** | Planned: `lu_ml_sec5_lenet_studio` |
 | **Section 6** | `.luml` Binary Model & Graph Serialization, Cross-Game Inference Transfer & `vkCmdWriteTimestamp2` GPU Profiler | **`[PENDING]`** | Planned: `lu_ml_sec6_inference_game` |
 
 ---
@@ -64,9 +64,15 @@ This document is the authoritative handoff snapshot for continuing implementatio
   - `AddOperator` (forward + identity cotangent routing, used for fan-out gradient accumulation).
   - `ImageBufferBridgeOperator` (`Image2D` ↔ `BufferND`).
   - `MakeSoftmaxCrossEntropySampleOp` / `MakeSoftmaxCrossEntropyReduceOp` and `MakeMSELossOp`.
-- `src/ml/MLDescentFlows.hpp / .cpp` — `InitializeParameters` (`XavierUniform`, `XavierNormal`, `HeNormal`, `Zeros`), `SGDDescentFlow` (momentum, weight decay, grad clip), `AdamWDescentFlow` (FP32 moments, bias correction, decoupled weight decay).
-- `src/ml/MLAdjoint.hpp / .cpp` — `AdjointGraphBuilder::buildTrainingGraph` (auto-constructs unified Forward + Loss + Reverse-Adjoint DAG $\mathcal{G}_{\text{train}}$), `DifferentiableTrainer` (single-call `recordTrainStep`, `recordForwardAndAdjoint`, `recordResetParameters`), and `VerifyFrechetAdjoint` (central finite-difference GPU verifier).
-- `src/ml/MLLeNet.hpp / .cpp` — Currently contains `MLPBuilder::build(...)`; ready for `LeNetBuilder` (`buildLeNet1`, `buildLeNet5`) in Section 4.
+- `src/ml/MLConvOps.hpp / .cpp` — Classical & modern CNN operators (all atomic-free):
+  - `Im2Col2DOperator` / `Conv2DGemmOperator` / `NHWCToNCHWOperator` / `AddConv2DLayer` (reuses `ml_gemm_tiled.comp` & `ml_gemm_coopmat.comp` + `ml_bias_grad.comp`; gather-style `col2im` adjoint).
+  - `AvgPool2DOperator`, `MaxPool2DOperator` (with `U32` argmax gather adjoint), `Subsample2DOperator` / `AddSubsample2DLayer` (Bell Labs trainable `scale * sum + bias` with subgroup-reduced `dScale`, `dBias`).
+  - `ReshapeViewOperator` / `MakeFlattenOperator` (true zero-copy BDA metadata view via `ElementaryOperator::isZeroCopyView()` + `CompiledSchedule::aliasOf`, zero GPU dispatch cost).
+  - `AddBatchNorm2DLayer` (subgroup mean/var reduction, train/eval switch via `ctx.isTraining`, exact analytic backward).
+  - `FeatureMapVisOperator` (tiles `[1, C, H, W]` feature maps or $|\partial J / \partial x|$ directly into a zero-copy `ImageTensor`).
+- `src/ml/MLDescentFlows.hpp / .cpp` — `InitializeParameters` (`XavierUniform`, `XavierNormal`, `HeNormal`, `Zeros`; initializes `*_scale` / `*_gamma` 1D params to `1.0f`), `SGDDescentFlow` (momentum, weight decay, grad clip), `AdamWDescentFlow` (FP32 moments, bias correction, decoupled weight decay).
+- `src/ml/MLAdjoint.hpp / .cpp` — `AdjointGraphBuilder::buildTrainingGraph` (auto-constructs unified Forward + Loss + Reverse-Adjoint DAG $\mathcal{G}_{\text{train}}$, also exposes `inputGradId` for $\partial J / \partial x$), `DifferentiableTrainer` (single-call `recordTrainStep`, `recordForwardAndAdjoint`, `recordResetParameters`), and `VerifyFrechetAdjoint` (central finite-difference GPU verifier).
+- `src/ml/MLLeNet.hpp / .cpp` — `MLPBuilder::build(...)` + `LeNetBuilder::buildLeNet5(...)` (`AvgPool` / `Subsample` / `MaxPool`, optional `BatchNorm2D`, `Tanh` / `ReLU`, `FP32Tiled` / `CoopMatFP16ToFP32`) and `LeNetBuilder::buildLeNet1(...)`.
 
 ### 3.2 Engine Core / App / UI Modifications Made (Preserve These!)
 - `src/core/PhysicalDevice.hpp / .cpp`, `src/core/Device.cpp`, `src/core/Queue.hpp / .cpp` — Enabled Vulkan 1.3 `synchronization2`, Vulkan 1.2 `timelineSemaphore`, `scalarBlockLayout`, `shaderFloat16` + 16-bit storage, subgroup properties, optional `VK_KHR_cooperative_matrix`, optional dedicated async compute queue (`mlComputeQueue`), and runtime assertion forbidding `VK_NV_*` extensions.
@@ -79,11 +85,13 @@ This document is the authoritative handoff snapshot for continuing implementatio
 - `ml_tensor_vis.comp` (Section 1)
 - `ml_agent_linear.comp`, `ml_agent_heatmap.comp`, `ml_param_perturb.comp` (Section 2)
 - `ml_gemm_tiled.comp`, `ml_gemm_coopmat.comp` (`GL_KHR_cooperative_matrix` 16×16×16), `ml_bias_grad.comp`, `ml_elementwise.comp`, `ml_add.comp`, `ml_softmax_ce.comp`, `ml_mse_loss.comp`, `ml_optimizer_sgd.comp`, `ml_optimizer_adamw.comp`, `ml_image_buffer_bridge.comp`, `ml_prob_grid_vis.comp` (Section 3)
+- `ml_conv2d_im2col.comp` (im2col, gather col2im, NHWC↔NCHW), `ml_pool2d.comp` (AvgPool2D, MaxPool2D, Bell Labs Subsample2D fwd+bwd), `ml_batchnorm2d.comp` (subgroup BatchNorm2D fwd+bwd), `ml_feature_map_vis.comp` (NCHW grid & sensitivity visualizer) (Section 4)
 
 ### 3.4 Visual Examples (`examples/` & `examples/CMakeLists.txt`)
 - `examples/ml_sec1_tensor_vis.cpp` (`lu_ml_sec1_tensor_vis`)
 - `examples/ml_sec2_graph_runtime.cpp` (`lu_ml_sec2_graph_runtime`)
 - `examples/ml_sec3_mlp_playground.cpp` (`lu_ml_sec3_mlp_playground`)
+- `examples/ml_sec4_cnn_filters.cpp` (`lu_ml_sec4_cnn_filters`)
 
 ---
 
@@ -102,26 +110,10 @@ This document is the authoritative handoff snapshot for continuing implementatio
 
 ---
 
-## 5. How to Proceed — Next Up: Section 4 (Classical CNN Specialization)
+## 5. How to Proceed — Next Up: Section 5 (Procedural Glyph Dataset & Dual-Level LeNet Studio)
 
-To execute **Section 4** (Phases `4.1` – `4.5` of `MLStrategy.md`):
-1. **Phase 4.1 (`src/ml/MLConvOps.hpp/.cpp` + `shader/ml/ml_conv2d_im2col.comp`):**
-   - Implement `Conv2DOperator` (`inC`, `outC`, `inH`, `inW`, `kH`, `kW`, `strideH/W`, `padH/W`, `hasBias`, `GemmPrecision`):
-     - Forward: `im2col` (`[N, inC, H, W]` → `[N*H_out*W_out, inC*kH*kW]`) + reuse `ml_gemm_tiled.comp` / `ml_gemm_coopmat.comp` + channel bias + transpose/pack to `[N, outC, H_out, W_out]` (or direct NCHW-aware GEMM layout `[N, outC, H_out*W_out]` where `Y_n = W * im2col(X_n)^T + b` — note: keeping `[N, C, H, W]` contiguous per sample makes `Conv2D -> Activation -> Pool2D -> Conv2D` completely seamless!).
-     - Reverse-mode Fréchet adjoint (`emitAdjointNodes`):
-       - `dW`: GEMM of `dY` with `im2col(X)` (accumulated across batch `N` cleanly with zero atomics).
-       - `dX`: GEMM of `W^T` with `dY` → **gather-style `col2im`** (one thread per `(n, c, h, w)` gathers all contributing `(kh, kw)` patches — 100% atomic-free!).
-       - `dBias`: subgroup reduction over `(N, H_out, W_out)` per `outC`.
-2. **Phase 4.2 (`shader/ml/ml_pool2d.comp`):**
-   - `AvgPool2DOperator` (forward + uniform-distribution adjoint).
-   - `Subsample2DOperator` (Yann LeCun's Bell Labs trainable scale `a` + bias `b` per channel: $y = a \cdot \text{sum}(x_{\text{window}}) + b$, forward + $dx, da, db$ adjoints).
-   - `MaxPool2DOperator` (forward max + argmax `U32` buffer + gather adjoint).
-3. **Phase 4.3 (`MLConvOps.hpp/.cpp` + `shader/ml/ml_batchnorm2d.comp`):**
-   - `FlattenOperator` / `ReshapeViewOperator` (zero-copy or lightweight BDA view with identity adjoint).
-   - `BatchNorm2DOperator` (subgroup mean/var reduction, train/eval switch via `ctx.isTraining`, exact backward pass).
-4. **Phase 4.4 (`src/ml/MLLeNet.hpp/.cpp`):**
-   - Add `LeNetBuilder::buildLeNet5(numClasses, inputSize = 32, useTanh = true, precision)` and `LeNetBuilder::buildLeNet1(numClasses, inputSize = 28, precision)`.
-   - Verify the full LeNet-5 stack with `VerifyFrechetAdjoint(...)` (`maxRelErr < 5e-3f`).
-5. **Phase 4.5 (`examples/ml_sec4_cnn_filters.cpp` — `lu_ml_sec4_cnn_filters`):**
-   - Visual LeNet-5 Feature-Map & Adjoint Sensitivity Inspector: feeds a synthetic glyph/pattern `ImageTensor` through LeNet-5, renders all **6 Conv1 (`28×28`)** and **16 Conv2 (`10×10`)** feature maps live as zero-copy `ImageTensor` panels in LuEngine's UI, plus a button to run the reverse-mode Fréchet adjoint pass and visualize $|\partial J / \partial x|$ and the full-LeNet Fréchet gradient check readout.
-   - Add `MLConvOps.hpp/.cpp` to `src/ml/CMakeLists.txt` and `lu_ml_sec4_cnn_filters` to `examples/CMakeLists.txt`, build, and smoke-test (`--smoke`).
+To execute **Section 5** (Phases `5.1` – `5.5` of `MLStrategy.md`):
+1. **Phase 5.1 (`src/ml/MLProceduralGlyphs.hpp/.cpp`):** FreeType-backed procedural `0–9` / `A–Z` rasterizer from bundled fonts + stochastic augmentations (rotation, scale, translation, shear, stroke jitter, noise) + deterministic held-out validation stream.
+2. **Phase 5.2 (`TrainingDashboardLevel`):** Optimization Level built with `UIModule`, live loss/accuracy plots, mini-batch preview `ImageTensor`s, `MLBurstExecutor` (Mode B) paced training, and `RequestLevelTransition` preserving trained $\theta$ in `MLPersistentModelRegistry`.
+3. **Phase 5.3 (`GlyphTestLevel`):** Interactive Visual Evaluation Level displaying generated glyph `ImageTensor`, SDF-font solution & prediction, Execute button, and green/red correctness visual effect.
+4. **Phase 5.4 – 5.5 (`examples/ml_sec5_lenet_studio.cpp` — `lu_ml_sec5_lenet_studio`):** Wire both levels together, add to `examples/CMakeLists.txt`, build, and smoke-test (`--smoke`).

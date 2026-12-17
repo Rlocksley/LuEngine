@@ -18,8 +18,14 @@ namespace Lu::ML {
             const size_t baseIdx = static_cast<size_t>(slice.byteOffset / sizeof(float));
             const size_t count = static_cast<size_t>(slice.elementCount);
 
-            // 1D tensors (biases) always initialize to 0.0f
+            // 1D tensors: biases initialize to 0.0f; scale/gamma parameters (Subsample2D/BatchNorm2D) initialize to 1.0f
             if (slice.shape.rank <= 1 || initKind == InitKind::Zeros) {
+                const bool isScaleParam =
+                    (slice.name.size() >= 6 && slice.name.compare(slice.name.size() - 6, 6, "_scale") == 0) ||
+                    (slice.name.size() >= 6 && slice.name.compare(slice.name.size() - 6, 6, "_gamma") == 0);
+                if (isScaleParam && initKind != InitKind::Zeros) {
+                    for (size_t i = 0; i < count; ++i) theta[baseIdx + i] = 1.0f;
+                }
                 continue;
             }
 

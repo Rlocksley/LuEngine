@@ -25,6 +25,8 @@ add_library(lu_ml STATIC
     MLModule.cpp
     MLCoreOps.hpp
     MLCoreOps.cpp
+    MLConvOps.hpp
+    MLConvOps.cpp
     MLDescentFlows.hpp
     MLDescentFlows.cpp
     MLAdjoint.hpp

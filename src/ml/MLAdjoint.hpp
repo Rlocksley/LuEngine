@@ -24,6 +24,7 @@ namespace Lu::ML {
         LossKind lossKind{LossKind::SoftmaxCrossEntropy};
 
         TensorId inputId{kInvalidTensorId};
+        TensorId inputGradId{kInvalidTensorId}; // Cotangent dJ/dx for input sensitivity inspection
         TensorId targetId{kInvalidTensorId};
         TensorId logitsOutputId{kInvalidTensorId};
         TensorId probsOutputId{kInvalidTensorId};

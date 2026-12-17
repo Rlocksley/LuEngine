@@ -1,0 +1,181 @@
+#version 460
+#include "ml_common.glsl"
+
+// Subgroup-Accelerated BatchNorm2D (NCHW) — Forward + Exact Analytic Backward.
+// Modes:
+//   0 = Stats      : 1 WG (64 threads) per channel c -> computes mean[c], invStd[c] (and updates running stats in train mode)
+//   1 = Forward    : elementwise Y = gamma[c] * (X - mean[c]) * invStd[c] + beta[c]
+//   2 = GradReduce : 1 WG (64 threads) per channel c -> computes dGamma[c], dBeta[c]
+//   3 = BackwardDX : elementwise exact dX = (gamma*invStd/M) * (M*dY - dBeta - xHat*dGamma)
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t addr0; // X (0,1,2,3)
+    uint64_t addr1; // mean (0:out, 1,2,3:in)
+    uint64_t addr2; // invStd (0:out, 1,2,3:in)
+    uint64_t addr3; // runningMean (0) | gamma (1,3) | dY (2)
+    uint64_t addr4; // runningVar  (0) | beta  (1)   | dGamma (2:out, 3:in)
+    uint64_t addr5; // Y (1:out) | dBeta (2:out, 3:in)
+    uint64_t addr6; // dY (3:in)
+    uint64_t addr7; // dX (3:out)
+    uint     batchSize;
+    uint     channels;
+    uint     spatialSize; // H * W
+    uint     mode;
+    uint     isTraining;
+    float    eps;
+    float    momentum;
+    uint     pad;
+} pc;
+
+shared float sPart0[8];
+shared float sPart1[8];
+
+void main() {
+    const uint M = pc.batchSize * pc.spatialSize;
+
+    if (pc.mode == 0u) {
+        // Compute batch mean & invStd per channel c (1 WG per channel)
+        const uint c = gl_WorkGroupID.x;
+        if (c >= pc.channels) return;
+        const uint lid = gl_LocalInvocationID.x;
+
+        ReadonlyFloatBuf X = ReadonlyFloatBuf(pc.addr0);
+        FloatBuf Mean      = FloatBuf(pc.addr1);
+        FloatBuf InvStd    = FloatBuf(pc.addr2);
+        FloatBuf RunMean   = FloatBuf(pc.addr3);
+        FloatBuf RunVar    = FloatBuf(pc.addr4);
+
+        if (pc.isTraining == 0u) {
+            if (lid == 0u) {
+                const float rm = RunMean.data[c];
+                const float rv = RunVar.data[c];
+                Mean.data[c]   = rm;
+                InvStd.data[c] = inversesqrt(max(rv, 0.0) + pc.eps);
+            }
+            return;
+        }
+
+        // Pass A: mean
+        float localSum = 0.0;
+        for (uint i = lid; i < M; i += 64u) {
+            const uint n  = i / pc.spatialSize;
+            const uint hw = i % pc.spatialSize;
+            localSum += X.data[(n * pc.channels + c) * pc.spatialSize + hw];
+        }
+        const float sgSum = subgroupAdd(localSum);
+        if (subgroupElect()) sPart0[gl_SubgroupID] = sgSum;
+        barrier();
+
+        float meanVal = 0.0;
+        for (uint s = 0u; s < gl_NumSubgroups; ++s) meanVal += sPart0[s];
+        meanVal /= float(max(M, 1u));
+
+        // Pass B: variance
+        float localVar = 0.0;
+        for (uint i = lid; i < M; i += 64u) {
+            const uint n  = i / pc.spatialSize;
+            const uint hw = i % pc.spatialSize;
+            const float diff = X.data[(n * pc.channels + c) * pc.spatialSize + hw] - meanVal;
+            localVar += diff * diff;
+        }
+        const float sgVar = subgroupAdd(localVar);
+        if (subgroupElect()) sPart1[gl_SubgroupID] = sgVar;
+        barrier();
+
+        if (lid == 0u) {
+            float varVal = 0.0;
+            for (uint s = 0u; s < gl_NumSubgroups; ++s) varVal += sPart1[s];
+            varVal /= float(max(M, 1u));
+            Mean.data[c]   = meanVal;
+            InvStd.data[c] = inversesqrt(varVal + pc.eps);
+            RunMean.data[c] = (1.0 - pc.momentum) * RunMean.data[c] + pc.momentum * meanVal;
+            RunVar.data[c]  = (1.0 - pc.momentum) * RunVar.data[c]  + pc.momentum * varVal;
+        }
+    } else if (pc.mode == 1u) {
+        // Forward Normalize + Affine
+        const uint idx = gl_GlobalInvocationID.x;
+        const uint total = pc.batchSize * pc.channels * pc.spatialSize;
+        if (idx >= total) return;
+
+        const uint c = (idx / pc.spatialSize) % pc.channels;
+        ReadonlyFloatBuf X      = ReadonlyFloatBuf(pc.addr0);
+        ReadonlyFloatBuf Mean   = ReadonlyFloatBuf(pc.addr1);
+        ReadonlyFloatBuf InvStd = ReadonlyFloatBuf(pc.addr2);
+        ReadonlyFloatBuf Gamma  = ReadonlyFloatBuf(pc.addr3);
+        ReadonlyFloatBuf Beta   = ReadonlyFloatBuf(pc.addr4);
+        FloatBuf Y              = FloatBuf(pc.addr5);
+
+        const float xHat = (X.data[idx] - Mean.data[c]) * InvStd.data[c];
+        Y.data[idx] = Gamma.data[c] * xHat + Beta.data[c];
+    } else if (pc.mode == 2u) {
+        // Backward GradReduce: dGamma[c], dBeta[c] (1 WG per channel)
+        const uint c = gl_WorkGroupID.x;
+        if (c >= pc.channels) return;
+        const uint lid = gl_LocalInvocationID.x;
+
+        ReadonlyFloatBuf X      = ReadonlyFloatBuf(pc.addr0);
+        ReadonlyFloatBuf Mean   = ReadonlyFloatBuf(pc.addr1);
+        ReadonlyFloatBuf InvStd = ReadonlyFloatBuf(pc.addr2);
+        ReadonlyFloatBuf dY     = ReadonlyFloatBuf(pc.addr3);
+        FloatBuf dGamma         = FloatBuf(pc.addr4);
+        FloatBuf dBeta          = FloatBuf(pc.addr5);
+
+        const float m = Mean.data[c];
+        const float s = InvStd.data[c];
+        float sumG = 0.0;
+        float sumB = 0.0;
+        for (uint i = lid; i < M; i += 64u) {
+            const uint n  = i / pc.spatialSize;
+            const uint hw = i % pc.spatialSize;
+            const uint off = (n * pc.channels + c) * pc.spatialSize + hw;
+            const float dyVal = dY.data[off];
+            sumG += dyVal * ((X.data[off] - m) * s);
+            sumB += dyVal;
+        }
+        const float sgG = subgroupAdd(sumG);
+        const float sgB = subgroupAdd(sumB);
+        if (subgroupElect()) {
+            sPart0[gl_SubgroupID] = sgG;
+            sPart1[gl_SubgroupID] = sgB;
+        }
+        barrier();
+
+        if (lid == 0u) {
+            float totG = 0.0;
+            float totB = 0.0;
+            for (uint k = 0u; k < gl_NumSubgroups; ++k) {
+                totG += sPart0[k];
+                totB += sPart1[k];
+            }
+            dGamma.data[c] = totG;
+            dBeta.data[c]  = totB;
+        }
+    } else {
+        // Backward dX: exact analytic BatchNorm2D pullback
+        const uint idx = gl_GlobalInvocationID.x;
+        const uint total = pc.batchSize * pc.channels * pc.spatialSize;
+        if (idx >= total) return;
+
+        const uint c = (idx / pc.spatialSize) % pc.channels;
+        ReadonlyFloatBuf X      = ReadonlyFloatBuf(pc.addr0);
+        ReadonlyFloatBuf Mean   = ReadonlyFloatBuf(pc.addr1);
+        ReadonlyFloatBuf InvStd = ReadonlyFloatBuf(pc.addr2);
+        ReadonlyFloatBuf Gamma  = ReadonlyFloatBuf(pc.addr3);
+        ReadonlyFloatBuf dGamma = ReadonlyFloatBuf(pc.addr4);
+        ReadonlyFloatBuf dBeta  = ReadonlyFloatBuf(pc.addr5);
+        ReadonlyFloatBuf dY     = ReadonlyFloatBuf(pc.addr6);
+        FloatBuf dX             = FloatBuf(pc.addr7);
+
+        const float m    = Mean.data[c];
+        const float s    = InvStd.data[c];
+        const float g    = Gamma.data[c];
+        const float dg   = dGamma.data[c];
+        const float db   = dBeta.data[c];
+        const float dy   = dY.data[idx];
+        const float xHat = (X.data[idx] - m) * s;
+        const float Mf   = float(max(M, 1u));
+
+        dX.data[idx] = (g * s / Mf) * (Mf * dy - db - xHat * dg);
+    }
+}

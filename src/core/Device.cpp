@@ -80,6 +80,8 @@ namespace Lu
             vulkan12Features.timelineSemaphore = VK_TRUE;
             vulkan12Features.scalarBlockLayout = VK_TRUE;
             vulkan12Features.shaderFloat16 = supportsShaderFloat16 ? VK_TRUE : VK_FALSE;
+            vulkan12Features.vulkanMemoryModel = supportsVulkanMemoryModel ? VK_TRUE : VK_FALSE;
+            vulkan12Features.vulkanMemoryModelDeviceScope = supportsVulkanMemoryModelDeviceScope ? VK_TRUE : VK_FALSE;
             vulkan12Features.pNext = &vulkan13Features;
             
             // Enable Vulkan 1.1 features (multiview is a promoted feature, so enable it here)

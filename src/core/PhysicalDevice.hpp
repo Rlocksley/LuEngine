@@ -21,6 +21,8 @@ namespace Lu
         inline bool supportsShaderFloat16{false};
         inline bool supportsStorageBuffer16BitAccess{false};
         inline bool supportsUniformAndStorageBuffer16BitAccess{false};
+        inline bool supportsVulkanMemoryModel{false};
+        inline bool supportsVulkanMemoryModelDeviceScope{false};
         inline bool supportsCooperativeMatrixKHR{false};
         inline uint32_t subgroupSize{0};
         inline VkSubgroupFeatureFlags subgroupSupportedOperations{0};

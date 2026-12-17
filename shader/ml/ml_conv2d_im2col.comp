@@ -1,0 +1,120 @@
+#version 460
+#include "ml_common.glsl"
+
+// Conv2D im2col / atomic-free gather col2im / NHWC <-> NCHW layout converter.
+// Modes:
+//   0 = im2col      : X [N, C_in, inH, inW]            -> Col [N * outH * outW, C_in * kH * kW]
+//   1 = col2im      : dCol [N * outH * outW, C_in*kH*kW] -> dX [N, C_in, inH, inW] (deterministic gather, 0 atomics!)
+//   2 = nhwc2nchw   : Y_nhwc [N, outH * outW, C]       -> Y_nchw [N, C, outH, outW]
+//   3 = nchw2nhwc   : dY_nchw [N, C, outH, outW]       -> dY_nhwc [N, outH * outW, C]
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t srcAddr;
+    uint64_t dstAddr;
+    uint     batchSize;
+    uint     channels;
+    uint     inH;
+    uint     inW;
+    uint     outH;
+    uint     outW;
+    uint     kH;
+    uint     kW;
+    uint     strideH;
+    uint     strideW;
+    uint     padH;
+    uint     padW;
+    uint     mode;
+    uint     pad;
+} pc;
+
+void main() {
+    const uint idx = gl_GlobalInvocationID.x;
+    ReadonlyFloatBuf SRC = ReadonlyFloatBuf(pc.srcAddr);
+    FloatBuf DST = FloatBuf(pc.dstAddr);
+
+    if (pc.mode == 0u) {
+        // im2col: output [N * outH * outW, C_in * kH * kW]
+        const uint K = pc.channels * pc.kH * pc.kW;
+        const uint HW_out = pc.outH * pc.outW;
+        const uint total = pc.batchSize * HW_out * K;
+        if (idx >= total) return;
+
+        const uint k   = idx % K;
+        const uint row = idx / K;
+        const uint n   = row / HW_out;
+        const uint hw  = row % HW_out;
+        const uint oh  = hw / pc.outW;
+        const uint ow  = hw % pc.outW;
+
+        const uint kArea = pc.kH * pc.kW;
+        const uint c   = k / kArea;
+        const uint rem = k % kArea;
+        const uint kh  = rem / pc.kW;
+        const uint kw  = rem % pc.kW;
+
+        const int ih = int(oh * pc.strideH + kh) - int(pc.padH);
+        const int iw = int(ow * pc.strideW + kw) - int(pc.padW);
+
+        float v = 0.0;
+        if (ih >= 0 && ih < int(pc.inH) && iw >= 0 && iw < int(pc.inW)) {
+            v = SRC.data[((n * pc.channels + c) * pc.inH + uint(ih)) * pc.inW + uint(iw)];
+        }
+        DST.data[idx] = v;
+    } else if (pc.mode == 1u) {
+        // Deterministic gather-style col2im: one thread per (n, c, ih, iw)
+        const uint total = pc.batchSize * pc.channels * pc.inH * pc.inW;
+        if (idx >= total) return;
+
+        uint tmp = idx;
+        const uint iw = tmp % pc.inW; tmp /= pc.inW;
+        const uint ih = tmp % pc.inH; tmp /= pc.inH;
+        const uint c  = tmp % pc.channels;
+        const uint n  = tmp / pc.channels;
+
+        const uint K = pc.channels * pc.kH * pc.kW;
+        const uint kArea = pc.kH * pc.kW;
+        float sum = 0.0;
+
+        for (uint kh = 0u; kh < pc.kH; ++kh) {
+            const int numH = int(ih + pc.padH) - int(kh);
+            if (numH < 0 || (numH % int(pc.strideH)) != 0) continue;
+            const uint oh = uint(numH / int(pc.strideH));
+            if (oh >= pc.outH) continue;
+
+            for (uint kw = 0u; kw < pc.kW; ++kw) {
+                const int numW = int(iw + pc.padW) - int(kw);
+                if (numW < 0 || (numW % int(pc.strideW)) != 0) continue;
+                const uint ow = uint(numW / int(pc.strideW));
+                if (ow >= pc.outW) continue;
+
+                const uint row = (n * pc.outH + oh) * pc.outW + ow;
+                const uint k   = c * kArea + kh * pc.kW + kw;
+                sum += SRC.data[row * K + k];
+            }
+        }
+        DST.data[idx] = sum;
+    } else if (pc.mode == 2u) {
+        // NHWC [N, outH * outW, C] -> NCHW [N, C, outH, outW]
+        const uint HW = pc.outH * pc.outW;
+        const uint total = pc.batchSize * pc.channels * HW;
+        if (idx >= total) return;
+
+        uint tmp = idx;
+        const uint hw = tmp % HW; tmp /= HW;
+        const uint c  = tmp % pc.channels;
+        const uint n  = tmp / pc.channels;
+        DST.data[idx] = SRC.data[(n * HW + hw) * pc.channels + c];
+    } else {
+        // NCHW [N, C, outH, outW] -> NHWC [N, outH * outW, C]
+        const uint HW = pc.outH * pc.outW;
+        const uint total = pc.batchSize * pc.channels * HW;
+        if (idx >= total) return;
+
+        uint tmp = idx;
+        const uint c  = tmp % pc.channels; tmp /= pc.channels;
+        const uint hw = tmp % HW;
+        const uint n  = tmp / HW;
+        DST.data[idx] = SRC.data[(n * pc.channels + c) * HW + hw];
+    }
+}

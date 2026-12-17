@@ -45,6 +45,7 @@ namespace Lu::ML {
         virtual uint32_t pushConstantSize() const = 0;
         virtual uint32_t storageImageBindingCount() const { return 0; }
         virtual bool supportsAdjoint() const noexcept { return false; }
+        virtual bool isZeroCopyView() const noexcept { return false; }
 
         // Emits reverse-mode Fréchet pullback nodes (VJP) into `trainArch`.
         virtual AdjointEmitResult emitAdjointNodes(
