@@ -11,8 +11,8 @@ struct Light {
     vec4 params;
     uint type;
     uint transformId;
-    uint pad0;
-    uint pad1;
+    uint shadowIndex;
+    uint shadowFlags;
 };
 
 struct Transform {
@@ -56,10 +56,22 @@ layout(set = 0, binding = 5) readonly buffer TransformBuffer {
     Transform transforms[];
 } transforms;
 
+// 256-bit (8 x uint) GPU visibility bitmask for shadow-casting local lights (Phase 6.2).
+layout(set = 0, binding = 6) buffer VisibleShadowLightMask {
+    uint mask[8];
+} visibleShadowLights;
+
+layout(push_constant) uniform LightCullPush {
+    uint enable25D;
+} pc;
+
 shared uint s_MinDepthUint;
 shared uint s_MaxDepthUint;
 shared float s_MinDepthView;
 shared float s_MaxDepthView;
+shared float s_OpaqueMinZ;
+shared float s_OpaqueMaxZ;
+shared uint s_TileDepthMask;
 shared vec4 s_FrustumPlanes[4];
 shared uint s_TileLightCount;
 shared uint s_TileLightList[MAX_LIGHTS_PER_TILE];
@@ -88,31 +100,42 @@ void main() {
     if (threadIndex == 0u) {
         s_MinDepthUint = 0xffffffffu;
         s_MaxDepthUint = 0u;
+        s_TileDepthMask = 0u;
         s_TileLightCount = 0u;
     }
     barrier();
 
     float depth = 1.0;
-    if (pixelPosition.x < int(camera.screenSize.x) &&
-        pixelPosition.y < int(camera.screenSize.y)) {
+    bool inBounds = pixelPosition.x < int(camera.screenSize.x) &&
+                    pixelPosition.y < int(camera.screenSize.y);
+    if (inBounds) {
         depth = texelFetch(depthMap, pixelPosition, 0).r;
     }
-    uint depthUint = floatBitsToUint(depth);
-    atomicMin(s_MinDepthUint, depthUint);
-    atomicMax(s_MaxDepthUint, depthUint);
+    bool hasOpaque = inBounds && (depth < 0.999999);
+    if (hasOpaque) {
+        uint depthUint = floatBitsToUint(depth);
+        atomicMin(s_MinDepthUint, depthUint);
+        atomicMax(s_MaxDepthUint, depthUint);
+    }
     barrier();
 
     if (threadIndex == 0u) {
-        // Extend the tile's near depth bound to the camera near plane while keeping the
-        // farthest opaque depth bound. Because WBOIT transparents share tileLightIndices
-        // and do not write to the opaque depthMap, culling lights in front of the nearest
-        // opaque surface would drop local lights on foreground transparents wherever the
-        // background depth is far away, projecting 16x16 blocky silhouettes of background
-        // opaque objects onto transparent surfaces.
         float nearViewZ = clipToViewZ(0.0);
-        float farOpaqueViewZ = clipToViewZ(uintBitsToFloat(s_MaxDepthUint));
-        s_MinDepthView = min(nearViewZ, farOpaqueViewZ);
-        s_MaxDepthView = max(nearViewZ, farOpaqueViewZ);
+        if (s_MinDepthUint <= s_MaxDepthUint) {
+            float zA = clipToViewZ(uintBitsToFloat(s_MinDepthUint));
+            float zB = clipToViewZ(uintBitsToFloat(s_MaxDepthUint));
+            s_OpaqueMinZ = min(zA, zB);
+            s_OpaqueMaxZ = max(zA, zB);
+            float farOpaqueViewZ = zB;
+            s_MinDepthView = min(nearViewZ, farOpaqueViewZ);
+            s_MaxDepthView = max(nearViewZ, farOpaqueViewZ);
+        } else {
+            float farViewZ = clipToViewZ(1.0);
+            s_OpaqueMinZ = min(nearViewZ, farViewZ);
+            s_OpaqueMaxZ = max(nearViewZ, farViewZ);
+            s_MinDepthView = s_OpaqueMinZ;
+            s_MaxDepthView = s_OpaqueMaxZ;
+        }
 
         vec2 tileId = vec2(gl_WorkGroupID.xy);
         vec2 tileSize = vec2(gl_WorkGroupSize.xy);
@@ -129,6 +152,15 @@ void main() {
         s_FrustumPlanes[1] = makePlane(eye, viewBR, viewTR);
         s_FrustumPlanes[2] = makePlane(eye, viewTR, viewTL);
         s_FrustumPlanes[3] = makePlane(eye, viewBL, viewBR);
+    }
+    barrier();
+
+    // Phase 6.1: Harada 2.5D 32-bit depth-slice bitmask across the tile's opaque depth span.
+    if (pc.enable25D != 0u && hasOpaque && s_MinDepthUint <= s_MaxDepthUint) {
+        float pixelViewZ = clipToViewZ(depth);
+        float span = max(s_OpaqueMaxZ - s_OpaqueMinZ, 1e-4);
+        uint slice = clamp(uint(((pixelViewZ - s_OpaqueMinZ) / span) * 32.0), 0u, 31u);
+        atomicOr(s_TileDepthMask, 1u << slice);
     }
     barrier();
 
@@ -150,8 +182,23 @@ void main() {
             vec3 center = (camera.view * vec4(lightTransform.position.xyz, 1.0)).xyz;
             float radius = light.params.x;
 
-            visible = !(center.z - radius > s_MaxDepthView ||
-                center.z + radius < s_MinDepthView);
+            if (pc.enable25D != 0u) {
+                if (s_TileDepthMask == 0u) {
+                    visible = false;
+                } else if (center.z + radius < s_OpaqueMinZ || center.z - radius > s_OpaqueMaxZ) {
+                    visible = false;
+                } else {
+                    float span = max(s_OpaqueMaxZ - s_OpaqueMinZ, 1e-4);
+                    uint minSlice = clamp(uint(((center.z - radius - s_OpaqueMinZ) / span) * 32.0), 0u, 31u);
+                    uint maxSlice = clamp(uint(((center.z + radius - s_OpaqueMinZ) / span) * 32.0), 0u, 31u);
+                    uint lightMask = (0xFFFFFFFFu >> (31u - (maxSlice - minSlice))) << minSlice;
+                    visible = (s_TileDepthMask & lightMask) != 0u;
+                }
+            } else {
+                visible = !(center.z - radius > s_MaxDepthView ||
+                            center.z + radius < s_MinDepthView);
+            }
+
             for (int planeIndex = 0; visible && planeIndex < 4; ++planeIndex) {
                 visible = dot(s_FrustumPlanes[planeIndex].xyz, center) +
                     s_FrustumPlanes[planeIndex].w >= -radius;
@@ -159,6 +206,11 @@ void main() {
         }
 
         if (visible) {
+            // Phase 6.2: Record shadow-casting local light visibility in the 256-bit GPU occlusion mask.
+            if (light.type != 2u && light.shadowIndex < 256u) {
+                atomicOr(visibleShadowLights.mask[light.shadowIndex >> 5u], 1u << (light.shadowIndex & 31u));
+            }
+
             uint slot = atomicAdd(s_TileLightCount, 1u);
             if (slot < MAX_LIGHTS_PER_TILE) {
                 s_TileLightList[slot] = lightIndex;

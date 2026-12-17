@@ -34,10 +34,13 @@
 namespace Lu {
     namespace Core {
 
-        // Runtime atomic overrides so visual examples / UI can toggle debug, PCF & Shadow LOD live.
+        // Runtime atomic overrides so visual examples / UI can toggle debug, PCF, LOD & Section 6 features live.
         inline std::atomic<uint32_t> gShadowDebugModeOverride{0xFFFFFFFFu};
-        inline std::atomic<uint32_t> gShadowPcfTapOverride{0u};
+        inline std::atomic<uint32_t> gShadowPcfTapOverride{255u}; // 255 = Adaptive (16->8->4->1 by distance), else 1/4/8/16
         inline std::atomic<bool> gShadowLodEnabled{true};
+        inline std::atomic<bool> gShadowStaticCachingEnabled{true};
+        inline std::atomic<bool> gShadowGpuOcclusionEnabled{true};
+        inline std::atomic<uint32_t> gShadowViewBudgetOverride{0u}; // 0 = unlimited
 
         inline void SetShadowDebugMode(uint32_t mode) { gShadowDebugModeOverride.store(mode, std::memory_order_relaxed); }
         inline uint32_t GetShadowDebugMode() { return gShadowDebugModeOverride.load(std::memory_order_relaxed); }
@@ -45,6 +48,12 @@ namespace Lu {
         inline uint32_t GetShadowPcfTapOverride() { return gShadowPcfTapOverride.load(std::memory_order_relaxed); }
         inline void SetShadowLodEnabled(bool enabled) { gShadowLodEnabled.store(enabled, std::memory_order_relaxed); }
         inline bool GetShadowLodEnabled() { return gShadowLodEnabled.load(std::memory_order_relaxed); }
+        inline void SetShadowStaticCachingEnabled(bool enabled) { gShadowStaticCachingEnabled.store(enabled, std::memory_order_relaxed); }
+        inline bool GetShadowStaticCachingEnabled() { return gShadowStaticCachingEnabled.load(std::memory_order_relaxed); }
+        inline void SetShadowGpuOcclusionEnabled(bool enabled) { gShadowGpuOcclusionEnabled.store(enabled, std::memory_order_relaxed); }
+        inline bool GetShadowGpuOcclusionEnabled() { return gShadowGpuOcclusionEnabled.load(std::memory_order_relaxed); }
+        inline void SetShadowViewBudget(uint32_t maxViews) { gShadowViewBudgetOverride.store(maxViews, std::memory_order_relaxed); }
+        inline uint32_t GetShadowViewBudget() { return gShadowViewBudgetOverride.load(std::memory_order_relaxed); }
 
         struct ShadowStats {
             uint32_t activeShadowLights{0u};
@@ -58,14 +67,18 @@ namespace Lu {
         };
 
         inline std::atomic<uint32_t> gShadowStatActiveLights{0u};
+        inline std::atomic<uint32_t> gShadowStatOccludedLights{0u};
         inline std::atomic<uint32_t> gShadowStatRenderedViews{0u};
+        inline std::atomic<uint32_t> gShadowStatCachedViews{0u};
         inline std::atomic<uint32_t> gShadowStatAtlasUtilX10{0u};
         inline std::atomic<uint32_t> gShadowStatScaleX100{100u};
 
         inline ShadowStats GetLatestShadowStats() {
             ShadowStats s{};
             s.activeShadowLights = gShadowStatActiveLights.load(std::memory_order_relaxed);
+            s.occludedLightsSkipped = gShadowStatOccludedLights.load(std::memory_order_relaxed);
             s.renderedViewsThisFrame = gShadowStatRenderedViews.load(std::memory_order_relaxed);
+            s.cachedViewsSkipped = gShadowStatCachedViews.load(std::memory_order_relaxed);
             s.atlasUtilizationPct = static_cast<float>(gShadowStatAtlasUtilX10.load(std::memory_order_relaxed)) * 0.1f;
             s.iterativeScaleFactor = static_cast<float>(gShadowStatScaleX100.load(std::memory_order_relaxed)) * 0.01f;
             return s;
@@ -242,6 +255,18 @@ namespace Lu {
                 Component::ShadowSettings settings{};
                 uint32_t transformId{0};
                 uint32_t shadowIndex{0xFFFFFFFFu};
+                uint32_t graceFrames{2u};
+                bool cachedValid{false};
+                glm::vec3 cachedPos{0.0f};
+                glm::vec3 cachedDir{0.0f, -1.0f, 0.0f};
+                float cachedRadius{0.0f};
+                float cachedOuterCutoff{0.0f};
+                int cachedRectX{-1};
+                int cachedRectY{-1};
+                int cachedRectW{0};
+                int cachedRectH{0};
+                uint32_t cachedFaceMask{0u};
+                uint32_t cachedFaceRemap{0u};
             };
 
             struct ShadowBatch {
@@ -323,6 +348,9 @@ namespace Lu {
             std::vector<ShadowBatch> cpuBatches;
             uint32_t usedAtlasWidth{0u};
             uint32_t usedAtlasHeight{0u};
+            bool atlasPreviouslyCleared{false};
+            bool prevCachingEnabled{true};
+            uint32_t frameCounter{0u};
             ShadowConfigGpu cpuConfig{};
             ShadowStats stats{};
 

@@ -752,11 +752,25 @@ namespace Lu {
             cpuBatches.back().viewCount++;
         }
 
-        void ShadowPackage::prepareFrame(uint32_t /*frameIndex*/) {
+        void ShadowPackage::prepareFrame(uint32_t frameIndex) {
+            ++frameCounter;
             const uint32_t debugOverride = GetShadowDebugMode();
             const uint32_t activeDebugMode = (debugOverride != 0xFFFFFFFFu) ? debugOverride : config.debugMode;
             const uint32_t tapOverride = GetShadowPcfTapOverride();
             const uint32_t activeTaps = (tapOverride > 0u) ? tapOverride : config.pcfTapCount;
+            const bool cachingEnabled = GetShadowStaticCachingEnabled();
+            const bool gpuOcclusionEnabled = GetShadowGpuOcclusionEnabled();
+            const uint32_t viewBudgetOverride = GetShadowViewBudget();
+            const uint32_t maxViewsThisFrame = (viewBudgetOverride > 0u)
+                ? std::min(viewBudgetOverride, SHADOW_MAX_TOTAL_VIEWS)
+                : ((config.maxShadowViewsPerFrame > 0u)
+                    ? std::min(config.maxShadowViewsPerFrame, SHADOW_MAX_TOTAL_VIEWS)
+                    : SHADOW_MAX_TOTAL_VIEWS);
+
+            if (cachingEnabled != prevCachingEnabled) {
+                for (auto& e : registeredLights) e.cachedValid = false;
+                prevCachingEnabled = cachingEnabled;
+            }
 
             cpuConfig.atlasWidth = static_cast<float>(std::max(1u, shadowAtlas.width));
             cpuConfig.atlasHeight = static_cast<float>(std::max(1u, shadowAtlas.height));
@@ -773,6 +787,8 @@ namespace Lu {
             cpuBatches.clear();
             usedAtlasWidth = 0u;
             usedAtlasHeight = 0u;
+            stats.occludedLightsSkipped = 0u;
+            stats.cachedViewsSkipped = 0u;
 
             if (!config.enabled() || entityToSlot.empty()) {
                 cpuMatrices.push_back(glm::mat4(1.0f));
@@ -788,6 +804,31 @@ namespace Lu {
                 cpuMatrices.push_back(glm::mat4(1.0f));
                 return;
             }
+
+            // Phase 6.2: Zero-stall GPU shadow-light occlusion bitmask readback from light_cull.comp.
+            std::array<uint32_t, 8> gpuVisMask{};
+            const bool hasGpuVisMask = gpuOcclusionEnabled && lights.tryReadShadowVisibilityMask(frameIndex, gpuVisMask);
+            const auto isGpuOccluded = [&](RegisteredLight& entry) -> bool {
+                if (!hasGpuVisMask) return false;
+                if (entry.graceFrames > 0u) {
+                    --entry.graceFrames;
+                    return false;
+                }
+                const uint32_t idx = entry.shadowIndex;
+                if (idx >= SHADOW_MAX_LIGHTS) return false;
+                return ((gpuVisMask[idx >> 5u] >> (idx & 31u)) & 1u) == 0u;
+            };
+
+            const auto& movedDynamicPositions = transforms.getMovedDynamicPositions();
+            const auto hasDynamicOverlap = [&](const glm::vec3& center, float radius) -> bool {
+                const float rPad = radius + 3.0f;
+                const float r2 = rPad * rPad;
+                for (const glm::vec3& p : movedDynamicPositions) {
+                    const glm::vec3 d = p - center;
+                    if (glm::dot(d, d) <= r2) return true;
+                }
+                return false;
+            };
 
             // Precompute the 8 world-space frustum corners of the main camera (near & far planes).
             const glm::mat4 invCamVP = glm::inverse(cam.viewProjection);
@@ -806,7 +847,7 @@ namespace Lu {
             const uint32_t cascadeCount = std::clamp(config.dirCascadeCount, 1u, SHADOW_MAX_DIR_CASCADES);
             const glm::vec3 camPos = glm::vec3(cam.camPos);
 
-            // Pre-filter local lights against the main camera frustum once before iterative packing.
+            // Pre-filter local lights against the main camera frustum & GPU occlusion bitmask.
             struct SpotCandidate {
                 uint32_t slot{0u};
                 glm::vec3 pos{0.0f};
@@ -816,7 +857,7 @@ namespace Lu {
             std::vector<SpotCandidate> visibleSpots;
             visibleSpots.reserve(entityToSlot.size());
             for (uint32_t slot = 0u; slot < static_cast<uint32_t>(registeredLights.size()); ++slot) {
-                const auto& entry = registeredLights[slot];
+                auto& entry = registeredLights[slot];
                 if (entry.shadowIndex == 0xFFFFFFFFu || entry.entity == 0) continue;
                 if (entry.light.type != LightType::Spot) continue;
 
@@ -836,6 +877,11 @@ namespace Lu {
                 computeSpotConeBounds(lightPos, forward, range, entry.light.outerCutoff, coneCenter, coneRadius);
                 if (!sphereIntersectsFrustum(coneCenter, coneRadius, cam.frustumPlanes)) continue;
 
+                if (isGpuOccluded(entry)) {
+                    ++stats.occludedLightsSkipped;
+                    continue;
+                }
+
                 visibleSpots.push_back(SpotCandidate{slot, lightPos, forward, distToCam});
             }
 
@@ -845,12 +891,13 @@ namespace Lu {
                 float range{1.0f};
                 float distToCam{0.0f};
                 uint32_t visibleFaceMask{0u};
+                uint32_t visibleFaceCount{0u};
             };
             std::vector<PointCandidate> visiblePoints;
             visiblePoints.reserve(entityToSlot.size());
 
             for (uint32_t slot = 0u; slot < static_cast<uint32_t>(registeredLights.size()); ++slot) {
-                const auto& entry = registeredLights[slot];
+                auto& entry = registeredLights[slot];
                 if (entry.shadowIndex == 0xFFFFFFFFu || entry.entity == 0) continue;
                 if (entry.light.type != LightType::Point) continue;
 
@@ -862,15 +909,22 @@ namespace Lu {
                 if (distToCam - range > maxShadowDist) continue;
                 if (!sphereIntersectsFrustum(lightPos, range, cam.frustumPlanes)) continue;
 
+                if (isGpuOccluded(entry)) {
+                    ++stats.occludedLightsSkipped;
+                    continue;
+                }
+
                 uint32_t faceMask = 0u;
+                uint32_t faceCount = 0u;
                 for (uint32_t f = 0u; f < 6u; ++f) {
                     if (cubeFaceIntersectsFrustum(lightPos, kCubeFaces[f], range, cam.frustumPlanes)) {
                         faceMask |= (1u << f);
+                        ++faceCount;
                     }
                 }
                 if (faceMask == 0u) continue;
 
-                visiblePoints.push_back(PointCandidate{slot, lightPos, range, distToCam, faceMask});
+                visiblePoints.push_back(PointCandidate{slot, lightPos, range, distToCam, faceMask, faceCount});
             }
 
             // Prioritize closest point lights first so view-budget/atlas scaling favors nearby hero lights.
@@ -880,6 +934,7 @@ namespace Lu {
                       });
 
             // Pack all active shadow-casting lights using WickedEngine's iterative halving fallback.
+            // Phase 6.4: Pack ONLY visible point-light faces (visibleFaceCount * faceRes x faceRes)!
             float iterativeScale = 1.0f;
             bool packedOk = false;
             while (iterativeScale > 0.03f) {
@@ -910,7 +965,7 @@ namespace Lu {
                     int faceRes = static_cast<int>(static_cast<float>(config.maxShadowResCube) * distScale);
                     faceRes = (faceRes / 16) * 16;
                     if (faceRes >= 16) {
-                        rectPacker.addRect(entry.shadowIndex, faceRes * 6, faceRes);
+                        rectPacker.addRect(entry.shadowIndex, faceRes * static_cast<int>(pc.visibleFaceCount), faceRes);
                     }
                 }
                 if (rectPacker.pack(static_cast<int>(shadowAtlas.width))) {
@@ -1042,9 +1097,9 @@ namespace Lu {
                 }
             }
 
-            // Build Spot Light perspective shadow views & matrices (sharing the same 16-viewport batches).
+            // Build Spot Light perspective shadow views & matrices (with Phase 6.3 static caching).
             for (const auto& sc : visibleSpots) {
-                const auto& entry = registeredLights[sc.slot];
+                auto& entry = registeredLights[sc.slot];
                 const auto pit = packedMap.find(entry.shadowIndex);
                 if (pit == packedMap.end()) continue;
                 if (cpuMatrices.size() + 1u > SHADOW_MAX_MATRICES) break;
@@ -1062,21 +1117,53 @@ namespace Lu {
                 const uint32_t matrixOffset = static_cast<uint32_t>(cpuMatrices.size());
                 cpuMatrices.push_back(vp);
 
-                ShadowView sv{};
-                sv.viewProj = vp;
-                extractReverseZFrustumPlanes(vp, sv.frustumPlanes, false);
-                sv.lightPosAndRange = glm::vec4(sc.pos, range);
-                sv.viewportRect = glm::vec4(
-                    static_cast<float>(rect.x),
-                    static_cast<float>(rect.y),
-                    static_cast<float>(rect.w),
-                    static_cast<float>(rect.h)
-                );
-                sv.lightType = 1u;
-                sv.cascadeOrFace = 0u;
-                sv.lodBiasBits = 0u;
-                sv.flags = 0u;
-                appendViewToBatches(sv);
+                const bool rectUnchanged =
+                    entry.cachedRectX == rect.x && entry.cachedRectY == rect.y &&
+                    entry.cachedRectW == rect.w && entry.cachedRectH == rect.h;
+                const bool paramsUnchanged =
+                    glm::dot(entry.cachedPos - sc.pos, entry.cachedPos - sc.pos) < 1e-6f &&
+                    glm::dot(entry.cachedDir, sc.forward) > 0.99995f &&
+                    std::abs(entry.cachedRadius - range) < 1e-3f &&
+                    std::abs(entry.cachedOuterCutoff - entry.light.outerCutoff) < 1e-3f;
+                const bool canReuseCache =
+                    cachingEnabled && atlasPreviouslyCleared &&
+                    entry.settings.staticCacheEnabled && entry.cachedValid &&
+                    rectUnchanged && paramsUnchanged && !hasDynamicOverlap(sc.pos, range);
+
+                if (canReuseCache) {
+                    stats.cachedViewsSkipped += 1u;
+                } else {
+                    if (cpuViews.size() >= maxViewsThisFrame) {
+                        if (!entry.cachedValid || !rectUnchanged) continue;
+                        stats.cachedViewsSkipped += 1u;
+                    } else {
+                        ShadowView sv{};
+                        sv.viewProj = vp;
+                        extractReverseZFrustumPlanes(vp, sv.frustumPlanes, false);
+                        sv.lightPosAndRange = glm::vec4(sc.pos, range);
+                        sv.viewportRect = glm::vec4(
+                            static_cast<float>(rect.x),
+                            static_cast<float>(rect.y),
+                            static_cast<float>(rect.w),
+                            static_cast<float>(rect.h)
+                        );
+                        sv.lightType = 1u;
+                        sv.cascadeOrFace = 0u;
+                        sv.lodBiasBits = 0u;
+                        sv.flags = 0u;
+                        appendViewToBatches(sv);
+
+                        entry.cachedValid = true;
+                        entry.cachedPos = sc.pos;
+                        entry.cachedDir = sc.forward;
+                        entry.cachedRadius = range;
+                        entry.cachedOuterCutoff = entry.light.outerCutoff;
+                        entry.cachedRectX = rect.x;
+                        entry.cachedRectY = rect.y;
+                        entry.cachedRectW = rect.w;
+                        entry.cachedRectH = rect.h;
+                    }
+                }
 
                 ShadowLightData sd{};
                 sd.atlasMulAdd = glm::vec4(
@@ -1095,15 +1182,15 @@ namespace Lu {
                 sd.matrixOffset = matrixOffset;
                 sd.lightType = 1u;
                 sd.cascadeCount = 1u;
-                sd.flags = 1u; // SHADOW_FLAG_VALID
+                sd.flags = 1u | (canReuseCache ? 2u : 0u);
                 cpuLightData[entry.shadowIndex] = sd;
             }
 
-            // Build Point Light 6-face horizontal strip shadow views (zero matrix-array slots consumed!).
+            // Build Point Light visible-face-only shadow views (Phase 6.3 static caching + Phase 6.4 compact face packing).
             constexpr float kCubeFov = 1.57079632679f; // 90 degrees
             constexpr float kCubeNear = 0.2f;
             for (const auto& pc : visiblePoints) {
-                const auto& entry = registeredLights[pc.slot];
+                auto& entry = registeredLights[pc.slot];
                 const auto pit = packedMap.find(entry.shadowIndex);
                 if (pit == packedMap.end()) continue;
 
@@ -1114,37 +1201,90 @@ namespace Lu {
                 const float remapA = (zFar * kCubeNear) * invRange;
                 const float remapB = -kCubeNear * invRange;
 
-                uint32_t emittedMask = 0u;
+                // Build compact 18-bit faceRemap (3 bits per face: 0..5 = packed slot, 7 = culled).
+                uint32_t faceRemap = 0u;
+                uint32_t packedSlotCursor = 0u;
                 for (uint32_t f = 0u; f < 6u; ++f) {
-                    if (((pc.visibleFaceMask >> f) & 1u) == 0u) continue;
-                    if (cpuViews.size() >= SHADOW_MAX_TOTAL_VIEWS) break;
-
-                    const CubeFaceBasis& basis = kCubeFaces[f];
-                    const glm::mat4 vp = makeReverseZPerspectiveVP(
-                        pc.pos, basis.right, basis.up, basis.forward, kCubeFov, kCubeNear, zFar);
-
-                    ShadowView sv{};
-                    sv.viewProj = vp;
-                    extractReverseZFrustumPlanes(vp, sv.frustumPlanes, false);
-                    sv.lightPosAndRange = glm::vec4(pc.pos, zFar);
-                    sv.viewportRect = glm::vec4(
-                        static_cast<float>(rect.x + static_cast<int>(f) * faceRes),
-                        static_cast<float>(rect.y),
-                        static_cast<float>(faceRes),
-                        static_cast<float>(faceRes)
-                    );
-                    sv.lightType = 0u;
-                    sv.cascadeOrFace = f;
-                    sv.lodBiasBits = 0u;
-                    sv.flags = 0u;
-                    appendViewToBatches(sv);
-                    emittedMask |= (1u << f);
+                    if (((pc.visibleFaceMask >> f) & 1u) != 0u) {
+                        faceRemap |= ((packedSlotCursor & 7u) << (f * 3u));
+                        ++packedSlotCursor;
+                    } else {
+                        faceRemap |= (7u << (f * 3u));
+                    }
                 }
 
-                if (emittedMask == 0u) continue;
+                const bool rectUnchanged =
+                    entry.cachedRectX == rect.x && entry.cachedRectY == rect.y &&
+                    entry.cachedRectW == rect.w && entry.cachedRectH == rect.h;
+                const bool paramsUnchanged =
+                    glm::dot(entry.cachedPos - pc.pos, entry.cachedPos - pc.pos) < 1e-6f &&
+                    std::abs(entry.cachedRadius - zFar) < 1e-3f &&
+                    entry.cachedFaceMask == pc.visibleFaceMask &&
+                    entry.cachedFaceRemap == faceRemap;
+                const bool canReuseCache =
+                    cachingEnabled && atlasPreviouslyCleared &&
+                    entry.settings.staticCacheEnabled && entry.cachedValid &&
+                    rectUnchanged && paramsUnchanged && !hasDynamicOverlap(pc.pos, zFar);
+
+                uint32_t validFaceMask = 0u;
+                if (canReuseCache) {
+                    validFaceMask = pc.visibleFaceMask;
+                    stats.cachedViewsSkipped += pc.visibleFaceCount;
+                } else {
+                    if (cpuViews.size() + pc.visibleFaceCount > maxViewsThisFrame) {
+                        // Budget exceeded: reuse stale cache if rect still matches, otherwise defer to next frame.
+                        if (entry.cachedValid && rectUnchanged && entry.cachedFaceRemap == faceRemap) {
+                            validFaceMask = entry.cachedFaceMask;
+                            stats.cachedViewsSkipped += pc.visibleFaceCount;
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        uint32_t slotIdx = 0u;
+                        for (uint32_t f = 0u; f < 6u; ++f) {
+                            if (((pc.visibleFaceMask >> f) & 1u) == 0u) continue;
+                            if (cpuViews.size() >= SHADOW_MAX_TOTAL_VIEWS) break;
+
+                            const CubeFaceBasis& basis = kCubeFaces[f];
+                            const glm::mat4 vp = makeReverseZPerspectiveVP(
+                                pc.pos, basis.right, basis.up, basis.forward, kCubeFov, kCubeNear, zFar);
+
+                            ShadowView sv{};
+                            sv.viewProj = vp;
+                            extractReverseZFrustumPlanes(vp, sv.frustumPlanes, false);
+                            sv.lightPosAndRange = glm::vec4(pc.pos, zFar);
+                            sv.viewportRect = glm::vec4(
+                                static_cast<float>(rect.x + static_cast<int>(slotIdx) * faceRes),
+                                static_cast<float>(rect.y),
+                                static_cast<float>(faceRes),
+                                static_cast<float>(faceRes)
+                            );
+                            sv.lightType = 0u;
+                            sv.cascadeOrFace = f;
+                            sv.lodBiasBits = 0u;
+                            sv.flags = 0u;
+                            appendViewToBatches(sv);
+                            validFaceMask |= (1u << f);
+                            ++slotIdx;
+                        }
+
+                        if (validFaceMask == pc.visibleFaceMask) {
+                            entry.cachedValid = true;
+                            entry.cachedPos = pc.pos;
+                            entry.cachedRadius = zFar;
+                            entry.cachedRectX = rect.x;
+                            entry.cachedRectY = rect.y;
+                            entry.cachedRectW = rect.w;
+                            entry.cachedRectH = rect.h;
+                            entry.cachedFaceMask = validFaceMask;
+                            entry.cachedFaceRemap = faceRemap;
+                        }
+                    }
+                }
+
+                if (validFaceMask == 0u) continue;
 
                 ShadowLightData sd{};
-                // atlasMulAdd encodes a SINGLE face's size (faceRes x faceRes) and face 0's origin.
                 sd.atlasMulAdd = glm::vec4(
                     static_cast<float>(faceRes) * cpuConfig.rcpAtlasWidth,
                     static_cast<float>(faceRes) * cpuConfig.rcpAtlasHeight,
@@ -1158,10 +1298,10 @@ namespace Lu {
                     std::max(entry.settings.maxShadowDistance, 1.0f)
                 );
                 sd.cubeDepthRemap = glm::vec4(remapA, remapB, 0.0f, 0.0f);
-                sd.matrixOffset = 0u; // Unused for point lights (analytic cubemap projection!)
+                sd.matrixOffset = faceRemap; // 18-bit packed visible-face slot remap (zero extra SSBO!)
                 sd.lightType = 0u;
                 sd.cascadeCount = 6u;
-                sd.flags = 1u | ((emittedMask & 0x3Fu) << 8u); // BIT0 = Valid, bits[8..13] = visibleFaceMask
+                sd.flags = 1u | (canReuseCache ? 2u : 0u) | ((validFaceMask & 0x3Fu) << 8u);
                 cpuLightData[entry.shadowIndex] = sd;
             }
 
@@ -1178,7 +1318,9 @@ namespace Lu {
                 : 0.0f;
 
             gShadowStatActiveLights.store(stats.activeShadowLights, std::memory_order_relaxed);
+            gShadowStatOccludedLights.store(stats.occludedLightsSkipped, std::memory_order_relaxed);
             gShadowStatRenderedViews.store(stats.renderedViewsThisFrame, std::memory_order_relaxed);
+            gShadowStatCachedViews.store(stats.cachedViewsSkipped, std::memory_order_relaxed);
             gShadowStatAtlasUtilX10.store(static_cast<uint32_t>(stats.atlasUtilizationPct * 10.0f), std::memory_order_relaxed);
             gShadowStatScaleX100.store(static_cast<uint32_t>(stats.iterativeScaleFactor * 100.0f), std::memory_order_relaxed);
         }
@@ -1400,12 +1542,13 @@ namespace Lu {
 
             const uint32_t clearW = std::min(std::max(usedAtlasWidth, 1u), shadowAtlas.width);
             const uint32_t clearH = std::min(std::max(usedAtlasHeight, 1u), shadowAtlas.height);
+            const bool preserveCached = atlasPreviouslyCleared && stats.cachedViewsSkipped > 0u;
 
             VkRenderingAttachmentInfo depthAttachment{};
             depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
             depthAttachment.imageView = shadowAtlas.vkImageView;
             depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depthAttachment.loadOp = preserveCached ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
             depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             depthAttachment.clearValue.depthStencil = {0.0f, 0}; // Reverse-Z far
 
@@ -1418,6 +1561,25 @@ namespace Lu {
             renderingInfo.pDepthAttachment = &depthAttachment;
 
             vkCmdBeginRendering(cb, &renderingInfo);
+
+            // Phase 6.3: When preserving cached static light regions, clear ONLY dirty/dynamic viewports!
+            if (preserveCached && !cpuViews.empty()) {
+                VkClearAttachment clearAtt{};
+                clearAtt.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                clearAtt.clearValue.depthStencil = {0.0f, 0};
+                std::vector<VkClearRect> clearRects;
+                clearRects.reserve(cpuViews.size());
+                for (const auto& sv : cpuViews) {
+                    VkClearRect cr{};
+                    cr.rect.offset = {static_cast<int32_t>(sv.viewportRect.x), static_cast<int32_t>(sv.viewportRect.y)};
+                    cr.rect.extent = {static_cast<uint32_t>(sv.viewportRect.z), static_cast<uint32_t>(sv.viewportRect.w)};
+                    cr.baseArrayLayer = 0u;
+                    cr.layerCount = 1u;
+                    clearRects.push_back(cr);
+                }
+                vkCmdClearAttachments(cb, 1u, &clearAtt, static_cast<uint32_t>(clearRects.size()), clearRects.data());
+            }
+            atlasPreviouslyCleared = true;
 
             const VkBuffer meshVb = inMeshGeometry.getVertexBuffer();
             const VkBuffer meshIb = inMeshGeometry.getIndexBuffer();

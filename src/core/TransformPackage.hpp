@@ -34,6 +34,7 @@ namespace Lu{
             PagedSparseMap<TransformEntity, TransformId> entityToId;
             PagedSparseMap<TransformEntity, TransformId> entityToLocalId;   // MeshTransform slots (optional per entity)
             std::vector<Transform> transforms;                       // indexed by TransformId
+            std::vector<glm::vec3> movedDynamicPositions;            // dynamic world positions updated this frame
             DirtyTracker<TransformId> dirty{MAX_FRAMES_IN_FLIGHT};
  
 
@@ -72,6 +73,7 @@ namespace Lu{
             }
 
             const SlotBuffer<Transform>& getTransformBuffer() const { return transformBuffer; }
+            const std::vector<glm::vec3>& getMovedDynamicPositions() const { return movedDynamicPositions; }
 
             const Transform& getTransformById(const TransformId id) const {
                 LU_ASSERT(id < transforms.size(), "TransformPackage", "getTransformById", "TransformId out of range");
@@ -126,11 +128,13 @@ namespace Lu{
             void updateTransforms(
                 TripleBuffer<std::vector<EcsRequest::UpdateTransform>>& tripleBuffer,
                 TripleBuffer<std::vector<EcsRequest::UpdateMeshTransform>>& meshTripleBuffer) {
+                movedDynamicPositions.clear();
                 if(tripleBuffer.update()){
                     for (const auto& u : tripleBuffer.read_slot()) {
                         const TransformId id = entityToId.get(u.entity);
                         if (id == entityToId.kInvalid) continue;
                         transforms[id] = u.transform;
+                        movedDynamicPositions.push_back(glm::vec3(u.transform.position));
                         dirty.mark(id);
                     }
                 }

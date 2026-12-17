@@ -15,9 +15,15 @@
 #include "Texture.hpp"
 #include "Device.hpp"
 #include "DepthMaps.hpp"
+#include <atomic>
+#include <cstring>
 
 namespace Lu{
     namespace Core{
+        inline std::atomic<bool> gLightCull25DEnabled{true};
+        inline void SetLightCull25DEnabled(bool enabled) { gLightCull25DEnabled.store(enabled, std::memory_order_relaxed); }
+        inline bool GetLightCull25DEnabled() { return gLightCull25DEnabled.load(std::memory_order_relaxed); }
+
         class LightPackage{
         private:
             using LightEntity = flecs::entity_t;
@@ -26,8 +32,18 @@ namespace Lu{
             DualBuffer<Light> lightBuffer;
             DualBuffer<uint32_t> lightCountBuffer;
             BufferGpu<uint32_t> lightIndicesBuffer;
+            BufferGpu<uint32_t> shadowVisGpuBuffer;
+            std::array<BufferInterface<uint32_t>, MAX_FRAMES_IN_FLIGHT> shadowVisReadback;
+            std::array<bool, MAX_FRAMES_IN_FLIGHT> shadowVisReadbackValid{};
             uint64_t revision{1};
             std::array<uint64_t, MAX_FRAMES_IN_FLIGHT> uploadedRevision{};
+
+            template<size_t... Frames>
+            static std::array<BufferInterface<uint32_t>, MAX_FRAMES_IN_FLIGHT> makeShadowVisReadback(
+                std::index_sequence<Frames...>) {
+                return {{(static_cast<void>(Frames),
+                    BufferInterface<uint32_t>(8u, VK_BUFFER_USAGE_TRANSFER_DST_BIT))...}};
+            }
 
             // Nearest sampler for the per-frame depth prepass images (binding 4 of the cull shader).
             VkSampler depthSampler{VK_NULL_HANDLE};
@@ -44,7 +60,12 @@ namespace Lu{
                                      ((vkExtent2D.height+TILE_HEIGHT-1u)/TILE_HEIGHT) *
                                      (MAX_LIGHTS_PER_TILE+1u)
                                     ),
-                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
+                  shadowVisGpuBuffer(8u,
+                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
+                  shadowVisReadback(makeShadowVisReadback(std::make_index_sequence<MAX_FRAMES_IN_FLIGHT>{}))
                   {
                     createDepthSampler();
                     createCullPipe(camera, transforms);
@@ -91,6 +112,8 @@ namespace Lu{
                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
                     VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(5, transforms.getTransformBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(6, shadowVisGpuBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t))
                 .build();
 
                 cullPipe.create(
@@ -163,29 +186,72 @@ namespace Lu{
             }
 
             void cull(uint32_t frameIndex, const Command& command){
-                vkCmdBindPipeline(
-                    command.vkCommandBuffer,
-                    VK_PIPELINE_BIND_POINT_COMPUTE,
-                    cullPipe.getVkPipeline()
-                );
+                VkCommandBuffer cb = command.vkCommandBuffer;
 
+                // Zero out the 32-byte GPU shadow-light visibility bitmask for this frame.
+                vkCmdFillBuffer(cb, shadowVisGpuBuffer.getVkBuffer(frameIndex), 0, 8u * sizeof(uint32_t), 0u);
+                {
+                    VkMemoryBarrier fillBar{};
+                    fillBar.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                    fillBar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                    fillBar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+                    vkCmdPipelineBarrier(
+                        cb,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        0, 1, &fillBar, 0, nullptr, 0, nullptr
+                    );
+                }
+
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipe.getVkPipeline());
                 vkCmdBindDescriptorSets(
-                    command.vkCommandBuffer,
+                    cb,
                     VK_PIPELINE_BIND_POINT_COMPUTE,
                     cullDescrSet.getVkPipelineLayout(),
-                    0,
-                    1,
+                    0, 1,
                     &cullDescrSet.getVkDescriptorSet(frameIndex),
-                    0,
-                    nullptr
+                    0, nullptr
                 );
 
+                const uint32_t enable25D = GetLightCull25DEnabled() ? 1u : 0u;
+                vkCmdPushConstants(cb, cullDescrSet.getVkPipelineLayout(),
+                                   VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t), &enable25D);
+
                 vkCmdDispatch(
-                    command.vkCommandBuffer,
+                    cb,
                     (vkExtent2D.width + TILE_WIDTH - 1u) / TILE_WIDTH,
                     (vkExtent2D.height + TILE_HEIGHT - 1u) / TILE_HEIGHT,
                     1
                 );
+
+                // Copy 32-byte visibility bitmask to host-visible readback buffer (zero-stall next cycle).
+                {
+                    VkMemoryBarrier visBar{};
+                    visBar.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                    visBar.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                    visBar.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                    vkCmdPipelineBarrier(
+                        cb,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        0, 1, &visBar, 0, nullptr, 0, nullptr
+                    );
+                    VkBufferCopy copyRegion{0, 0, 8u * sizeof(uint32_t)};
+                    vkCmdCopyBuffer(cb,
+                                    shadowVisGpuBuffer.getVkBuffer(frameIndex),
+                                    shadowVisReadback[frameIndex].vkBuffer,
+                                    1, &copyRegion);
+                    shadowVisReadbackValid[frameIndex] = true;
+                }
+            }
+
+            // Reads the completed frame's 256-bit GPU shadow-light visibility mask (zero stall).
+            bool tryReadShadowVisibilityMask(uint32_t frameIndex, std::array<uint32_t, 8>& outMask) const {
+                if (frameIndex >= MAX_FRAMES_IN_FLIGHT || !shadowVisReadbackValid[frameIndex]) {
+                    return false;
+                }
+                std::memcpy(outMask.data(), shadowVisReadback[frameIndex].pMemory, 8u * sizeof(uint32_t));
+                return true;
             }
 
             // Must be called after the swapchain (and therefore the depth maps) was recreated
