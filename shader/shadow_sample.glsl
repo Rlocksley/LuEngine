@@ -50,27 +50,39 @@ float sampleShadowRectVogel(vec2 localUv,
         return texture(shadowAtlas, vec3(centerUv, refDepth));
     }
 
-    vec2 spread = rcpAtlas * (penumbraScale * 8.0 + 2.0);
+    uint stepStride = (taps <= 4u) ? 4u : ((taps <= 8u) ? 2u : 1u);
+    uint sampleCount = (taps <= 4u) ? 4u : ((taps <= 8u) ? 8u : 16u);
+
+    // Smooth penumbra radius in shadow-map texels (scaled cleanly by sourceRadius, tightened for 4-tap).
+    float radiusTexels = clamp(penumbraScale * 28.0 + 3.2, 2.5, 7.0);
+    if (sampleCount <= 4u) {
+        radiusTexels *= 0.65;
+    } else if (sampleCount <= 8u) {
+        radiusTexels *= 0.85;
+    }
+    vec2 spread = rcpAtlas * radiusTexels;
+
     float angle = shadowIGN(gl_FragCoord.xy) * 6.28318530718;
     float s = sin(angle);
     float c = cos(angle);
     mat2 rot = mat2(c, -s, s, c);
 
-    uint stepStride = (taps <= 4u) ? 4u : ((taps <= 8u) ? 2u : 1u);
-    uint sampleCount = (taps <= 4u) ? 4u : ((taps <= 8u) ? 8u : 16u);
-
     float sum = 0.0;
+    float weightSum = 0.0;
     for (uint i = 0u; i < sampleCount; ++i) {
-        vec2 offset = (rot * SHADOW_VOGEL_16[i * stepStride]) * spread;
-        vec2 tapUv = clamp(centerUv + offset, uvMin, uvMax);
-        sum += texture(shadowAtlas, vec3(tapUv, refDepth));
+        vec2 diskPt = SHADOW_VOGEL_16[i * stepStride];
+        float w = 1.0 - 0.35 * dot(diskPt, diskPt);
+        vec2 tapUv = clamp(centerUv + (rot * diskPt) * spread, uvMin, uvMax);
+        sum += texture(shadowAtlas, vec3(tapUv, refDepth)) * w;
+        weightSum += w;
     }
-    return sum / float(sampleCount);
+    return sum / max(weightSum, 1e-4);
 }
 
 bool projectDirCascade(uint matrixIdx,
                        vec3 worldPos,
                        vec3 worldNormal,
+                       vec3 toLight,
                        float normalBiasMult,
                        float cascadePixelWidth,
                        out vec2 outUv,
@@ -81,7 +93,10 @@ bool projectDirCascade(uint matrixIdx,
     float invRadius = max(length(vec3(vp[0][0], vp[1][0], vp[2][0])), 1e-5);
     float texelWorldSize = (2.0 / invRadius) / max(cascadePixelWidth, 1.0);
 
-    vec3 biasedPos = worldPos + worldNormal * (normalBiasMult * texelWorldSize * 1.5);
+    float nDotL = clamp(dot(worldNormal, toLight), 0.0, 1.0);
+    float sinTheta = sqrt(max(1.0 - nDotL * nDotL, 0.0));
+    vec3 biasedPos = worldPos + worldNormal * (normalBiasMult * texelWorldSize * (0.45 + 1.8 * sinTheta));
+
     vec4 clip = vp * vec4(biasedPos, 1.0);
     vec3 ndc = clip.xyz / max(clip.w, 1e-6);
 
@@ -91,16 +106,17 @@ bool projectDirCascade(uint matrixIdx,
     return (outEdgeMax <= 0.99 && ndc.z >= 0.001 && ndc.z <= 0.999);
 }
 
-float evaluateDirectionalShadow(ShadowLightData sd, vec3 worldPos, vec3 worldNormal) {
+float evaluateDirectionalShadow(ShadowLightData sd, vec3 worldPos, vec3 worldNormal, vec3 lightDir) {
     float cascadePxW = sd.atlasMulAdd.x * shadowConfig.atlasWidth;
+    vec3 toLight = normalize(-lightDir);
 
     for (uint c = 0u; c < sd.cascadeCount; ++c) {
         vec2 uv;
         float ndcZ;
         float edgeMax;
-        if (projectDirCascade(sd.matrixOffset + c, worldPos, worldNormal, sd.biasParams.x, cascadePxW, uv, ndcZ, edgeMax)) {
+        if (projectDirCascade(sd.matrixOffset + c, worldPos, worldNormal, toLight, sd.biasParams.x, cascadePxW, uv, ndcZ, edgeMax)) {
             vec2 rectOrigin = sd.atlasMulAdd.zw + vec2(float(c) * sd.atlasMulAdd.x, 0.0);
-            float refDepth = clamp(ndcZ + sd.biasParams.y, 0.0, 1.0);
+            float refDepth = clamp(ndcZ + sd.biasParams.y * 0.5, 0.0, 1.0);
             float sh = sampleShadowRectVogel(uv, refDepth, rectOrigin, sd.atlasMulAdd.xy, sd.biasParams.z);
 
             // Smoothly blend the outer 12% of cascade c with cascade c + 1.
@@ -109,9 +125,9 @@ float evaluateDirectionalShadow(ShadowLightData sd, vec3 worldPos, vec3 worldNor
                 vec2 uvNext;
                 float ndcZNext;
                 float edgeNext;
-                if (projectDirCascade(sd.matrixOffset + c + 1u, worldPos, worldNormal, sd.biasParams.x, cascadePxW, uvNext, ndcZNext, edgeNext)) {
+                if (projectDirCascade(sd.matrixOffset + c + 1u, worldPos, worldNormal, toLight, sd.biasParams.x, cascadePxW, uvNext, ndcZNext, edgeNext)) {
                     vec2 nextOrigin = sd.atlasMulAdd.zw + vec2(float(c + 1u) * sd.atlasMulAdd.x, 0.0);
-                    float refNext = clamp(ndcZNext + sd.biasParams.y, 0.0, 1.0);
+                    float refNext = clamp(ndcZNext + sd.biasParams.y * 0.5, 0.0, 1.0);
                     float shNext = sampleShadowRectVogel(uvNext, refNext, nextOrigin, sd.atlasMulAdd.xy, sd.biasParams.z);
                     sh = mix(sh, shNext, blendFactor);
                 }
@@ -120,6 +136,39 @@ float evaluateDirectionalShadow(ShadowLightData sd, vec3 worldPos, vec3 worldNor
         }
     }
     return 1.0;
+}
+
+float evaluateSpotShadow(ShadowLightData sd, vec3 worldPos, vec3 worldNormal, vec3 lightPos) {
+    mat4 vp = shadowMatrices[sd.matrixOffset];
+    // Estimate exact world-space texel size at receiver depth for slope-scaled normal-offset bias.
+    vec4 rawClip = vp * vec4(worldPos, 1.0);
+    if (rawClip.w <= 1e-4) {
+        return 1.0;
+    }
+    float spotPxW = max(sd.atlasMulAdd.x * shadowConfig.atlasWidth, 1.0);
+    float projScale = max(length(vec3(vp[0][0], vp[1][0], vp[2][0])), 1e-4);
+    float texelWorldSize = (2.0 * rawClip.w) / (spotPxW * projScale);
+
+    vec3 toLight = normalize(lightPos - worldPos);
+    float nDotL = clamp(dot(worldNormal, toLight), 0.0, 1.0);
+    float sinTheta = sqrt(max(1.0 - nDotL * nDotL, 0.0));
+    vec3 biasedPos = worldPos + worldNormal * (sd.biasParams.x * texelWorldSize * (0.35 + 1.5 * sinTheta));
+
+    vec4 clip = vp * vec4(biasedPos, 1.0);
+    if (clip.w <= 1e-4) {
+        return 1.0;
+    }
+
+    vec3 ndc = clip.xyz / clip.w;
+    vec2 uv = ndc.xy * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+
+    // Relative depth bias for Reverse-Z perspective (avoids overpowering small ndc.z at far distances).
+    float relBias = max(ndc.z * 0.002, 1e-5);
+    float refDepth = clamp(ndc.z + relBias, 0.0, 1.0);
+    return sampleShadowRectVogel(uv, refDepth, sd.atlasMulAdd.zw, sd.atlasMulAdd.xy, sd.biasParams.z);
 }
 
 vec3 evaluateShadowDebugTint(uint shadowIndex, vec3 worldPos, vec3 worldNormal) {
@@ -141,38 +190,11 @@ vec3 evaluateShadowDebugTint(uint shadowIndex, vec3 worldPos, vec3 worldNormal) 
         vec2 uv;
         float ndcZ;
         float edgeMax;
-        if (projectDirCascade(sd.matrixOffset + c, worldPos, worldNormal, sd.biasParams.x, cascadePxW, uv, ndcZ, edgeMax)) {
+        if (projectDirCascade(sd.matrixOffset + c, worldPos, worldNormal, vec3(0.0, 1.0, 0.0), sd.biasParams.x, cascadePxW, uv, ndcZ, edgeMax)) {
             return kCascadeColors[min(c, 3u)];
         }
     }
     return vec3(0.6, 0.6, 0.6);
-}
-
-float evaluateSpotShadow(ShadowLightData sd, vec3 worldPos, vec3 worldNormal) {
-    mat4 vp = shadowMatrices[sd.matrixOffset];
-    // Estimate exact world-space texel size at receiver depth for normal-offset bias.
-    vec4 rawClip = vp * vec4(worldPos, 1.0);
-    if (rawClip.w <= 1e-4) {
-        return 1.0;
-    }
-    float spotPxW = max(sd.atlasMulAdd.x * shadowConfig.atlasWidth, 1.0);
-    float projScale = max(length(vec3(vp[0][0], vp[1][0], vp[2][0])), 1e-4);
-    float texelWorldSize = (2.0 * rawClip.w) / (spotPxW * projScale);
-
-    vec3 biasedPos = worldPos + worldNormal * (sd.biasParams.x * texelWorldSize * 1.25);
-    vec4 clip = vp * vec4(biasedPos, 1.0);
-    if (clip.w <= 1e-4) {
-        return 1.0;
-    }
-
-    vec3 ndc = clip.xyz / clip.w;
-    vec2 uv = ndc.xy * 0.5 + 0.5;
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
-        return 1.0;
-    }
-
-    float refDepth = clamp(ndc.z + sd.biasParams.y, 0.0, 1.0);
-    return sampleShadowRectVogel(uv, refDepth, sd.atlasMulAdd.zw, sd.atlasMulAdd.xy, sd.biasParams.z);
 }
 
 float evaluateShadow(uint shadowIndex,
@@ -191,14 +213,14 @@ float evaluateShadow(uint shadowIndex,
     }
 
     if (sd.lightType == SHADOW_LIGHT_DIRECTIONAL) {
-        float sh = evaluateDirectionalShadow(sd, worldPos, worldNormal);
+        float sh = evaluateDirectionalShadow(sd, worldPos, worldNormal, lightDir);
         float maxDist = max(sd.biasParams.w, 1.0);
         float fade = smoothstep(maxDist * 0.85, maxDist, viewDepth);
         return mix(sh, 1.0, fade);
     }
 
     if (sd.lightType == SHADOW_LIGHT_SPOT) {
-        float sh = evaluateSpotShadow(sd, worldPos, worldNormal);
+        float sh = evaluateSpotShadow(sd, worldPos, worldNormal, lightPos);
         float maxDist = max(sd.biasParams.w, 1.0);
         float fade = smoothstep(maxDist * 0.85, maxDist, viewDepth);
         return mix(sh, 1.0, fade);

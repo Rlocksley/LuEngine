@@ -334,8 +334,8 @@ namespace Lu {
                     .dynamicViewportCount = true,
                     .depthClampEnable = true,
                     .depthBiasEnable = true,
-                    .depthBiasConstantFactor = isD16 ? -1.0f : -10.0f,
-                    .depthBiasSlopeFactor = isD16 ? -4.0f : -3.4f
+                    .depthBiasConstantFactor = isD16 ? -1.0f : -1.5f,
+                    .depthBiasSlopeFactor = isD16 ? -4.0f : -2.5f
                 }
             );
             meshPipelinesReady = true;
@@ -712,7 +712,7 @@ namespace Lu {
 
                 const float range = std::max(entry.light.radius, 0.25f);
                 const float fovY = std::clamp(entry.light.outerCutoff * 2.0f, 0.05f, 3.05f);
-                const glm::mat4 vp = makeReverseZPerspectiveVP(sc.pos, right, up, sc.forward, fovY, 0.1f, range);
+                const glm::mat4 vp = makeReverseZPerspectiveVP(sc.pos, right, up, sc.forward, fovY, 0.35f, range);
                 const uint32_t matrixOffset = static_cast<uint32_t>(cpuMatrices.size());
                 cpuMatrices.push_back(vp);
 

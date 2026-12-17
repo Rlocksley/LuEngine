@@ -19,7 +19,7 @@ namespace Lu {
         struct ShadowConfig {
             ShadowQualityPreset preset{ShadowQualityPreset::High};
             uint32_t maxAtlasDim{8192};           // Max 2D atlas width/height (grows dynamically up to this cap)
-            VkFormat atlasFormat{VK_FORMAT_D16_UNORM};
+            VkFormat atlasFormat{VK_FORMAT_D32_SFLOAT};
             uint32_t maxShadowRes2D{1024};        // Max resolution for directional cascades & spotlights
             uint32_t maxShadowResCube{256};       // Max per-face resolution for point lights
             uint32_t dirCascadeCount{4};          // 1..SHADOW_MAX_DIR_CASCADES
@@ -59,7 +59,7 @@ namespace Lu {
                         break;
                     case ShadowQualityPreset::High:
                         c.maxAtlasDim = 8192;
-                        c.atlasFormat = VK_FORMAT_D16_UNORM;
+                        c.atlasFormat = VK_FORMAT_D32_SFLOAT;
                         c.maxShadowRes2D = 1024;
                         c.maxShadowResCube = 256;
                         c.dirCascadeCount = 4;
