@@ -148,6 +148,33 @@ vec3 evaluateShadowDebugTint(uint shadowIndex, vec3 worldPos, vec3 worldNormal) 
     return vec3(0.6, 0.6, 0.6);
 }
 
+float evaluateSpotShadow(ShadowLightData sd, vec3 worldPos, vec3 worldNormal) {
+    mat4 vp = shadowMatrices[sd.matrixOffset];
+    // Estimate exact world-space texel size at receiver depth for normal-offset bias.
+    vec4 rawClip = vp * vec4(worldPos, 1.0);
+    if (rawClip.w <= 1e-4) {
+        return 1.0;
+    }
+    float spotPxW = max(sd.atlasMulAdd.x * shadowConfig.atlasWidth, 1.0);
+    float projScale = max(length(vec3(vp[0][0], vp[1][0], vp[2][0])), 1e-4);
+    float texelWorldSize = (2.0 * rawClip.w) / (spotPxW * projScale);
+
+    vec3 biasedPos = worldPos + worldNormal * (sd.biasParams.x * texelWorldSize * 1.25);
+    vec4 clip = vp * vec4(biasedPos, 1.0);
+    if (clip.w <= 1e-4) {
+        return 1.0;
+    }
+
+    vec3 ndc = clip.xyz / clip.w;
+    vec2 uv = ndc.xy * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+
+    float refDepth = clamp(ndc.z + sd.biasParams.y, 0.0, 1.0);
+    return sampleShadowRectVogel(uv, refDepth, sd.atlasMulAdd.zw, sd.atlasMulAdd.xy, sd.biasParams.z);
+}
+
 float evaluateShadow(uint shadowIndex,
                      vec3 worldPos,
                      vec3 worldNormal,
@@ -170,7 +197,14 @@ float evaluateShadow(uint shadowIndex,
         return mix(sh, 1.0, fade);
     }
 
-    // Spot (Section 3) and Point (Section 4) lights added next.
+    if (sd.lightType == SHADOW_LIGHT_SPOT) {
+        float sh = evaluateSpotShadow(sd, worldPos, worldNormal);
+        float maxDist = max(sd.biasParams.w, 1.0);
+        float fade = smoothstep(maxDist * 0.85, maxDist, viewDepth);
+        return mix(sh, 1.0, fade);
+    }
+
+    // Point lights added in Section 4.
     return 1.0;
 }
 

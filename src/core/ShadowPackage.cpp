@@ -76,6 +76,65 @@ namespace Lu {
                 return proj * view;
             }
 
+            // Builds a Vulkan Reverse-Z perspective view-projection matrix for a Spot Light:
+            //   x, y mapped with fovY, aspect = 1, Y flipped for Vulkan top-down
+            //   z in [zNear, zFar] -> [1.0, 0.0] (Reverse-Z)
+            glm::mat4 makeReverseZPerspectiveVP(const glm::vec3& eye,
+                                                const glm::vec3& right,
+                                                const glm::vec3& up,
+                                                const glm::vec3& forward,
+                                                float fovY,
+                                                float zNear,
+                                                float zFar) {
+                glm::mat4 view(1.0f);
+                view[0][0] = right.x;   view[1][0] = right.y;   view[2][0] = right.z;   view[3][0] = -glm::dot(right, eye);
+                view[0][1] = up.x;      view[1][1] = up.y;      view[2][1] = up.z;      view[3][1] = -glm::dot(up, eye);
+                view[0][2] = forward.x; view[1][2] = forward.y; view[2][2] = forward.z; view[3][2] = -glm::dot(forward, eye);
+                view[0][3] = 0.0f;      view[1][3] = 0.0f;      view[2][3] = 0.0f;      view[3][3] = 1.0f;
+
+                const float safeFov = std::clamp(fovY, 0.05f, 3.05f);
+                const float f = 1.0f / std::tan(safeFov * 0.5f);
+                const float safeNear = std::max(zNear, 0.05f);
+                const float safeFar = std::max(zFar, safeNear + 0.1f);
+                const float invRange = 1.0f / (safeFar - safeNear);
+
+                glm::mat4 proj(0.0f);
+                proj[0][0] = f;
+                proj[1][1] = -f; // Vulkan NDC Y points down
+                proj[2][2] = -safeNear * invRange;
+                proj[2][3] = 1.0f;
+                proj[3][2] = (safeFar * safeNear) * invRange;
+                return proj * view;
+            }
+
+            bool sphereIntersectsFrustum(const glm::vec3& center, float radius, const glm::vec4 planes[6]) {
+                for (int i = 0; i < 6; ++i) {
+                    if (glm::dot(glm::vec3(planes[i]), center) + planes[i].w < -radius) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            // Tight bounding sphere of a spotlight cone (apex, unit forward, range R, half-angle theta).
+            void computeSpotConeBounds(const glm::vec3& apex,
+                                       const glm::vec3& forward,
+                                       float range,
+                                       float halfAngle,
+                                       glm::vec3& outCenter,
+                                       float& outRadius) {
+                const float clampedAngle = std::clamp(halfAngle, 0.01f, 1.55f);
+                if (clampedAngle > 0.78539816f) { // > 45 deg
+                    outCenter = apex + forward * (range * std::cos(clampedAngle));
+                    outRadius = range * std::sin(clampedAngle);
+                } else {
+                    const float cosA = std::cos(clampedAngle);
+                    const float dist = range / (2.0f * cosA * cosA);
+                    outCenter = apex + forward * dist;
+                    outRadius = dist;
+                }
+            }
+
             void computeCascadeSplits(uint32_t cascadeCount, float nearClip, float maxDist, float outSplits[SHADOW_MAX_DIR_CASCADES + 1]) {
                 outSplits[0] = nearClip;
                 const float safeNear = std::max(nearClip, 0.1f);
@@ -447,6 +506,40 @@ namespace Lu {
             }
 
             const uint32_t cascadeCount = std::clamp(config.dirCascadeCount, 1u, SHADOW_MAX_DIR_CASCADES);
+            const glm::vec3 camPos = glm::vec3(cam.camPos);
+
+            // Pre-filter local lights against the main camera frustum once before iterative packing.
+            struct SpotCandidate {
+                uint32_t slot{0u};
+                glm::vec3 pos{0.0f};
+                glm::vec3 forward{0.0f, -1.0f, 0.0f};
+                float distToCam{0.0f};
+            };
+            std::vector<SpotCandidate> visibleSpots;
+            visibleSpots.reserve(entityToSlot.size());
+            for (uint32_t slot = 0u; slot < static_cast<uint32_t>(registeredLights.size()); ++slot) {
+                const auto& entry = registeredLights[slot];
+                if (entry.shadowIndex == 0xFFFFFFFFu || entry.entity == 0) continue;
+                if (entry.light.type != LightType::Spot) continue;
+
+                const Transform& lt = transforms.getTransformById(entry.transformId);
+                const glm::vec3 lightPos = glm::vec3(lt.position);
+                glm::vec3 forward = glm::vec3(lt.model * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f));
+                const float fLen = glm::length(forward);
+                forward = (fLen > 1e-5f) ? (forward / fLen) : glm::vec3(0.0f, -1.0f, 0.0f);
+
+                const float range = std::max(entry.light.radius, 0.25f);
+                const float maxShadowDist = std::max(entry.settings.maxShadowDistance, 1.0f);
+                const float distToCam = glm::distance(camPos, lightPos);
+                if (distToCam - range > maxShadowDist) continue;
+
+                glm::vec3 coneCenter(0.0f);
+                float coneRadius = 0.0f;
+                computeSpotConeBounds(lightPos, forward, range, entry.light.outerCutoff, coneCenter, coneRadius);
+                if (!sphereIntersectsFrustum(coneCenter, coneRadius, cam.frustumPlanes)) continue;
+
+                visibleSpots.push_back(SpotCandidate{slot, lightPos, forward, distToCam});
+            }
 
             // Pack all active shadow-casting lights using WickedEngine's iterative halving fallback.
             float iterativeScale = 1.0f;
@@ -462,8 +555,18 @@ namespace Lu {
                             rectPacker.addRect(entry.shadowIndex, res * static_cast<int>(cascadeCount), res);
                         }
                     }
-                    // Spot (Section 3) and Point (Section 4) packing added in subsequent sections.
                 }
+                for (const auto& sc : visibleSpots) {
+                    const auto& entry = registeredLights[sc.slot];
+                    const float range = std::max(entry.light.radius, 0.25f);
+                    const float distScale = std::min(1.0f, range / std::max(0.001f, sc.distToCam)) * iterativeScale;
+                    int res = static_cast<int>(static_cast<float>(config.maxShadowRes2D) * distScale);
+                    res = (res / 16) * 16;
+                    if (res >= 16) {
+                        rectPacker.addRect(entry.shadowIndex, res, res);
+                    }
+                }
+                // Point (Section 4) packing added in the next section.
                 if (rectPacker.pack(static_cast<int>(shadowAtlas.width))) {
                     packedOk = true;
                     break;
@@ -591,6 +694,63 @@ namespace Lu {
                     sd.flags = 1u; // SHADOW_FLAG_VALID
                     cpuLightData[entry.shadowIndex] = sd;
                 }
+            }
+
+            // Build Spot Light perspective shadow views & matrices (sharing the same 16-viewport batches).
+            for (const auto& sc : visibleSpots) {
+                const auto& entry = registeredLights[sc.slot];
+                const auto pit = packedMap.find(entry.shadowIndex);
+                if (pit == packedMap.end()) continue;
+                if (cpuMatrices.size() + 1u > SHADOW_MAX_MATRICES) break;
+
+                const ShadowRectPacker::Rect& rect = pit->second;
+                const glm::vec3 upRef = (std::abs(sc.forward.y) > 0.98f)
+                    ? glm::vec3(0.0f, 0.0f, 1.0f)
+                    : glm::vec3(0.0f, 1.0f, 0.0f);
+                const glm::vec3 right = glm::normalize(glm::cross(upRef, sc.forward));
+                const glm::vec3 up = glm::normalize(glm::cross(sc.forward, right));
+
+                const float range = std::max(entry.light.radius, 0.25f);
+                const float fovY = std::clamp(entry.light.outerCutoff * 2.0f, 0.05f, 3.05f);
+                const glm::mat4 vp = makeReverseZPerspectiveVP(sc.pos, right, up, sc.forward, fovY, 0.1f, range);
+                const uint32_t matrixOffset = static_cast<uint32_t>(cpuMatrices.size());
+                cpuMatrices.push_back(vp);
+
+                ShadowView sv{};
+                sv.viewProj = vp;
+                extractReverseZFrustumPlanes(vp, sv.frustumPlanes, false);
+                sv.lightPosAndRange = glm::vec4(sc.pos, range);
+                sv.viewportRect = glm::vec4(
+                    static_cast<float>(rect.x),
+                    static_cast<float>(rect.y),
+                    static_cast<float>(rect.w),
+                    static_cast<float>(rect.h)
+                );
+                sv.lightType = 1u;
+                sv.cascadeOrFace = 0u;
+                sv.lodBiasBits = 0u;
+                sv.flags = 0u;
+                appendViewToBatches(sv);
+
+                ShadowLightData sd{};
+                sd.atlasMulAdd = glm::vec4(
+                    static_cast<float>(rect.w) * cpuConfig.rcpAtlasWidth,
+                    static_cast<float>(rect.h) * cpuConfig.rcpAtlasHeight,
+                    static_cast<float>(rect.x) * cpuConfig.rcpAtlasWidth,
+                    static_cast<float>(rect.y) * cpuConfig.rcpAtlasHeight
+                );
+                sd.biasParams = glm::vec4(
+                    entry.settings.normalBias,
+                    entry.settings.depthBias,
+                    entry.settings.sourceRadius,
+                    std::max(entry.settings.maxShadowDistance, 1.0f)
+                );
+                sd.cubeDepthRemap = glm::vec4(0.0f);
+                sd.matrixOffset = matrixOffset;
+                sd.lightType = 1u;
+                sd.cascadeCount = 1u;
+                sd.flags = 1u; // SHADOW_FLAG_VALID
+                cpuLightData[entry.shadowIndex] = sd;
             }
 
             if (cpuMatrices.empty()) {

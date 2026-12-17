@@ -23,11 +23,10 @@ Info@LU: Swapchain :: created ::
 Info@LU: Framebuffers :: created :: 
 Info@LU: DepthMaps :: created :: 
 
-=== LuEngine ShadowStrategy2 — Section 2 (Directional CSM) ===
-  WASD + Mouse : Fly camera
-  [P]          : Pause / resume sun orbit
+=== LuEngine ShadowStrategy2 — Section 3 (Spot Lights) ===
+  WASD + Mouse : Fly camera (watch spotlight rects resize & cull in Atlas PiP!)
+  [P]          : Pause / resume sweeping spotlights & obstacles
   [1] [2] [3]  : Switch 4 / 8 / 16-tap Vogel-disk PCF
   [D]          : Cycle Debug Overlay (Off -> Atlas PiP -> Cascade Tint)
 
-FPS | ECS: 0 | Renderer: 2437.84
-FPS | ECS: 233.922 | Renderer: 2510.46
+FPS | ECS: 0 | Renderer: 576.583
