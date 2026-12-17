@@ -33,6 +33,8 @@ add_library(lu_ml STATIC
     MLAdjoint.cpp
     MLLeNet.hpp
     MLLeNet.cpp
+    MLProceduralGlyphs.hpp
+    MLProceduralGlyphs.cpp
 )
 
 target_include_directories(lu_ml PUBLIC

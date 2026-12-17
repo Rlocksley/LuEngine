@@ -47,7 +47,9 @@ namespace Lu::ML {
 
     void TimelineSemaphore::destroy() {
         if (semaphore_ != VK_NULL_HANDLE) {
-            vkDestroySemaphore(Core::vkDevice, semaphore_, nullptr);
+            if (Core::vkDevice != VK_NULL_HANDLE) {
+                vkDestroySemaphore(Core::vkDevice, semaphore_, nullptr);
+            }
             semaphore_ = VK_NULL_HANDLE;
         }
     }

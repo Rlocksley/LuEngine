@@ -1,6 +1,6 @@
 # LuEngine ML SubEngine — Current Implementation State & Handoff (`MLStrategyState.md`)
 
-This document is the authoritative handoff snapshot for continuing implementation of **`MLStrategy.md`** in a fresh conversation (e.g., `"read MLStrategy.md and MLStrategyState.md and execute section 5"`).
+This document is the authoritative handoff snapshot for continuing implementation of **`MLStrategy.md`** in a fresh conversation (e.g., `"read MLStrategy.md and MLStrategyState.md and execute section 6"`).
 
 ---
 
@@ -12,8 +12,8 @@ This document is the authoritative handoff snapshot for continuing implementatio
 | **Section 2** | Computational Functional Analysis Core, Compute-Shader DAG Runtime, Cadence/Sync & Multi-Agent Scheduling | **`[DONE]`** | `lu_ml_sec2_graph_runtime --smoke` (PASS, round-trip `SimLevel <-> OptLevel` + Mode-B burst, 0 validation errors) |
 | **Section 3** | Fréchet Differentiation Engine, Reverse-Mode Adjoint Graph Builder, Tiled + CoopMat GEMM, Descent Flows & MLP Playground | **`[DONE]`** | `lu_ml_sec3_mlp_playground --smoke` (PASS, SoftmaxCE `maxRelErr=3.99e-04`, MSE `maxRelErr=5.48e-04`, 2-Spiral `96.09%` acc, 0 validation errors) |
 | **Section 4** | Classical CNN Specialization (Bell Labs LeNet-1 / LeNet-5: Conv2D, AvgPool2D, MaxPool2D, Subsample2D, Flatten, BatchNorm2D & Filter Inspector) | **`[DONE]`** | `lu_ml_sec4_cnn_filters --smoke` (PASS, 4/4 CNN Fréchet suites: Avg `7.47e-04`, Subsample `1.11e-03`, MaxPool `2.27e-03`, BatchNorm `1.22e-03`, 0 validation errors) |
-| **Section 5** | Procedural Digit/Letter Dataset Generator (FreeType + Augmentations) & Dual-Level Training / Visual Evaluation Game | **`[NEXT]`** | Planned: `lu_ml_sec5_lenet_studio` |
-| **Section 6** | `.luml` Binary Model & Graph Serialization, Cross-Game Inference Transfer & `vkCmdWriteTimestamp2` GPU Profiler | **`[PENDING]`** | Planned: `lu_ml_sec6_inference_game` |
+| **Section 5** | Procedural Digit/Letter Dataset Generator (FreeType + Augmentations) & Dual-Level Training / Visual Evaluation Game | **`[DONE]`** | `lu_ml_sec5_lenet_studio --smoke` (PASS, step 260, **100/100 (100.0%)** held-out benchmark, `OptLevel <-> EvalLevel` round-trip, 0 validation errors) |
+| **Section 6** | `.luml` Binary Model & Graph Serialization, Cross-Game Inference Transfer & `vkCmdWriteTimestamp2` GPU Profiler | **`[NEXT]`** | Planned: `lu_ml_sec6_inference_game` |
 
 ---
 
@@ -73,9 +73,10 @@ This document is the authoritative handoff snapshot for continuing implementatio
 - `src/ml/MLDescentFlows.hpp / .cpp` — `InitializeParameters` (`XavierUniform`, `XavierNormal`, `HeNormal`, `Zeros`; initializes `*_scale` / `*_gamma` 1D params to `1.0f`), `SGDDescentFlow` (momentum, weight decay, grad clip), `AdamWDescentFlow` (FP32 moments, bias correction, decoupled weight decay).
 - `src/ml/MLAdjoint.hpp / .cpp` — `AdjointGraphBuilder::buildTrainingGraph` (auto-constructs unified Forward + Loss + Reverse-Adjoint DAG $\mathcal{G}_{\text{train}}$, also exposes `inputGradId` for $\partial J / \partial x$), `DifferentiableTrainer` (single-call `recordTrainStep`, `recordForwardAndAdjoint`, `recordResetParameters`), and `VerifyFrechetAdjoint` (central finite-difference GPU verifier).
 - `src/ml/MLLeNet.hpp / .cpp` — `MLPBuilder::build(...)` + `LeNetBuilder::buildLeNet5(...)` (`AvgPool` / `Subsample` / `MaxPool`, optional `BatchNorm2D`, `Tanh` / `ReLU`, `FP32Tiled` / `CoopMatFP16ToFP32`) and `LeNetBuilder::buildLeNet1(...)`.
+- `src/ml/MLProceduralGlyphs.hpp / .cpp` — FreeType-backed multi-font procedural `0–9` / `A–Z` glyph generator (`ProceduralGlyphGenerator`) with pre-rasterized 48×48 base templates, inverse-affine bilinear augmentations (rotation, anisotropic scale, shear, sub-pixel translation, soft morphological stroke jitter, Gaussian noise), and independent train/validation RNG streams.
 
 ### 3.2 Engine Core / App / UI Modifications Made (Preserve These!)
-- `src/core/PhysicalDevice.hpp / .cpp`, `src/core/Device.cpp`, `src/core/Queue.hpp / .cpp` — Enabled Vulkan 1.3 `synchronization2`, Vulkan 1.2 `timelineSemaphore`, `scalarBlockLayout`, `shaderFloat16` + 16-bit storage, subgroup properties, optional `VK_KHR_cooperative_matrix`, optional dedicated async compute queue (`mlComputeQueue`), and runtime assertion forbidding `VK_NV_*` extensions.
+- `src/core/PhysicalDevice.hpp / .cpp`, `src/core/Device.cpp`, `src/core/Queue.hpp / .cpp` — Enabled Vulkan 1.3 `synchronization2`, Vulkan 1.2 `timelineSemaphore`, `scalarBlockLayout`, `shaderFloat16` + 16-bit storage, `vulkanMemoryModel` + `vulkanMemoryModelDeviceScope`, subgroup properties, optional `VK_KHR_cooperative_matrix`, optional dedicated async compute queue (`mlComputeQueue`), and runtime assertion forbidding `VK_NV_*` extensions.
 - `src/core/Texture.hpp / .cpp`, `src/core/TexturePackage.hpp` — Added non-owning `Texture::createExternal(...)` (`ownsImageView = false`, destroys only `VkSampler`) and `TexturePackage::registerExternalImageView(...)` for zero-copy `ImageTensor` → LuEngine UI display.
 - `src/core/RenderScene.hpp / .cpp`, `src/app/App.hpp` — Added `PreEcsRequestsHook`, `PreRenderComputeHook` + shutdown hook, `App::enableML()`, and fixed the multi-frame-in-flight `pendingUploadFrames` bug so `Renderer::backgroundWorkerLoop` always flushes all `MAX_FRAMES_IN_FLIGHT` frame slots before releasing `LoadingBarrier` during `RequestLevelTransition`.
 - `src/module/UIButtonModule.hpp` — Fixed stuck-pressed visual state when `onClicked` modifies `UIButton` (clears `pressed = false` before rebuilding button parts).
@@ -92,6 +93,7 @@ This document is the authoritative handoff snapshot for continuing implementatio
 - `examples/ml_sec2_graph_runtime.cpp` (`lu_ml_sec2_graph_runtime`)
 - `examples/ml_sec3_mlp_playground.cpp` (`lu_ml_sec3_mlp_playground`)
 - `examples/ml_sec4_cnn_filters.cpp` (`lu_ml_sec4_cnn_filters`)
+- `examples/ml_sec5_lenet_studio.cpp` (`lu_ml_sec5_lenet_studio`)
 
 ---
 
@@ -110,10 +112,11 @@ This document is the authoritative handoff snapshot for continuing implementatio
 
 ---
 
-## 5. How to Proceed — Next Up: Section 5 (Procedural Glyph Dataset & Dual-Level LeNet Studio)
+## 5. How to Proceed — Next Up: Section 6 (`.luml` Serialization, Cross-Game Transfer & GPU Profiler)
 
-To execute **Section 5** (Phases `5.1` – `5.5` of `MLStrategy.md`):
-1. **Phase 5.1 (`src/ml/MLProceduralGlyphs.hpp/.cpp`):** FreeType-backed procedural `0–9` / `A–Z` rasterizer from bundled fonts + stochastic augmentations (rotation, scale, translation, shear, stroke jitter, noise) + deterministic held-out validation stream.
-2. **Phase 5.2 (`TrainingDashboardLevel`):** Optimization Level built with `UIModule`, live loss/accuracy plots, mini-batch preview `ImageTensor`s, `MLBurstExecutor` (Mode B) paced training, and `RequestLevelTransition` preserving trained $\theta$ in `MLPersistentModelRegistry`.
-3. **Phase 5.3 (`GlyphTestLevel`):** Interactive Visual Evaluation Level displaying generated glyph `ImageTensor`, SDF-font solution & prediction, Execute button, and green/red correctness visual effect.
-4. **Phase 5.4 – 5.5 (`examples/ml_sec5_lenet_studio.cpp` — `lu_ml_sec5_lenet_studio`):** Wire both levels together, add to `examples/CMakeLists.txt`, build, and smoke-test (`--smoke`).
+To execute **Section 6** (Phases `6.1` – `6.5` of `MLStrategy.md`):
+1. **Phase 6.1 (`src/ml/MLSerialization.hpp/.cpp`):** Versioned `.luml` binary container (64-byte header with `"LUML"` magic, version, architecture hash, parameter count, DType, metadata JSON/string block, CRC32 checksum, serialized graph architecture, 64-byte aligned parameter payload with FP32↔FP16 support).
+2. **Phase 6.2 (`MLFunctionSpace` + `ml_sec5_lenet_studio.cpp`):** Add `FunctionSpaceFunctor::compileInferenceOnly(...)` and wire **Save Checkpoint (`.luml`)** / **Load Checkpoint (`.luml`)** into `lu_ml_sec5_lenet_studio`.
+3. **Phase 6.3 (`src/ml/MLProfiler.hpp/.cpp`):** Implement `MLGpuProfiler` using Vulkan 1.3 `vkCmdWriteTimestamp2` (`VK_QUERY_TYPE_TIMESTAMP`) for per-wave/per-node microsecond timings comparing FP32 Tiled vs `VK_KHR_cooperative_matrix`.
+4. **Phase 6.4 (Extension Audit):** Verify & document `PopulationSpace`, `EvolutionaryOperator`, and `RolloutFunctional` hook points for future RL/EA strategies.
+5. **Phase 6.5 (`examples/ml_sec6_inference_game.cpp` — `lu_ml_sec6_inference_game`):** Standalone 3D LuEngine Inference Game loading a `.luml` LeNet checkpoint with floating 3D glyph monitors, SDF Solution/Guess + Green/Red indicator, and live GPU timestamp profiler overlay.
