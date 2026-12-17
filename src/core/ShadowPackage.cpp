@@ -135,6 +135,52 @@ namespace Lu {
                 }
             }
 
+            // 6 canonical cubemap face bases matching CameraPackage's right-handed winding
+            // (right = cross(forward, upRef), up = cross(right, forward)) and shadow_sample.glsl cubemapToUV().
+            struct CubeFaceBasis {
+                glm::vec3 forward;
+                glm::vec3 right;
+                glm::vec3 up;
+            };
+            constexpr CubeFaceBasis kCubeFaces[6] = {
+                { { 1.0f,  0.0f,  0.0f}, { 0.0f,  0.0f,  1.0f}, { 0.0f,  1.0f,  0.0f} }, // 0: +X
+                { {-1.0f,  0.0f,  0.0f}, { 0.0f,  0.0f, -1.0f}, { 0.0f,  1.0f,  0.0f} }, // 1: -X
+                { { 0.0f,  1.0f,  0.0f}, { 1.0f,  0.0f,  0.0f}, { 0.0f,  0.0f,  1.0f} }, // 2: +Y
+                { { 0.0f, -1.0f,  0.0f}, { 1.0f,  0.0f,  0.0f}, { 0.0f,  0.0f, -1.0f} }, // 3: -Y
+                { { 0.0f,  0.0f,  1.0f}, {-1.0f,  0.0f,  0.0f}, { 0.0f,  1.0f,  0.0f} }, // 4: +Z
+                { { 0.0f,  0.0f, -1.0f}, { 1.0f,  0.0f,  0.0f}, { 0.0f,  1.0f,  0.0f} }  // 5: -Z
+            };
+
+            // Conservative frustum test of a 90-degree cubemap face pyramid (5 vertices) against main camera planes.
+            bool cubeFaceIntersectsFrustum(const glm::vec3& apex,
+                                           const CubeFaceBasis& face,
+                                           float range,
+                                           const glm::vec4 camPlanes[6]) {
+                const glm::vec3 farCenter = apex + face.forward * range;
+                const glm::vec3 rx = face.right * range;
+                const glm::vec3 uy = face.up * range;
+                const glm::vec3 verts[5] = {
+                    apex,
+                    farCenter - rx - uy,
+                    farCenter + rx - uy,
+                    farCenter + rx + uy,
+                    farCenter - rx + uy
+                };
+                for (int p = 0; p < 6; ++p) {
+                    const glm::vec3 n = glm::vec3(camPlanes[p]);
+                    const float d = camPlanes[p].w;
+                    bool anyInside = false;
+                    for (int v = 0; v < 5; ++v) {
+                        if (glm::dot(n, verts[v]) + d >= 0.0f) {
+                            anyInside = true;
+                            break;
+                        }
+                    }
+                    if (!anyInside) return false;
+                }
+                return true;
+            }
+
             void computeCascadeSplits(uint32_t cascadeCount, float nearClip, float maxDist, float outSplits[SHADOW_MAX_DIR_CASCADES + 1]) {
                 outSplits[0] = nearClip;
                 const float safeNear = std::max(nearClip, 0.1f);
@@ -541,6 +587,46 @@ namespace Lu {
                 visibleSpots.push_back(SpotCandidate{slot, lightPos, forward, distToCam});
             }
 
+            struct PointCandidate {
+                uint32_t slot{0u};
+                glm::vec3 pos{0.0f};
+                float range{1.0f};
+                float distToCam{0.0f};
+                uint32_t visibleFaceMask{0u};
+            };
+            std::vector<PointCandidate> visiblePoints;
+            visiblePoints.reserve(entityToSlot.size());
+
+            for (uint32_t slot = 0u; slot < static_cast<uint32_t>(registeredLights.size()); ++slot) {
+                const auto& entry = registeredLights[slot];
+                if (entry.shadowIndex == 0xFFFFFFFFu || entry.entity == 0) continue;
+                if (entry.light.type != LightType::Point) continue;
+
+                const Transform& lt = transforms.getTransformById(entry.transformId);
+                const glm::vec3 lightPos = glm::vec3(lt.position);
+                const float range = std::max(entry.light.radius, 0.4f);
+                const float maxShadowDist = std::max(entry.settings.maxShadowDistance, 1.0f);
+                const float distToCam = glm::distance(camPos, lightPos);
+                if (distToCam - range > maxShadowDist) continue;
+                if (!sphereIntersectsFrustum(lightPos, range, cam.frustumPlanes)) continue;
+
+                uint32_t faceMask = 0u;
+                for (uint32_t f = 0u; f < 6u; ++f) {
+                    if (cubeFaceIntersectsFrustum(lightPos, kCubeFaces[f], range, cam.frustumPlanes)) {
+                        faceMask |= (1u << f);
+                    }
+                }
+                if (faceMask == 0u) continue;
+
+                visiblePoints.push_back(PointCandidate{slot, lightPos, range, distToCam, faceMask});
+            }
+
+            // Prioritize closest point lights first so view-budget/atlas scaling favors nearby hero lights.
+            std::sort(visiblePoints.begin(), visiblePoints.end(),
+                      [](const PointCandidate& a, const PointCandidate& b) {
+                          return a.distToCam < b.distToCam;
+                      });
+
             // Pack all active shadow-casting lights using WickedEngine's iterative halving fallback.
             float iterativeScale = 1.0f;
             bool packedOk = false;
@@ -566,7 +652,15 @@ namespace Lu {
                         rectPacker.addRect(entry.shadowIndex, res, res);
                     }
                 }
-                // Point (Section 4) packing added in the next section.
+                for (const auto& pc : visiblePoints) {
+                    const auto& entry = registeredLights[pc.slot];
+                    const float distScale = std::min(1.0f, pc.range / std::max(0.001f, pc.distToCam)) * iterativeScale;
+                    int faceRes = static_cast<int>(static_cast<float>(config.maxShadowResCube) * distScale);
+                    faceRes = (faceRes / 16) * 16;
+                    if (faceRes >= 16) {
+                        rectPacker.addRect(entry.shadowIndex, faceRes * 6, faceRes);
+                    }
+                }
                 if (rectPacker.pack(static_cast<int>(shadowAtlas.width))) {
                     packedOk = true;
                     break;
@@ -753,6 +847,72 @@ namespace Lu {
                 cpuLightData[entry.shadowIndex] = sd;
             }
 
+            // Build Point Light 6-face horizontal strip shadow views (zero matrix-array slots consumed!).
+            constexpr float kCubeFov = 1.57079632679f; // 90 degrees
+            constexpr float kCubeNear = 0.2f;
+            for (const auto& pc : visiblePoints) {
+                const auto& entry = registeredLights[pc.slot];
+                const auto pit = packedMap.find(entry.shadowIndex);
+                if (pit == packedMap.end()) continue;
+
+                const ShadowRectPacker::Rect& rect = pit->second;
+                const int faceRes = rect.h;
+                const float zFar = std::max(pc.range, kCubeNear + 0.2f);
+                const float invRange = 1.0f / (zFar - kCubeNear);
+                const float remapA = (zFar * kCubeNear) * invRange;
+                const float remapB = -kCubeNear * invRange;
+
+                uint32_t emittedMask = 0u;
+                for (uint32_t f = 0u; f < 6u; ++f) {
+                    if (((pc.visibleFaceMask >> f) & 1u) == 0u) continue;
+                    if (cpuViews.size() >= SHADOW_MAX_TOTAL_VIEWS) break;
+
+                    const CubeFaceBasis& basis = kCubeFaces[f];
+                    const glm::mat4 vp = makeReverseZPerspectiveVP(
+                        pc.pos, basis.right, basis.up, basis.forward, kCubeFov, kCubeNear, zFar);
+
+                    ShadowView sv{};
+                    sv.viewProj = vp;
+                    extractReverseZFrustumPlanes(vp, sv.frustumPlanes, false);
+                    sv.lightPosAndRange = glm::vec4(pc.pos, zFar);
+                    sv.viewportRect = glm::vec4(
+                        static_cast<float>(rect.x + static_cast<int>(f) * faceRes),
+                        static_cast<float>(rect.y),
+                        static_cast<float>(faceRes),
+                        static_cast<float>(faceRes)
+                    );
+                    sv.lightType = 0u;
+                    sv.cascadeOrFace = f;
+                    sv.lodBiasBits = 0u;
+                    sv.flags = 0u;
+                    appendViewToBatches(sv);
+                    emittedMask |= (1u << f);
+                }
+
+                if (emittedMask == 0u) continue;
+
+                ShadowLightData sd{};
+                // atlasMulAdd encodes a SINGLE face's size (faceRes x faceRes) and face 0's origin.
+                sd.atlasMulAdd = glm::vec4(
+                    static_cast<float>(faceRes) * cpuConfig.rcpAtlasWidth,
+                    static_cast<float>(faceRes) * cpuConfig.rcpAtlasHeight,
+                    static_cast<float>(rect.x) * cpuConfig.rcpAtlasWidth,
+                    static_cast<float>(rect.y) * cpuConfig.rcpAtlasHeight
+                );
+                sd.biasParams = glm::vec4(
+                    entry.settings.normalBias,
+                    entry.settings.depthBias,
+                    entry.settings.sourceRadius,
+                    std::max(entry.settings.maxShadowDistance, 1.0f)
+                );
+                sd.cubeDepthRemap = glm::vec4(remapA, remapB, 0.0f, 0.0f);
+                sd.matrixOffset = 0u; // Unused for point lights (analytic cubemap projection!)
+                sd.lightType = 0u;
+                sd.cascadeCount = 6u;
+                sd.flags = 1u | ((emittedMask & 0x3Fu) << 8u); // BIT0 = Valid, bits[8..13] = visibleFaceMask
+                cpuLightData[entry.shadowIndex] = sd;
+            }
+
             if (cpuMatrices.empty()) {
                 cpuMatrices.push_back(glm::mat4(1.0f));
             }
@@ -764,6 +924,11 @@ namespace Lu {
             stats.atlasUtilizationPct = (totalTexels > 0.0)
                 ? static_cast<float>((static_cast<double>(usedTexels) / totalTexels) * 100.0)
                 : 0.0f;
+
+            gShadowStatActiveLights.store(stats.activeShadowLights, std::memory_order_relaxed);
+            gShadowStatRenderedViews.store(stats.renderedViewsThisFrame, std::memory_order_relaxed);
+            gShadowStatAtlasUtilX10.store(static_cast<uint32_t>(stats.atlasUtilizationPct * 10.0f), std::memory_order_relaxed);
+            gShadowStatScaleX100.store(static_cast<uint32_t>(stats.iterativeScaleFactor * 100.0f), std::memory_order_relaxed);
         }
 
         void ShadowPackage::copy(uint32_t frameIndex, const Command& command) {

@@ -171,6 +171,82 @@ float evaluateSpotShadow(ShadowLightData sd, vec3 worldPos, vec3 worldNormal, ve
     return sampleShadowRectVogel(uv, refDepth, sd.atlasMulAdd.zw, sd.atlasMulAdd.xy, sd.biasParams.z);
 }
 
+// Analytic cubemap projection matching kCubeFaces[6] in ShadowPackage.cpp 1:1.
+// Returns (u, v, faceIndex) where (u, v) in [0, 1] and faceIndex in {0..5}.
+vec3 shadowCubemapToUV(vec3 L, out float majorAxis) {
+    vec3 a = abs(L);
+    vec2 uv;
+    float face;
+    if (a.x >= a.y && a.x >= a.z) {
+        majorAxis = a.x;
+        float invM = 0.5 / max(majorAxis, 1e-5);
+        if (L.x >= 0.0) {
+            face = 0.0; // +X: right = +Z, up = +Y
+            uv = vec2(0.5 + L.z * invM, 0.5 - L.y * invM);
+        } else {
+            face = 1.0; // -X: right = -Z, up = +Y
+            uv = vec2(0.5 - L.z * invM, 0.5 - L.y * invM);
+        }
+    } else if (a.y >= a.x && a.y >= a.z) {
+        majorAxis = a.y;
+        float invM = 0.5 / max(majorAxis, 1e-5);
+        if (L.y >= 0.0) {
+            face = 2.0; // +Y: right = +X, up = +Z
+            uv = vec2(0.5 + L.x * invM, 0.5 - L.z * invM);
+        } else {
+            face = 3.0; // -Y: right = +X, up = -Z
+            uv = vec2(0.5 + L.x * invM, 0.5 + L.z * invM);
+        }
+    } else {
+        majorAxis = a.z;
+        float invM = 0.5 / max(majorAxis, 1e-5);
+        if (L.z >= 0.0) {
+            face = 4.0; // +Z: right = -X, up = +Y
+            uv = vec2(0.5 - L.x * invM, 0.5 - L.y * invM);
+        } else {
+            face = 5.0; // -Z: right = +X, up = +Y
+            uv = vec2(0.5 + L.x * invM, 0.5 - L.y * invM);
+        }
+    }
+    return vec3(clamp(uv, vec2(0.0), vec2(1.0)), face);
+}
+
+float evaluatePointShadow(ShadowLightData sd, vec3 worldPos, vec3 worldNormal, vec3 lightPos) {
+    vec3 rawL = worldPos - lightPos;
+    float rawMajor = max(abs(rawL.x), max(abs(rawL.y), abs(rawL.z)));
+    if (rawMajor <= 1e-4) {
+        return 1.0;
+    }
+
+    // Slope-scaled normal offset bias in world space matching 1 cubemap face texel at receiver depth.
+    float facePxW = max(sd.atlasMulAdd.x * shadowConfig.atlasWidth, 1.0);
+    float texelWorldSize = (2.0 * rawMajor) / facePxW;
+    vec3 toLight = normalize(-rawL);
+    float nDotL = clamp(dot(worldNormal, toLight), 0.0, 1.0);
+    float sinTheta = sqrt(max(1.0 - nDotL * nDotL, 0.0));
+    vec3 biasedPos = worldPos + worldNormal * (sd.biasParams.x * texelWorldSize * (0.35 + 1.5 * sinTheta));
+
+    float majorAxis;
+    vec3 uvFace = shadowCubemapToUV(biasedPos - lightPos, majorAxis);
+    uint faceIdx = uint(uvFace.z);
+
+    // If this cubemap face was frustum-culled (e.g. grazing screen edge), return lit cleanly.
+    if (((sd.flags >> (8u + faceIdx)) & 1u) == 0u) {
+        return 1.0;
+    }
+
+    // Analytic Reverse-Z depth directly from major axis (zero matrix-array reads!).
+    float ndcZ = sd.cubeDepthRemap.x / max(majorAxis, 1e-3) + sd.cubeDepthRemap.y;
+    if (ndcZ <= 0.0 || ndcZ >= 1.0) {
+        return 1.0;
+    }
+
+    float relBias = max(ndcZ * 0.0025, 1e-5);
+    float refDepth = clamp(ndcZ + relBias, 0.0, 1.0);
+    vec2 faceOrigin = sd.atlasMulAdd.zw + vec2(uvFace.z * sd.atlasMulAdd.x, 0.0);
+    return sampleShadowRectVogel(uvFace.xy, refDepth, faceOrigin, sd.atlasMulAdd.xy, sd.biasParams.z);
+}
+
 vec3 evaluateShadowDebugTint(uint shadowIndex, vec3 worldPos, vec3 worldNormal) {
     if (shadowConfig.debugMode != 2u || shadowConfig.enabled == 0u || shadowIndex == SHADOW_INVALID_INDEX) {
         return vec3(1.0);
@@ -226,7 +302,13 @@ float evaluateShadow(uint shadowIndex,
         return mix(sh, 1.0, fade);
     }
 
-    // Point lights added in Section 4.
+    if (sd.lightType == SHADOW_LIGHT_POINT) {
+        float sh = evaluatePointShadow(sd, worldPos, worldNormal, lightPos);
+        float maxDist = max(sd.biasParams.w, 1.0);
+        float fade = smoothstep(maxDist * 0.85, maxDist, viewDepth);
+        return mix(sh, 1.0, fade);
+    }
+
     return 1.0;
 }
 

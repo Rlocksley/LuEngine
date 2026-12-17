@@ -22,11 +22,15 @@ Info@LU: DescriptorPool :: created ::
 Info@LU: Swapchain :: created :: 
 Info@LU: Framebuffers :: created :: 
 Info@LU: DepthMaps :: created :: 
+[Shadow2 Sec4] Active preset: 16 Shadow-Casting Point Lights
 
-=== LuEngine ShadowStrategy2 — Section 3 (Spot Lights) ===
-  WASD + Mouse : Fly camera (watch spotlight rects resize & cull in Atlas PiP!)
-  [P]          : Pause / resume sweeping spotlights & obstacles
-  [1] [2] [3]  : Switch 4 / 8 / 16-tap Vogel-disk PCF
-  [D]          : Cycle Debug Overlay (Off -> Atlas PiP -> Cascade Tint)
+=== LuEngine ShadowStrategy2 — Section 4 (Point Lights: 1 -> 256) ===
+  WASD + Mouse : Fly camera
+  [1] [2] [3] [4] : Switch 1 / 16 / 64 / 256 shadow-casting point lights
+  [Q]          : Cycle Vogel PCF taps (16 -> 8 -> 4 -> 1)
+  [P]          : Pause / resume animation
+  [D]          : Toggle Shadow Atlas PiP (6x1 horizontal strips)
 
-FPS | ECS: 0 | Renderer: 563.691
+FPS | ECS: 0 | Renderer: 841.983
+[Shadow2 Sec4] Preset=16 | ActiveLights=16 | RenderedViews=95 | Atlas=2.5% | Scale=1.00
+FPS | ECS: 232.51 | Renderer: 1197.19

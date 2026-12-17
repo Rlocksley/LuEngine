@@ -38,6 +38,31 @@ namespace Lu {
         inline void SetShadowPcfTapOverride(uint32_t taps) { gShadowPcfTapOverride.store(taps, std::memory_order_relaxed); }
         inline uint32_t GetShadowPcfTapOverride() { return gShadowPcfTapOverride.load(std::memory_order_relaxed); }
 
+        struct ShadowStats {
+            uint32_t activeShadowLights{0u};
+            uint32_t occludedLightsSkipped{0u};
+            uint32_t renderedViewsThisFrame{0u};
+            uint32_t cachedViewsSkipped{0u};
+            uint32_t atlasWidth{0u};
+            uint32_t atlasHeight{0u};
+            float atlasUtilizationPct{0.0f};
+            float iterativeScaleFactor{1.0f};
+        };
+
+        inline std::atomic<uint32_t> gShadowStatActiveLights{0u};
+        inline std::atomic<uint32_t> gShadowStatRenderedViews{0u};
+        inline std::atomic<uint32_t> gShadowStatAtlasUtilX10{0u};
+        inline std::atomic<uint32_t> gShadowStatScaleX100{100u};
+
+        inline ShadowStats GetLatestShadowStats() {
+            ShadowStats s{};
+            s.activeShadowLights = gShadowStatActiveLights.load(std::memory_order_relaxed);
+            s.renderedViewsThisFrame = gShadowStatRenderedViews.load(std::memory_order_relaxed);
+            s.atlasUtilizationPct = static_cast<float>(gShadowStatAtlasUtilX10.load(std::memory_order_relaxed)) * 0.1f;
+            s.iterativeScaleFactor = static_cast<float>(gShadowStatScaleX100.load(std::memory_order_relaxed)) * 0.01f;
+            return s;
+        }
+
         constexpr uint32_t SHADOW_MAX_TOTAL_MESH_DRAWS = 262144u;
 
         // GPU uniform layout mirrored in shader/shadow_common.glsl (32 bytes).
@@ -107,17 +132,6 @@ namespace Lu {
             }
             static std::vector<VkVertexInputAttributeDescription> getAttributeDescriptions() { return {}; }
             static std::vector<VkVertexInputAttributeDescription> getDepthAttributeDescriptions() { return {}; }
-        };
-
-        struct ShadowStats {
-            uint32_t activeShadowLights{0u};
-            uint32_t occludedLightsSkipped{0u};
-            uint32_t renderedViewsThisFrame{0u};
-            uint32_t cachedViewsSkipped{0u};
-            uint32_t atlasWidth{0u};
-            uint32_t atlasHeight{0u};
-            float atlasUtilizationPct{0.0f};
-            float iterativeScaleFactor{1.0f};
         };
 
         class ShadowPackage {
