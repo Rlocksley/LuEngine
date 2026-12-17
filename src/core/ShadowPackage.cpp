@@ -611,8 +611,8 @@ namespace Lu {
                     const glm::vec3 upRef = (std::abs(lightDir.y) > 0.98f)
                         ? glm::vec3(0.0f, 0.0f, 1.0f)
                         : glm::vec3(0.0f, 1.0f, 0.0f);
-                    const glm::vec3 right = glm::normalize(glm::cross(upRef, lightDir));
-                    const glm::vec3 up = glm::normalize(glm::cross(lightDir, right));
+                    const glm::vec3 right = glm::normalize(glm::cross(lightDir, upRef));
+                    const glm::vec3 up = glm::normalize(glm::cross(right, lightDir));
 
                     const float maxShadowDist = std::min(cam.farClip, std::max(entry.settings.maxShadowDistance, 10.0f));
                     float splits[SHADOW_MAX_DIR_CASCADES + 1];
@@ -707,8 +707,8 @@ namespace Lu {
                 const glm::vec3 upRef = (std::abs(sc.forward.y) > 0.98f)
                     ? glm::vec3(0.0f, 0.0f, 1.0f)
                     : glm::vec3(0.0f, 1.0f, 0.0f);
-                const glm::vec3 right = glm::normalize(glm::cross(upRef, sc.forward));
-                const glm::vec3 up = glm::normalize(glm::cross(sc.forward, right));
+                const glm::vec3 right = glm::normalize(glm::cross(sc.forward, upRef));
+                const glm::vec3 up = glm::normalize(glm::cross(right, sc.forward));
 
                 const float range = std::max(entry.light.radius, 0.25f);
                 const float fovY = std::clamp(entry.light.outerCutoff * 2.0f, 0.05f, 3.05f);
