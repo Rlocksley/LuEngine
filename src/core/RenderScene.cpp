@@ -248,6 +248,12 @@ namespace Lu {
                     },
                     [&](const EcsRequest::RegisterMultiMeshPipe& req) {
                         p.multiMesh.createGraphicsPipeline(req.entity, req.config);
+                        if (!req.config.shadowVertexShader.empty() || req.config.shadowCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM) {
+                            const uint32_t pipeId = p.multiMesh.tryGetGraphicsPipeId(req.entity);
+                            const VkCullModeFlags sCull = (req.config.shadowCullMode != VK_CULL_MODE_FLAG_BITS_MAX_ENUM)
+                                ? req.config.shadowCullMode : req.config.cullMode;
+                            p.shadow.registerMultiMeshShadowPipeline(pipeId, req.config.shadowVertexShader, sCull);
+                        }
                     },
                     [&](const EcsRequest::RegisterTransparentMultiMeshPipe& req) {
                         p.multiMesh.createTransparentGraphicsPipeline(req.entity, req.config);
@@ -256,6 +262,8 @@ namespace Lu {
                         p.multiMesh.createVolumetricGraphicsPipeline(req.entity, req.config);
                     },
                     [&](const EcsRequest::UnregisterMultiMeshPipe& req) {
+                        const uint32_t pipeId = p.multiMesh.tryGetGraphicsPipeId(req.entity);
+                        p.shadow.unregisterMultiMeshShadowPipeline(pipeId);
                         p.multiMesh.destroyGraphicsPipeline(req.entity, frameIndex, deletionQueue);
                     },
                     [&](const EcsRequest::RegisterMultiMeshComputePipe& req) {
@@ -298,6 +306,7 @@ namespace Lu {
                 p.mesh.updateDescriptorSetWrites(frameIndex);
                 p.multiMesh.updateDescriptorSetWrites(frameIndex);
                 p.skeleton.updateDescriptorSetWrites(frameIndex);
+                p.shadow.updateDescriptorSetWrites(frameIndex);
                 p.font.updateDescriptorSetWrites(frameIndex);
                 p.mesh2D.updateDescriptorSetWrites(frameIndex);
                 descriptorWritesDirty[frameIndex] = false;
@@ -437,7 +446,13 @@ namespace Lu {
             p.lights.cull(frameIndex, cmd);
 
             // Execute unified 2D shadow atlas pass
-            p.shadow.execute(frameIndex, p.meshGeometry, p.mesh.getMeshBufferSize(), cmd);
+            p.shadow.execute(
+                frameIndex,
+                p.meshGeometry, p.mesh.getMeshBufferSize(),
+                p.skeletonGeometry, p.skeleton.getMeshBufferSize(),
+                p.multiMesh.getMultiMeshBufferSize(),
+                cmd
+            );
 
             beginRendereringBarrier(cmd);
 

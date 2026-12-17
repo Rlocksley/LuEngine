@@ -147,7 +147,9 @@ namespace Lu {
                       mesh2D(camera2D, transform2D, clip2D, texture, mesh2DGeometry),
                       transparent2D(),
                       oit() {
-                    shadow.bindMeshBuffer(mesh.getMeshBuffer());
+                    shadow.bindMeshBuffer(mesh.getMeshBuffer(), texture);
+                    shadow.bindSkeletonBuffers(skeleton.getMeshBuffer(), skeleton.getSkeletonBuffer(), skeletonGeometry);
+                    shadow.bindMultiMeshBuffers(multiMesh.getMultiMeshBuffer(), multiMesh.getMultiMeshParamsBuffer());
                 }
             };
 

@@ -12,7 +12,12 @@ const uint SHADOW_LIGHT_DIRECTIONAL = 2u;
 const uint SHADOW_FLAG_VALID = 1u << 0u;
 const uint SHADOW_FLAG_STATIC_CACHED = 1u << 1u;
 
+const uint SHADOW_VIEW_FLAG_DISABLE_LOD = 1u << 2u;
+
 const uint MESH_FLAG_CAST_SHADOW = 1u << 0u;
+const uint MESH_FLAG_IS_STATIC = 1u << 1u;
+const uint MESH_FLAG_ALPHA_TESTED = 1u << 2u;
+const uint MESH_FLAG_TWO_SIDED_SHADOW = 1u << 3u;
 
 struct ShadowConfigGpu {
     float atlasWidth;
@@ -50,5 +55,16 @@ struct ShadowMeshDrawItem {
     uint meshId;
     uint viewportIndex;
 };
+
+// Computes world-space size of 1 shadow texel for an object in a given ShadowView (for selectShadowLod).
+float shadowViewTexelWorldSize(ShadowView sv, vec3 worldCenter, float worldRadius) {
+    float pxW = max(sv.viewportRect.z, 1.0);
+    float projScale = max(length(vec3(sv.viewProj[0][0], sv.viewProj[1][0], sv.viewProj[2][0])), 1e-5);
+    if (sv.lightType == SHADOW_LIGHT_DIRECTIONAL) {
+        return (2.0 / projScale) / pxW;
+    }
+    float dist = max(length(worldCenter - sv.lightPosAndRange.xyz) - worldRadius, 0.25);
+    return (2.0 * dist) / (pxW * projScale);
+}
 
 #endif // LU_SHADOW_COMMON_GLSL

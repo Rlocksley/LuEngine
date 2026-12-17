@@ -15,28 +15,36 @@
 #include "CameraPackage.hpp"
 #include "TransformPackage.hpp"
 #include "LightPackage.hpp"
+#include "TexturePackage.hpp"
 #include "GeometryPackage.hpp"
 #include "LodPackage.hpp"
 #include "instance/MeshInstance.hpp"
+#include "instance/SkeletonInstance.hpp"
+#include "instance/SkeletonMeshInstance.hpp"
 #include "component/Light.hpp"
+#include "component/MultiMesh.hpp"
 #include "flecs.h"
 
 #include <array>
 #include <atomic>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace Lu {
     namespace Core {
 
-        // Runtime atomic overrides so visual examples / UI can toggle debug & PCF live.
+        // Runtime atomic overrides so visual examples / UI can toggle debug, PCF & Shadow LOD live.
         inline std::atomic<uint32_t> gShadowDebugModeOverride{0xFFFFFFFFu};
         inline std::atomic<uint32_t> gShadowPcfTapOverride{0u};
+        inline std::atomic<bool> gShadowLodEnabled{true};
 
         inline void SetShadowDebugMode(uint32_t mode) { gShadowDebugModeOverride.store(mode, std::memory_order_relaxed); }
         inline uint32_t GetShadowDebugMode() { return gShadowDebugModeOverride.load(std::memory_order_relaxed); }
         inline void SetShadowPcfTapOverride(uint32_t taps) { gShadowPcfTapOverride.store(taps, std::memory_order_relaxed); }
         inline uint32_t GetShadowPcfTapOverride() { return gShadowPcfTapOverride.load(std::memory_order_relaxed); }
+        inline void SetShadowLodEnabled(bool enabled) { gShadowLodEnabled.store(enabled, std::memory_order_relaxed); }
+        inline bool GetShadowLodEnabled() { return gShadowLodEnabled.load(std::memory_order_relaxed); }
 
         struct ShadowStats {
             uint32_t activeShadowLights{0u};
@@ -64,6 +72,9 @@ namespace Lu {
         }
 
         constexpr uint32_t SHADOW_MAX_TOTAL_MESH_DRAWS = 262144u;
+        constexpr uint32_t SHADOW_MAX_TOTAL_ALPHA_MESH_DRAWS = 65536u;
+        constexpr uint32_t SHADOW_MAX_TOTAL_SKELETON_DRAWS = 65536u;
+        constexpr uint32_t SHADOW_MAX_TOTAL_MULTIMESH_DRAWS = 65536u;
 
         // GPU uniform layout mirrored in shader/shadow_common.glsl (32 bytes).
         struct alignas(16) ShadowConfigGpu {
@@ -116,10 +127,35 @@ namespace Lu {
             uint32_t meshCount{0u};
             uint32_t sliceOffset{0u};
             uint32_t sliceCapacity{0u};
+            uint32_t alphaSliceOffset{0u};
+            uint32_t alphaSliceCapacity{0u};
+        };
+
+        struct ShadowSkelCullPush {
+            uint32_t batchIndex{0u};
+            uint32_t viewStart{0u};
+            uint32_t viewCount{0u};
+            uint32_t meshCount{0u};
+            uint32_t sliceOffset{0u};
+            uint32_t sliceCapacity{0u};
+        };
+
+        struct ShadowMMCullPush {
+            uint32_t batchIndex{0u};
+            uint32_t viewStart{0u};
+            uint32_t viewCount{0u};
+            uint32_t multiMeshCount{0u};
+            uint32_t maxPipeSlots{SHADOW_MAX_PIPE_SLOTS};
+            uint32_t slotSliceCapacity{0u};
         };
 
         struct ShadowDrawPush {
             uint32_t viewStart{0u};
+        };
+
+        struct ShadowMMDrawPush {
+            uint32_t viewStart{0u};
+            uint32_t drawOffset{0u};
         };
 
         struct ShadowEmptyVertex {
@@ -160,8 +196,20 @@ namespace Lu {
             VkImageView getAtlasView() const { return shadowAtlas.vkImageView; }
             VkImage getAtlasImage() const { return shadowAtlas.vkImage; }
 
-            // Late buffer binding called from RenderScene::Packages constructor after MeshPackage exists.
-            void bindMeshBuffer(const SlotBuffer<Mesh>& meshBuffer);
+            // Late buffer bindings called from RenderScene::Packages constructor.
+            void bindMeshBuffer(const SlotBuffer<Mesh>& meshBuffer, const TexturePackage& textures);
+            void bindSkeletonBuffers(const SlotBuffer<SkeletonMesh>& skelMeshBuffer,
+                                     const SlotBuffer<SkeletonInstance>& skelBuffer,
+                                     const GeometryPackage<Vertex::Skeleton>& skelGeometry);
+            void bindMultiMeshBuffers(const IBufferResource& mmBuffer,
+                                      const IBufferResource& mmParamsBuffer);
+
+            // Custom MultiMesh shadow vertex shader registration (e.g. grass/tree wind sway).
+            void registerMultiMeshShadowPipeline(uint32_t pipeId,
+                                                 const std::string& shadowVertShader,
+                                                 VkCullModeFlags cullMode);
+            void unregisterMultiMeshShadowPipeline(uint32_t pipeId);
+            void updateDescriptorSetWrites(uint32_t frameIndex);
 
             // ECS light lifecycle registration (returns dense shadowIndex in [0..SHADOW_MAX_LIGHTS-1],
             // or 0xFFFFFFFFu if shadows are disabled / light does not cast shadows / capacity full).
@@ -178,6 +226,9 @@ namespace Lu {
             void execute(uint32_t frameIndex,
                          const GeometryPackage<Vertex::Mesh>& meshGeometry,
                          uint32_t meshBufferSize,
+                         const GeometryPackage<Vertex::Skeleton>& skeletonGeometry,
+                         uint32_t skeletonBufferSize,
+                         uint32_t multiMeshBufferSize,
                          const Command& command);
             void drawDebugOverlay(uint32_t frameIndex, const Command& command);
 
@@ -205,7 +256,7 @@ namespace Lu {
             const GeometryPackage<Vertex::Mesh>& meshGeometry;
             const LodPackage& lod;
 
-            VkFormat resolvedAtlasFormat{VK_FORMAT_D16_UNORM};
+            VkFormat resolvedAtlasFormat{VK_FORMAT_D32_SFLOAT};
             Image shadowAtlas;
             VkImageLayout atlasLayout{VK_IMAGE_LAYOUT_UNDEFINED};
             VkSampler shadowCompareSampler{VK_NULL_HANDLE};
@@ -216,17 +267,47 @@ namespace Lu {
             DualBuffer<glm::mat4> matrixBuffer;
             DualBuffer<ShadowView> viewBuffer;
 
-            // GPU-driven 16-viewport mesh shadow culling & rasterization resources.
+            // 1. Mesh shadow culling & rasterization (opaque + alpha-tested cutout).
             BufferGpu<ShadowMeshDrawItem> meshVisibleItems;
             BufferGpu<VkDrawIndexedIndirectCommand> meshIndirectDraws;
             BufferGpu<uint32_t> meshDrawCounts;
+            BufferGpu<ShadowMeshDrawItem> meshAlphaVisibleItems;
+            BufferGpu<VkDrawIndexedIndirectCommand> meshAlphaIndirectDraws;
+            BufferGpu<uint32_t> meshAlphaDrawCounts;
             DescriptorSet meshCullDescrSet;
             ComputePipeline meshCullPipe;
             DescriptorSet meshDrawDescrSet;
             GraphicsPipeline<Vertex::Mesh> meshDrawPipe;
+            DescriptorSet meshAlphaDrawDescrSet;
+            GraphicsPipeline<Vertex::Mesh> meshAlphaDrawPipe;
             bool meshPipelinesReady{false};
 
-            // Debug PiP overlay pipeline.
+            // 2. Skinned Skeleton shadow culling & rasterization.
+            BufferGpu<ShadowMeshDrawItem> skelVisibleItems;
+            BufferGpu<VkDrawIndexedIndirectCommand> skelIndirectDraws;
+            BufferGpu<uint32_t> skelDrawCounts;
+            DescriptorSet skelCullDescrSet;
+            ComputePipeline skelCullPipe;
+            DescriptorSet skelDrawDescrSet;
+            GraphicsPipeline<Vertex::Skeleton> skelDrawPipe;
+            bool skelPipelinesReady{false};
+
+            // 3. Instanced MultiMesh shadow culling & rasterization (slot 0 = standard, slots 1..7 = custom).
+            BufferGpu<ShadowMeshDrawItem> mmVisibleItems;
+            BufferGpu<VkDrawIndexedIndirectCommand> mmIndirectDraws;
+            BufferGpu<uint32_t> mmDrawCounts;
+            DualBuffer<uint32_t> mmPipeSlotMapBuffer;
+            std::array<uint32_t, MAX_MULTI_MESH_PIPELINES> mmPipeToSlot{};
+            bool mmPipeMapDirty{true};
+            DescriptorSet mmCullDescrSet;
+            ComputePipeline mmCullPipe;
+            DescriptorSet mmDrawDescrSet;
+            std::array<GraphicsPipeline<Vertex::Mesh>, SHADOW_MAX_PIPE_SLOTS> mmDrawPipes{};
+            std::array<bool, SHADOW_MAX_PIPE_SLOTS> mmSlotActive{};
+            uint32_t activeMmSlotCount{1u};
+            bool mmPipelinesReady{false};
+
+            // 4. Debug PiP overlay pipeline.
             DescriptorSet debugDescrSet;
             GraphicsPipeline<ShadowEmptyVertex> debugPipe;
             bool debugPipelineReady{false};

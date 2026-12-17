@@ -22,15 +22,27 @@ Info@LU: DescriptorPool :: created ::
 Info@LU: Swapchain :: created :: 
 Info@LU: Framebuffers :: created :: 
 Info@LU: DepthMaps :: created :: 
-[Shadow2 Sec4] Active preset: 16 Shadow-Casting Point Lights
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerFullGeometry_Cube.063-0_0 (4 LODs: L0=2086t(e=0) L1=1042t(e=0.000995098) L2=522t(e=0.0031125) L3=250t(e=0.00673324))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerFullGeometry_Cube.063-1_1 (4 LODs: L0=980t(e=0) L1=490t(e=0.00440187) L2=244t(e=0.0100607) L3=118t(e=0.0157924))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerFullGeometry_Cube.063-2_2 (4 LODs: L0=462t(e=0) L1=230t(e=0.00259096) L2=115t(e=0.0060729) L3=55t(e=0.0163694))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerFullGeometry_Cube.052-0_3 (4 LODs: L0=328t(e=0) L1=164t(e=0.00431088) L2=82t(e=0.00859974) L3=39t(e=0.0197662))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerFullGeometry_Cube.039-0_5 (4 LODs: L0=448t(e=0) L1=223t(e=0.00391382) L2=112t(e=0.0091999) L3=54t(e=0.016214))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerFullGeometry_Cube.039-2_7 (4 LODs: L0=3124t(e=0) L1=1562t(e=0.00280078) L2=780t(e=0.00742816) L3=371t(e=0.0127688))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerFullGeometry_Cube.020-0_9 (4 LODs: L0=718t(e=0) L1=358t(e=0.00615924) L2=180t(e=0.0110866) L3=86t(e=0.0194885))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerFullGeometry_Plane-0_11 (4 LODs: L0=320t(e=0) L1=160t(e=0.00638302) L2=80t(e=0.0121742) L3=38t(e=0.0280531))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerFullGeometry_Plane-1_12 (4 LODs: L0=966t(e=0) L1=483t(e=0.00371493) L2=242t(e=0.0102825) L3=111t(e=0.0168788))
+Info@LU: ModelLoader :: SkeletonLOD :: Skeleton::AdventurerFullGeometry_Plane-2_13 (4 LODs: L0=400t(e=0) L1=200t(e=0.00226167) L2=72t(e=0.00337423) L3=40t(e=0.00347423))
 
-=== LuEngine ShadowStrategy2 — Section 4 (Point Lights: 1 -> 256) ===
+=== LuEngine ShadowStrategy2 — Section 5 (Full Geometry & Transparency) ===
   WASD + Mouse : Fly camera
-  [1] [2] [3] [4] : Switch 1 / 16 / 64 / 256 shadow-casting point lights
-  [Q]          : Cycle Vogel PCF taps (16 -> 8 -> 4 -> 1)
-  [P]          : Pause / resume animation
-  [D]          : Toggle Shadow Atlas PiP (6x1 horizontal strips)
+  [L]          : Toggle Shadow LODs (ON / OFF)
+  [P]          : Pause / resume character & light animations
+  [1] [2] [3]  : Switch 4 / 8 / 16-tap Vogel-disk PCF
+  [D]          : Cycle Debug Overlay (Off -> Atlas PiP -> Cascade Tint)
 
-FPS | ECS: 0 | Renderer: 841.983
-[Shadow2 Sec4] Preset=16 | ActiveLights=16 | RenderedViews=95 | Atlas=2.5% | Scale=1.00
-FPS | ECS: 232.51 | Renderer: 1197.19
+vkCreateGraphicsPipelines(): pCreateInfos[0] (SPIR-V Interface) [VK_SHADER_STAGE_VERTEX_BIT] has an Output value declared at Location 9 Component 0, but there is no corresponding Input declared in [VK_SHADER_STAGE_FRAGMENT_BIT].
+This is not invalid, but the write to the unused Output is discarded.
+The Output variable is:
+  pointer to Output -> uint32
+FPS | ECS: 230.227 | Renderer: 0.877175
+FPS | ECS: 240.089 | Renderer: 188.261

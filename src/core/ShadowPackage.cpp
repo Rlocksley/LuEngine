@@ -219,7 +219,39 @@ namespace Lu {
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
             , meshDrawCounts(
                 SHADOW_MAX_BATCHES,
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT) {
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            , meshAlphaVisibleItems(
+                config.enabled() ? SHADOW_MAX_TOTAL_ALPHA_MESH_DRAWS : 1u,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+            , meshAlphaIndirectDraws(
+                config.enabled() ? SHADOW_MAX_TOTAL_ALPHA_MESH_DRAWS : 1u,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
+            , meshAlphaDrawCounts(
+                SHADOW_MAX_BATCHES,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            , skelVisibleItems(
+                config.enabled() ? SHADOW_MAX_TOTAL_SKELETON_DRAWS : 1u,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+            , skelIndirectDraws(
+                config.enabled() ? SHADOW_MAX_TOTAL_SKELETON_DRAWS : 1u,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
+            , skelDrawCounts(
+                SHADOW_MAX_BATCHES,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            , mmVisibleItems(
+                config.enabled() ? SHADOW_MAX_TOTAL_MULTIMESH_DRAWS : 1u,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+            , mmIndirectDraws(
+                config.enabled() ? SHADOW_MAX_TOTAL_MULTIMESH_DRAWS : 1u,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
+            , mmDrawCounts(
+                SHADOW_MAX_BATCHES * SHADOW_MAX_PIPE_SLOTS,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            , mmPipeSlotMapBuffer(
+                MAX_MULTI_MESH_PIPELINES,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) {
+            mmPipeToSlot.fill(0u);
+            mmSlotActive.fill(false);
             resolvedAtlasFormat = resolveShadowDepthFormat(config.atlasFormat);
             createSamplers();
 
@@ -331,7 +363,7 @@ namespace Lu {
             debugPipelineReady = true;
         }
 
-        void ShadowPackage::bindMeshBuffer(const SlotBuffer<Mesh>& meshBuffer) {
+        void ShadowPackage::bindMeshBuffer(const SlotBuffer<Mesh>& meshBuffer, const TexturePackage& textures) {
             if (!config.enabled() || meshPipelinesReady) return;
 
             meshCullDescrSet
@@ -343,6 +375,9 @@ namespace Lu {
                 .addStorageBuffer(5, meshIndirectDraws, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(6, meshDrawCounts, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addUniformBuffer(7, lod.getConfigBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(8, meshAlphaVisibleItems, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(9, meshAlphaIndirectDraws, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(10, meshAlphaDrawCounts, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ShadowCullPush))
                 .build();
 
@@ -362,8 +397,10 @@ namespace Lu {
                 .addPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowDrawPush))
                 .build();
 
-            // Negative rasterizer depth bias for Reverse-Z (matching WickedEngine RSTYPE_SHADOW).
             const bool isD16 = (resolvedAtlasFormat == VK_FORMAT_D16_UNORM);
+            const float biasConst = isD16 ? -1.0f : -1.5f;
+            const float biasSlope = isD16 ? -4.0f : -2.5f;
+
             meshDrawPipe.create(
                 meshDrawDescrSet.getVkPipelineLayout(),
                 true /*depthVertexMode*/,
@@ -380,11 +417,222 @@ namespace Lu {
                     .dynamicViewportCount = true,
                     .depthClampEnable = true,
                     .depthBiasEnable = true,
+                    .depthBiasConstantFactor = biasConst,
+                    .depthBiasSlopeFactor = biasSlope
+                }
+            );
+
+            // Alpha-tested two-sided cutout mesh shadow pipeline.
+            meshAlphaDrawDescrSet
+                .addStorageBuffer(0, viewBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(1, transforms.getTransformBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(2, meshBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(3, meshAlphaVisibleItems, VK_SHADER_STAGE_VERTEX_BIT)
+                .addTextureArray(4, textures.getTextureArray(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowDrawPush))
+                .build();
+
+            meshAlphaDrawPipe.create(
+                meshAlphaDrawDescrSet.getVkPipelineLayout(),
+                false /*full vertex attrs for UV/color*/,
+                InternalGraphicsPipelineConfig{
+                    .vertexShader = "shader/shadow_mesh_alphatest.vert.spv",
+                    .fragmentShader = "shader/shadow_mesh_alphatest.frag.spv",
+                    .cullMode = VK_CULL_MODE_NONE,
+                    .frontFace = VK_FRONT_FACE_CLOCKWISE,
+                    .sampleCount = VK_SAMPLE_COUNT_1_BIT,
+                    .depthTestEnable = true,
+                    .depthWriteEnable = true,
+                    .depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL,
+                    .hasColorAttachments = false,
+                    .depthAttachmentFormat = resolvedAtlasFormat,
+                    .dynamicViewportCount = true,
+                    .depthClampEnable = true,
+                    .depthBiasEnable = true,
+                    .depthBiasConstantFactor = biasConst,
+                    .depthBiasSlopeFactor = biasSlope
+                }
+            );
+
+            meshPipelinesReady = true;
+        }
+
+        void ShadowPackage::bindSkeletonBuffers(const SlotBuffer<SkeletonMesh>& skelMeshBuffer,
+                                                const SlotBuffer<SkeletonInstance>& skelBuffer,
+                                                const GeometryPackage<Vertex::Skeleton>& skelGeometry) {
+            if (!config.enabled() || skelPipelinesReady) return;
+
+            skelCullDescrSet
+                .addStorageBuffer(0, viewBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(1, transforms.getTransformBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(2, skelGeometry.getGeometryInfoBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(3, skelMeshBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(4, skelBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(5, skelVisibleItems, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(6, skelIndirectDraws, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(7, skelDrawCounts, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addUniformBuffer(8, lod.getConfigBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ShadowSkelCullPush))
+                .build();
+
+            skelCullPipe.create(
+                skelCullDescrSet.getVkPipelineLayout(),
+                ComputePipelineConfig{
+                    .name = "shadow_cull_skeleton",
+                    .computeShader = "shader/shadow_cull_skeleton.comp.spv"
+                }
+            );
+
+            skelDrawDescrSet
+                .addStorageBuffer(0, viewBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(1, transforms.getTransformBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(2, skelMeshBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(3, skelBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(4, skelVisibleItems, VK_SHADER_STAGE_VERTEX_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowDrawPush))
+                .build();
+
+            const bool isD16 = (resolvedAtlasFormat == VK_FORMAT_D16_UNORM);
+            skelDrawPipe.create(
+                skelDrawDescrSet.getVkPipelineLayout(),
+                true /*depthVertexMode*/,
+                InternalGraphicsPipelineConfig{
+                    .vertexShader = "shader/shadow_skeleton.vert.spv",
+                    .cullMode = VK_CULL_MODE_BACK_BIT,
+                    .frontFace = VK_FRONT_FACE_CLOCKWISE,
+                    .sampleCount = VK_SAMPLE_COUNT_1_BIT,
+                    .depthTestEnable = true,
+                    .depthWriteEnable = true,
+                    .depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL,
+                    .hasColorAttachments = false,
+                    .depthAttachmentFormat = resolvedAtlasFormat,
+                    .dynamicViewportCount = true,
+                    .depthClampEnable = true,
+                    .depthBiasEnable = true,
                     .depthBiasConstantFactor = isD16 ? -1.0f : -1.5f,
                     .depthBiasSlopeFactor = isD16 ? -4.0f : -2.5f
                 }
             );
-            meshPipelinesReady = true;
+            skelPipelinesReady = true;
+        }
+
+        void ShadowPackage::bindMultiMeshBuffers(const IBufferResource& mmBuffer,
+                                                 const IBufferResource& mmParamsBuffer) {
+            if (!config.enabled() || mmPipelinesReady) return;
+
+            mmCullDescrSet
+                .addStorageBuffer(0, viewBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(1, transforms.getTransformBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(2, meshGeometry.getGeometryInfoBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(3, mmBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(4, mmPipeSlotMapBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(5, mmVisibleItems, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(6, mmIndirectDraws, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(7, mmDrawCounts, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addUniformBuffer(8, lod.getConfigBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ShadowMMCullPush))
+                .build();
+
+            mmCullPipe.create(
+                mmCullDescrSet.getVkPipelineLayout(),
+                ComputePipelineConfig{
+                    .name = "shadow_cull_multimesh",
+                    .computeShader = "shader/shadow_cull_multimesh.comp.spv"
+                }
+            );
+
+            mmDrawDescrSet
+                .addStorageBuffer(0, viewBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(1, transforms.getTransformBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(2, mmBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(3, mmParamsBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(4, mmVisibleItems, VK_SHADER_STAGE_VERTEX_BIT)
+                .addUniformBuffer(5, camera.getCameraBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowMMDrawPush))
+                .build();
+
+            const bool isD16 = (resolvedAtlasFormat == VK_FORMAT_D16_UNORM);
+            mmDrawPipes[0].create(
+                mmDrawDescrSet.getVkPipelineLayout(),
+                false /*full vertex attrs for UV/foliage*/,
+                InternalGraphicsPipelineConfig{
+                    .vertexShader = "shader/shadow_multimesh.vert.spv",
+                    .cullMode = VK_CULL_MODE_BACK_BIT,
+                    .frontFace = VK_FRONT_FACE_CLOCKWISE,
+                    .sampleCount = VK_SAMPLE_COUNT_1_BIT,
+                    .depthTestEnable = true,
+                    .depthWriteEnable = true,
+                    .depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL,
+                    .hasColorAttachments = false,
+                    .depthAttachmentFormat = resolvedAtlasFormat,
+                    .dynamicViewportCount = true,
+                    .depthClampEnable = true,
+                    .depthBiasEnable = true,
+                    .depthBiasConstantFactor = isD16 ? -1.0f : -1.5f,
+                    .depthBiasSlopeFactor = isD16 ? -4.0f : -2.5f
+                }
+            );
+            mmSlotActive[0] = true;
+            activeMmSlotCount = 1u;
+            mmPipelinesReady = true;
+        }
+
+        void ShadowPackage::registerMultiMeshShadowPipeline(uint32_t pipeId,
+                                                            const std::string& shadowVertShader,
+                                                            VkCullModeFlags cullMode) {
+            if (!config.enabled() || !mmPipelinesReady || pipeId >= MAX_MULTI_MESH_PIPELINES) return;
+            uint32_t slot = 0u;
+            for (uint32_t s = 1u; s < SHADOW_MAX_PIPE_SLOTS; ++s) {
+                if (!mmSlotActive[s]) {
+                    slot = s;
+                    break;
+                }
+            }
+            if (slot == 0u) return;
+
+            const std::string vertPath = shadowVertShader.empty()
+                ? "shader/shadow_multimesh.vert.spv"
+                : shadowVertShader;
+            const bool isD16 = (resolvedAtlasFormat == VK_FORMAT_D16_UNORM);
+            mmDrawPipes[slot].create(
+                mmDrawDescrSet.getVkPipelineLayout(),
+                false,
+                InternalGraphicsPipelineConfig{
+                    .vertexShader = vertPath,
+                    .cullMode = cullMode,
+                    .frontFace = VK_FRONT_FACE_CLOCKWISE,
+                    .sampleCount = VK_SAMPLE_COUNT_1_BIT,
+                    .depthTestEnable = true,
+                    .depthWriteEnable = true,
+                    .depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL,
+                    .hasColorAttachments = false,
+                    .depthAttachmentFormat = resolvedAtlasFormat,
+                    .dynamicViewportCount = true,
+                    .depthClampEnable = true,
+                    .depthBiasEnable = true,
+                    .depthBiasConstantFactor = isD16 ? -1.0f : -1.5f,
+                    .depthBiasSlopeFactor = isD16 ? -4.0f : -2.5f
+                }
+            );
+            mmSlotActive[slot] = true;
+            mmPipeToSlot[pipeId] = slot;
+            activeMmSlotCount = std::max(activeMmSlotCount, slot + 1u);
+            mmPipeMapDirty = true;
+        }
+
+        void ShadowPackage::unregisterMultiMeshShadowPipeline(uint32_t pipeId) {
+            if (pipeId >= MAX_MULTI_MESH_PIPELINES) return;
+            const uint32_t slot = mmPipeToSlot[pipeId];
+            if (slot > 0u && slot < SHADOW_MAX_PIPE_SLOTS) {
+                mmPipeToSlot[pipeId] = 0u;
+                mmPipeMapDirty = true;
+            }
+        }
+
+        void ShadowPackage::updateDescriptorSetWrites(uint32_t frameIndex) {
+            if (meshPipelinesReady) {
+                meshAlphaDrawDescrSet.updateDescriptorSetWrites(frameIndex);
+            }
         }
 
         void ShadowPackage::transitionAtlas(VkCommandBuffer cb,
@@ -496,7 +744,11 @@ namespace Lu {
                 if (cpuBatches.size() >= SHADOW_MAX_BATCHES) return;
                 cpuBatches.push_back(ShadowBatch{static_cast<uint32_t>(cpuViews.size()), 0u});
             }
-            cpuViews.push_back(view);
+            ShadowView v = view;
+            if (!GetShadowLodEnabled()) {
+                v.flags |= (1u << 2u); // SHADOW_VIEW_FLAG_DISABLE_LOD
+            }
+            cpuViews.push_back(v);
             cpuBatches.back().viewCount++;
         }
 
@@ -953,11 +1205,21 @@ namespace Lu {
                 viewBuffer.push_range_back(frameIndex, cpuViews);
                 viewBuffer.copyToGpu(frameIndex, command);
             }
+
+            if (mmPipelinesReady && mmPipeMapDirty) {
+                mmPipeSlotMapBuffer.clearCpu(frameIndex);
+                std::vector<uint32_t> mapVec(mmPipeToSlot.begin(), mmPipeToSlot.end());
+                mmPipeSlotMapBuffer.push_range_back(frameIndex, mapVec);
+                mmPipeSlotMapBuffer.copyToGpu(frameIndex, command);
+            }
         }
 
         void ShadowPackage::execute(uint32_t frameIndex,
                                     const GeometryPackage<Vertex::Mesh>& inMeshGeometry,
                                     uint32_t meshBufferSize,
+                                    const GeometryPackage<Vertex::Skeleton>& inSkeletonGeometry,
+                                    uint32_t skeletonBufferSize,
+                                    uint32_t multiMeshBufferSize,
                                     const Command& command) {
             VkCommandBuffer cb = command.vkCommandBuffer;
 
@@ -1016,15 +1278,20 @@ namespace Lu {
 
             const uint32_t batchCount = static_cast<uint32_t>(cpuBatches.size());
             const uint32_t sliceCapacity = SHADOW_MAX_TOTAL_MESH_DRAWS / std::max(batchCount, 1u);
+            const uint32_t alphaSliceCapacity = SHADOW_MAX_TOTAL_ALPHA_MESH_DRAWS / std::max(batchCount, 1u);
+            const uint32_t skelSliceCapacity = SHADOW_MAX_TOTAL_SKELETON_DRAWS / std::max(batchCount, 1u);
+            const uint32_t mmSlotCapacity = SHADOW_MAX_TOTAL_MULTIMESH_DRAWS / std::max(batchCount * SHADOW_MAX_PIPE_SLOTS, 1u);
 
-            // 1. Zero out per-batch draw counts.
-            vkCmdFillBuffer(
-                cb,
-                meshDrawCounts.getVkBuffer(frameIndex),
-                0,
-                static_cast<VkDeviceSize>(batchCount) * sizeof(uint32_t),
-                0u
-            );
+            // 1. Zero out per-batch draw counts for all active geometry domains.
+            vkCmdFillBuffer(cb, meshDrawCounts.getVkBuffer(frameIndex), 0, static_cast<VkDeviceSize>(batchCount) * sizeof(uint32_t), 0u);
+            vkCmdFillBuffer(cb, meshAlphaDrawCounts.getVkBuffer(frameIndex), 0, static_cast<VkDeviceSize>(batchCount) * sizeof(uint32_t), 0u);
+            if (skelPipelinesReady && skeletonBufferSize > 0u) {
+                vkCmdFillBuffer(cb, skelDrawCounts.getVkBuffer(frameIndex), 0, static_cast<VkDeviceSize>(batchCount) * sizeof(uint32_t), 0u);
+            }
+            if (mmPipelinesReady && multiMeshBufferSize > 0u) {
+                vkCmdFillBuffer(cb, mmDrawCounts.getVkBuffer(frameIndex), 0,
+                                static_cast<VkDeviceSize>(batchCount * SHADOW_MAX_PIPE_SLOTS) * sizeof(uint32_t), 0u);
+            }
 
             {
                 VkMemoryBarrier fillBarrier{};
@@ -1039,7 +1306,7 @@ namespace Lu {
                 );
             }
 
-            // 2. GPU-driven shadow culling across all batches.
+            // 2A. GPU-driven Mesh shadow culling (opaque + alpha-tested + Shadow LOD).
             if (meshBufferSize > 0u) {
                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, meshCullPipe.getVkPipeline());
                 const VkDescriptorSet cullDs = meshCullDescrSet.getVkDescriptorSet(frameIndex);
@@ -1055,7 +1322,53 @@ namespace Lu {
                     pc.meshCount = meshBufferSize;
                     pc.sliceOffset = b * sliceCapacity;
                     pc.sliceCapacity = sliceCapacity;
+                    pc.alphaSliceOffset = b * alphaSliceCapacity;
+                    pc.alphaSliceCapacity = alphaSliceCapacity;
                     vkCmdPushConstants(cb, meshCullDescrSet.getVkPipelineLayout(),
+                                       VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+                    vkCmdDispatch(cb, groups, 1u, 1u);
+                }
+            }
+
+            // 2B. GPU-driven Skeleton shadow culling.
+            if (skelPipelinesReady && skeletonBufferSize > 0u) {
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, skelCullPipe.getVkPipeline());
+                const VkDescriptorSet cullDs = skelCullDescrSet.getVkDescriptorSet(frameIndex);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                        skelCullDescrSet.getVkPipelineLayout(), 0, 1, &cullDs, 0, nullptr);
+                const uint32_t groups = (skeletonBufferSize + 255u) / 256u;
+
+                for (uint32_t b = 0u; b < batchCount; ++b) {
+                    ShadowSkelCullPush pc{};
+                    pc.batchIndex = b;
+                    pc.viewStart = cpuBatches[b].viewStart;
+                    pc.viewCount = cpuBatches[b].viewCount;
+                    pc.meshCount = skeletonBufferSize;
+                    pc.sliceOffset = b * skelSliceCapacity;
+                    pc.sliceCapacity = skelSliceCapacity;
+                    vkCmdPushConstants(cb, skelCullDescrSet.getVkPipelineLayout(),
+                                       VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+                    vkCmdDispatch(cb, groups, 1u, 1u);
+                }
+            }
+
+            // 2C. GPU-driven MultiMesh shadow culling (standard + custom foliage/wind slots).
+            if (mmPipelinesReady && multiMeshBufferSize > 0u) {
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, mmCullPipe.getVkPipeline());
+                const VkDescriptorSet cullDs = mmCullDescrSet.getVkDescriptorSet(frameIndex);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                        mmCullDescrSet.getVkPipelineLayout(), 0, 1, &cullDs, 0, nullptr);
+                const uint32_t groups = (multiMeshBufferSize + 255u) / 256u;
+
+                for (uint32_t b = 0u; b < batchCount; ++b) {
+                    ShadowMMCullPush pc{};
+                    pc.batchIndex = b;
+                    pc.viewStart = cpuBatches[b].viewStart;
+                    pc.viewCount = cpuBatches[b].viewCount;
+                    pc.multiMeshCount = multiMeshBufferSize;
+                    pc.maxPipeSlots = SHADOW_MAX_PIPE_SLOTS;
+                    pc.slotSliceCapacity = mmSlotCapacity;
+                    vkCmdPushConstants(cb, mmCullDescrSet.getVkPipelineLayout(),
                                        VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
                     vkCmdDispatch(cb, groups, 1u, 1u);
                 }
@@ -1106,54 +1419,122 @@ namespace Lu {
 
             vkCmdBeginRendering(cb, &renderingInfo);
 
-            if (meshBufferSize > 0u) {
-                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshDrawPipe.getVkPipeline());
-                const VkDescriptorSet drawDs = meshDrawDescrSet.getVkDescriptorSet(frameIndex);
-                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                        meshDrawDescrSet.getVkPipelineLayout(), 0, 1, &drawDs, 0, nullptr);
-                const VkBuffer vb = inMeshGeometry.getVertexBuffer();
-                const VkBuffer ib = inMeshGeometry.getIndexBuffer();
-                const VkDeviceSize vbOffset = 0;
-                vkCmdBindVertexBuffers(cb, 0, 1, &vb, &vbOffset);
-                vkCmdBindIndexBuffer(cb, ib, 0, VK_INDEX_TYPE_UINT32);
+            const VkBuffer meshVb = inMeshGeometry.getVertexBuffer();
+            const VkBuffer meshIb = inMeshGeometry.getIndexBuffer();
+            const VkDeviceSize vbOffset = 0;
 
-                for (uint32_t b = 0u; b < batchCount; ++b) {
-                    const uint32_t vStart = cpuBatches[b].viewStart;
-                    const uint32_t vCount = cpuBatches[b].viewCount;
+            for (uint32_t b = 0u; b < batchCount; ++b) {
+                const uint32_t vStart = cpuBatches[b].viewStart;
+                const uint32_t vCount = cpuBatches[b].viewCount;
 
-                    std::array<VkViewport, SHADOW_MAX_VIEWS_PER_BATCH> viewports{};
-                    std::array<VkRect2D, SHADOW_MAX_VIEWS_PER_BATCH> scissors{};
-                    for (uint32_t v = 0u; v < vCount; ++v) {
-                        const glm::vec4& r = cpuViews[vStart + v].viewportRect;
-                        viewports[v].x = r.x;
-                        viewports[v].y = r.y;
-                        viewports[v].width = r.z;
-                        viewports[v].height = r.w;
-                        viewports[v].minDepth = 0.0f;
-                        viewports[v].maxDepth = 1.0f;
+                std::array<VkViewport, SHADOW_MAX_VIEWS_PER_BATCH> viewports{};
+                std::array<VkRect2D, SHADOW_MAX_VIEWS_PER_BATCH> scissors{};
+                for (uint32_t v = 0u; v < vCount; ++v) {
+                    const glm::vec4& r = cpuViews[vStart + v].viewportRect;
+                    viewports[v].x = r.x;
+                    viewports[v].y = r.y;
+                    viewports[v].width = r.z;
+                    viewports[v].height = r.w;
+                    viewports[v].minDepth = 0.0f;
+                    viewports[v].maxDepth = 1.0f;
 
-                        scissors[v].offset = {static_cast<int32_t>(r.x), static_cast<int32_t>(r.y)};
-                        scissors[v].extent = {static_cast<uint32_t>(r.z), static_cast<uint32_t>(r.w)};
-                    }
+                    scissors[v].offset = {static_cast<int32_t>(r.x), static_cast<int32_t>(r.y)};
+                    scissors[v].extent = {static_cast<uint32_t>(r.z), static_cast<uint32_t>(r.w)};
+                }
 
-                    vkCmdSetViewportWithCount(cb, vCount, viewports.data());
-                    vkCmdSetScissorWithCount(cb, vCount, scissors.data());
+                vkCmdSetViewportWithCount(cb, vCount, viewports.data());
+                vkCmdSetScissorWithCount(cb, vCount, scissors.data());
 
-                    ShadowDrawPush drawPc{vStart};
+                const ShadowDrawPush drawPc{vStart};
+                const VkDeviceSize countOffset = static_cast<VkDeviceSize>(b) * sizeof(uint32_t);
+
+                // 3A. Opaque & Alpha-Tested Static/Dynamic Meshes
+                if (meshBufferSize > 0u) {
+                    vkCmdBindVertexBuffers(cb, 0, 1, &meshVb, &vbOffset);
+                    vkCmdBindIndexBuffer(cb, meshIb, 0, VK_INDEX_TYPE_UINT32);
+
+                    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshDrawPipe.getVkPipeline());
+                    const VkDescriptorSet drawDs = meshDrawDescrSet.getVkDescriptorSet(frameIndex);
+                    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                            meshDrawDescrSet.getVkPipelineLayout(), 0, 1, &drawDs, 0, nullptr);
                     vkCmdPushConstants(cb, meshDrawDescrSet.getVkPipelineLayout(),
                                        VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(drawPc), &drawPc);
-
-                    const VkDeviceSize indirectOffset =
-                        static_cast<VkDeviceSize>(b * sliceCapacity) * sizeof(VkDrawIndexedIndirectCommand);
-                    const VkDeviceSize countOffset = static_cast<VkDeviceSize>(b) * sizeof(uint32_t);
-
                     vkCmdDrawIndexedIndirectCount(
                         cb,
                         meshIndirectDraws.getVkBuffer(frameIndex),
-                        indirectOffset,
+                        static_cast<VkDeviceSize>(b * sliceCapacity) * sizeof(VkDrawIndexedIndirectCommand),
                         meshDrawCounts.getVkBuffer(frameIndex),
                         countOffset,
                         sliceCapacity,
+                        sizeof(VkDrawIndexedIndirectCommand)
+                    );
+
+                    // Alpha-tested two-sided cutouts
+                    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshAlphaDrawPipe.getVkPipeline());
+                    const VkDescriptorSet alphaDs = meshAlphaDrawDescrSet.getVkDescriptorSet(frameIndex);
+                    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                            meshAlphaDrawDescrSet.getVkPipelineLayout(), 0, 1, &alphaDs, 0, nullptr);
+                    vkCmdPushConstants(cb, meshAlphaDrawDescrSet.getVkPipelineLayout(),
+                                       VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(drawPc), &drawPc);
+                    vkCmdDrawIndexedIndirectCount(
+                        cb,
+                        meshAlphaIndirectDraws.getVkBuffer(frameIndex),
+                        static_cast<VkDeviceSize>(b * alphaSliceCapacity) * sizeof(VkDrawIndexedIndirectCommand),
+                        meshAlphaDrawCounts.getVkBuffer(frameIndex),
+                        countOffset,
+                        alphaSliceCapacity,
+                        sizeof(VkDrawIndexedIndirectCommand)
+                    );
+                }
+
+                // 3B. Instanced MultiMeshes (slot 0 = standard, slots 1..N = foliage/wind custom shaders)
+                if (mmPipelinesReady && multiMeshBufferSize > 0u) {
+                    vkCmdBindVertexBuffers(cb, 0, 1, &meshVb, &vbOffset);
+                    vkCmdBindIndexBuffer(cb, meshIb, 0, VK_INDEX_TYPE_UINT32);
+                    const VkDescriptorSet mmDs = mmDrawDescrSet.getVkDescriptorSet(frameIndex);
+                    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                            mmDrawDescrSet.getVkPipelineLayout(), 0, 1, &mmDs, 0, nullptr);
+
+                    for (uint32_t s = 0u; s < activeMmSlotCount; ++s) {
+                        if (!mmSlotActive[s]) continue;
+                        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, mmDrawPipes[s].getVkPipeline());
+                        const uint32_t countIdx = b * SHADOW_MAX_PIPE_SLOTS + s;
+                        const uint32_t drawOffset = countIdx * mmSlotCapacity;
+                        const ShadowMMDrawPush mmPc{vStart, drawOffset};
+                        vkCmdPushConstants(cb, mmDrawDescrSet.getVkPipelineLayout(),
+                                           VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(mmPc), &mmPc);
+                        vkCmdDrawIndexedIndirectCount(
+                            cb,
+                            mmIndirectDraws.getVkBuffer(frameIndex),
+                            static_cast<VkDeviceSize>(drawOffset) * sizeof(VkDrawIndexedIndirectCommand),
+                            mmDrawCounts.getVkBuffer(frameIndex),
+                            static_cast<VkDeviceSize>(countIdx) * sizeof(uint32_t),
+                            mmSlotCapacity,
+                            sizeof(VkDrawIndexedIndirectCommand)
+                        );
+                    }
+                }
+
+                // 3C. Skinned Skeleton Characters
+                if (skelPipelinesReady && skeletonBufferSize > 0u) {
+                    const VkBuffer skelVb = inSkeletonGeometry.getVertexBuffer();
+                    const VkBuffer skelIb = inSkeletonGeometry.getIndexBuffer();
+                    vkCmdBindVertexBuffers(cb, 0, 1, &skelVb, &vbOffset);
+                    vkCmdBindIndexBuffer(cb, skelIb, 0, VK_INDEX_TYPE_UINT32);
+
+                    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, skelDrawPipe.getVkPipeline());
+                    const VkDescriptorSet skelDs = skelDrawDescrSet.getVkDescriptorSet(frameIndex);
+                    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                            skelDrawDescrSet.getVkPipelineLayout(), 0, 1, &skelDs, 0, nullptr);
+                    vkCmdPushConstants(cb, skelDrawDescrSet.getVkPipelineLayout(),
+                                       VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(drawPc), &drawPc);
+                    vkCmdDrawIndexedIndirectCount(
+                        cb,
+                        skelIndirectDraws.getVkBuffer(frameIndex),
+                        static_cast<VkDeviceSize>(b * skelSliceCapacity) * sizeof(VkDrawIndexedIndirectCommand),
+                        skelDrawCounts.getVkBuffer(frameIndex),
+                        countOffset,
+                        skelSliceCapacity,
                         sizeof(VkDrawIndexedIndirectCommand)
                     );
                 }
