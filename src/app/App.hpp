@@ -26,6 +26,7 @@
 #include "modul/Camera2DModule.hpp"
 #include "modul/Text2DModule.hpp"
 #include "modul/Mesh2DModule.hpp"
+#include "modul/WorldUIModule.hpp"
 #include "modul/EcsRequestPhaseModule.hpp"
 #include "modul/TransformModule.hpp"
 #include "modul/Transform2DModule.hpp"
@@ -105,6 +106,7 @@ namespace Lu{
             targetWorld.import<Module::Camera2D>();
             targetWorld.import<Module::Text2D>();
             targetWorld.import<Module::Mesh2D>();
+            targetWorld.import<Module::WorldUI>();
             targetWorld.import<Module::ClickBox2D>();
             targetWorld.import<Module::UIModule>();
         }
