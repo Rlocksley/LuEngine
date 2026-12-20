@@ -2,9 +2,30 @@
 #include "TextLayout.hpp"
 
 #include <algorithm>
+#include <array>
 
 namespace Lu {
     namespace Core {
+
+        namespace {
+            struct SpriteCullPushConstants {
+                uint32_t spriteCapacity;
+                uint32_t passACapacity;
+                uint32_t passBCapacity;
+            };
+
+            void recordWorldUIBarrier(VkCommandBuffer cmdBuf,
+                                      VkPipelineStageFlags srcStage,
+                                      VkPipelineStageFlags dstStage,
+                                      VkAccessFlags srcAccess,
+                                      VkAccessFlags dstAccess) {
+                VkMemoryBarrier barrier{};
+                barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                barrier.srcAccessMask = srcAccess;
+                barrier.dstAccessMask = dstAccess;
+                vkCmdPipelineBarrier(cmdBuf, srcStage, dstStage, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+            }
+        }
 
         WorldUIPackage::WorldUIPackage(CameraPackage& cameraPkg,
                                        TransformPackage& transformPkg,
@@ -25,10 +46,82 @@ namespace Lu {
               glyphIndirectPassB(MAX_WORLD_TEXT_GLYPHS, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
               glyphDrawCounts(2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
         {
-            (void)camera;
-            (void)transforms;
-            (void)textures;
-            (void)descriptorWritesDirty;
+            // Zero sprite & glyph buffers so untouched slots have flags == 0 (invalid).
+            Command initCmd;
+            initCmd.begin();
+            for (uint32_t fi = 0; fi < MAX_FRAMES_IN_FLIGHT; ++fi) {
+                vkCmdFillBuffer(initCmd.vkCommandBuffer, spriteBuffer.getVkBuffer(fi), 0, VK_WHOLE_SIZE, 0);
+                vkCmdFillBuffer(initCmd.vkCommandBuffer, glyphBuffer.getVkBuffer(fi), 0, VK_WHOLE_SIZE, 0);
+            }
+            recordWorldUIBarrier(
+                initCmd.vkCommandBuffer,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
+            );
+            initCmd.end();
+            initCmd.submit();
+            initCmd.waitForFence();
+            initCmd.resetFence();
+
+            // 1. Sprite transfer compute pipeline
+            spriteTransferDescrSet
+                .addStorageBuffer(0, spriteInstanceBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(1, spriteBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t))
+                .build();
+
+            spriteTransferPipe.create(
+                spriteTransferDescrSet.getVkPipelineLayout(),
+                ComputePipelineConfig{
+                    .name = "world_ui_sprite_transfer",
+                    .computeShader = "shader/world_ui_sprite_transfer.comp.spv"
+                }
+            );
+
+            // 2. Sprite cull compute pipeline
+            spriteCullDescrSet
+                .addUniformBuffer(0, camera.getCameraBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(1, transforms.getTransformBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(2, spriteBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(3, spriteIndirectPassA, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(4, spriteIndirectPassB, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(5, spriteDrawCounts, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SpriteCullPushConstants))
+                .build();
+
+            spriteCullPipe.create(
+                spriteCullDescrSet.getVkPipelineLayout(),
+                ComputePipelineConfig{
+                    .name = "world_ui_sprite_cull",
+                    .computeShader = "shader/world_ui_sprite_cull.comp.spv"
+                }
+            );
+
+            // 3. Sprite billboard/SDF graphics pipeline (vertexless quad, premultiplied alpha)
+            spriteRenderDescrSet
+                .addUniformBuffer(0, camera.getCameraBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(1, transforms.getTransformBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
+                .addStorageBuffer(2, spriteBuffer, VK_SHADER_STAGE_VERTEX_BIT)
+                .addTextureArray(3, textures.getTextureArray(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                .build();
+
+            InternalGraphicsPipelineConfig spriteCfg{};
+            spriteCfg.vertexShader = "shader/world_ui_sprite.vert.spv";
+            spriteCfg.fragmentShader = "shader/world_ui_sprite.frag.spv";
+            spriteCfg.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            spriteCfg.cullMode = VK_CULL_MODE_NONE;
+            spriteCfg.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+            spriteCfg.depthTestEnable = false;
+            spriteCfg.depthWriteEnable = false;
+            spriteCfg.depthAttachmentFormat = depthVkFormat;
+            spriteCfg.blendEnable = true;
+            spriteCfg.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            spriteCfg.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            spriteCfg.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            spriteCfg.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            spritePipe.create(spriteRenderDescrSet.getVkPipelineLayout(), false, spriteCfg);
         }
 
         void WorldUIPackage::upsertWorldSprite(const EntityId entity,
@@ -164,7 +257,6 @@ namespace Lu {
                 anchor.visible
             );
 
-            // Lay out glyphs using FontData metrics (Section 3 refines full multi-line wrap + pill backdrop)
             float penX = 0.0f;
             float penY = 0.0f;
             const float lineAdvance = fontData.lineHeight * scale * text.lineSpacing;
@@ -231,7 +323,6 @@ namespace Lu {
                 dirtyGlyphs.mark(gid);
             }
 
-            // Apply pivot shift so the whole text block rotates/anchors around text.pivot
             if (hasBounds) {
                 const glm::vec2 size = localMax - localMin;
                 const glm::vec2 shift = -(localMin + size * text.pivot);
@@ -289,23 +380,114 @@ namespace Lu {
             }
         }
 
-        void WorldUIPackage::transfer(uint32_t /*frameIndex*/, const Command& /*cmd*/) {
-            // Section 2 & 3 will dispatch world_ui_sprite_transfer.comp & world_ui_text_transfer.comp
+        void WorldUIPackage::transfer(uint32_t frameIndex, const Command& cmd) {
+            if (spriteInstanceCount == 0u) {
+                return;
+            }
+            vkCmdBindPipeline(cmd.vkCommandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, spriteTransferPipe.getVkPipeline());
+            vkCmdBindDescriptorSets(
+                cmd.vkCommandBuffer,
+                VK_PIPELINE_BIND_POINT_COMPUTE,
+                spriteTransferDescrSet.getVkPipelineLayout(),
+                0, 1,
+                &spriteTransferDescrSet.getVkDescriptorSet(frameIndex),
+                0, nullptr
+            );
+            vkCmdPushConstants(
+                cmd.vkCommandBuffer,
+                spriteTransferDescrSet.getVkPipelineLayout(),
+                VK_SHADER_STAGE_COMPUTE_BIT,
+                0, sizeof(uint32_t),
+                &spriteInstanceCount
+            );
+            const uint32_t groups = (spriteInstanceCount + 255u) / 256u;
+            vkCmdDispatch(cmd.vkCommandBuffer, groups, 1u, 1u);
         }
 
-        void WorldUIPackage::cull(uint32_t /*frameIndex*/, const Command& /*cmd*/) {
-            // Section 2 & 3 will dispatch world_ui_sprite_cull.comp & world_ui_text_cull.comp
+        void WorldUIPackage::cull(uint32_t frameIndex, const Command& cmd) {
+            if (sprites.empty()) {
+                return;
+            }
+
+            // Reset draw counts [countA, countB] to 0
+            vkCmdFillBuffer(cmd.vkCommandBuffer, spriteDrawCounts.getVkBuffer(frameIndex), 0, sizeof(uint32_t) * 2, 0);
+            recordWorldUIBarrier(
+                cmd.vkCommandBuffer,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
+            );
+
+            const uint32_t cap = static_cast<uint32_t>(std::min<size_t>(sprites.size(), MAX_WORLD_SPRITES));
+            const SpriteCullPushConstants pc{cap, MAX_WORLD_SPRITES, MAX_WORLD_SPRITES};
+
+            vkCmdBindPipeline(cmd.vkCommandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, spriteCullPipe.getVkPipeline());
+            vkCmdBindDescriptorSets(
+                cmd.vkCommandBuffer,
+                VK_PIPELINE_BIND_POINT_COMPUTE,
+                spriteCullDescrSet.getVkPipelineLayout(),
+                0, 1,
+                &spriteCullDescrSet.getVkDescriptorSet(frameIndex),
+                0, nullptr
+            );
+            vkCmdPushConstants(
+                cmd.vkCommandBuffer,
+                spriteCullDescrSet.getVkPipelineLayout(),
+                VK_SHADER_STAGE_COMPUTE_BIT,
+                0, sizeof(SpriteCullPushConstants),
+                &pc
+            );
+            const uint32_t groups = (cap + 255u) / 256u;
+            vkCmdDispatch(cmd.vkCommandBuffer, groups, 1u, 1u);
         }
 
-        void WorldUIPackage::drawDepthTested(uint32_t /*frameIndex*/, const Command& /*cmd*/) {
-            // Section 2, 3 & 4 will record Pass A (DepthTested / DepthTestedXRay) indirect draws
+        void WorldUIPackage::drawDepthTested(uint32_t frameIndex, const Command& cmd) {
+            if (activeSpriteCount == 0u) {
+                return;
+            }
+            vkCmdBindPipeline(cmd.vkCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, spritePipe.getVkPipeline());
+            vkCmdBindDescriptorSets(
+                cmd.vkCommandBuffer,
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                spriteRenderDescrSet.getVkPipelineLayout(),
+                0, 1,
+                &spriteRenderDescrSet.getVkDescriptorSet(frameIndex),
+                0, nullptr
+            );
+            vkCmdDrawIndirectCount(
+                cmd.vkCommandBuffer,
+                spriteIndirectPassA.getVkBuffer(frameIndex), 0,
+                spriteDrawCounts.getVkBuffer(frameIndex), 0,
+                MAX_WORLD_SPRITES,
+                sizeof(VkDrawIndirectCommand)
+            );
         }
 
-        void WorldUIPackage::drawOverlay(uint32_t /*frameIndex*/, const Command& /*cmd*/) {
-            // Section 2, 3 & 4 will record Pass B (AlwaysOnTop / ScreenSpaceProjected) indirect draws
+        void WorldUIPackage::drawOverlay(uint32_t frameIndex, const Command& cmd) {
+            if (activeSpriteCount == 0u) {
+                return;
+            }
+            vkCmdBindPipeline(cmd.vkCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, spritePipe.getVkPipeline());
+            vkCmdBindDescriptorSets(
+                cmd.vkCommandBuffer,
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                spriteRenderDescrSet.getVkPipelineLayout(),
+                0, 1,
+                &spriteRenderDescrSet.getVkDescriptorSet(frameIndex),
+                0, nullptr
+            );
+            vkCmdDrawIndirectCount(
+                cmd.vkCommandBuffer,
+                spriteIndirectPassB.getVkBuffer(frameIndex), 0,
+                spriteDrawCounts.getVkBuffer(frameIndex), sizeof(uint32_t),
+                MAX_WORLD_SPRITES,
+                sizeof(VkDrawIndirectCommand)
+            );
         }
 
-        void WorldUIPackage::updateDescriptorSetWrites(uint32_t /*frameIndex*/) {
+        void WorldUIPackage::updateDescriptorSetWrites(uint32_t frameIndex) {
+            spriteRenderDescrSet.updateDescriptorSetWrites(frameIndex);
             descriptorWritesDirty = false;
         }
 

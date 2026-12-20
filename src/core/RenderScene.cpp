@@ -782,6 +782,10 @@ namespace Lu {
                 vkCmdBeginRendering(cmd.vkCommandBuffer, &scRi);
 
                 p.postProcess.drawFxaa(frameIndex, cmd, true);
+                if (p.worldUI.hasActiveDraws()) {
+                    p.worldUI.drawDepthTested(frameIndex, cmd);
+                    p.worldUI.drawOverlay(frameIndex, cmd);
+                }
                 if (has2D) {
                     clearDepth(cmd);
                     p.mesh2D.drawOpaque(frameIndex, p.mesh2DGeometry, cmd);

@@ -4,7 +4,10 @@
 #include "Constant.hpp"
 #include "Buffer.hpp"
 #include "Command.hpp"
+#include "ComputePipeline.hpp"
+#include "DescriptorSet.hpp"
 #include "DirtyTracker.hpp"
+#include "GraphicsPipeline.hpp"
 #include "CameraPackage.hpp"
 #include "TransformPackage.hpp"
 #include "FontPackage.hpp"
@@ -74,6 +77,16 @@ namespace Lu {
 
             uint32_t activeSpriteCount{0};
             uint32_t activeGlyphCount{0};
+
+            // Sprite compute & graphics pipelines (Section 2)
+            DescriptorSet spriteTransferDescrSet;
+            ComputePipeline spriteTransferPipe;
+
+            DescriptorSet spriteCullDescrSet;
+            ComputePipeline spriteCullPipe;
+
+            DescriptorSet spriteRenderDescrSet;
+            GraphicsPipeline<Vertex::Glyph> spritePipe;
 
             bool descriptorWritesDirty{true};
 

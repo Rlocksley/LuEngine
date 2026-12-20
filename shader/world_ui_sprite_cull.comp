@@ -1,0 +1,139 @@
+#version 460
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+struct Transform {
+    mat4 model;
+    mat4 normal;
+    vec4 scale;
+    vec4 rotation;
+    vec4 position;
+};
+
+struct WorldSpriteGpu {
+    vec4 anchorOffsetAndScale;
+    vec4 offsetAndSize;
+    vec4 uvRect;
+    vec4 color;
+    vec4 secondaryColor;
+    vec4 borderColor;
+    vec4 shapeParams;
+    vec4 animParams;
+    vec4 distParams;
+    vec4 clampAndScale;
+    uint transformId;
+    uint kind;
+    uint textureId;
+    uint flags;
+    int  sortBias;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+struct DrawIndirectCommand {
+    uint vertexCount;
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+};
+
+layout(set = 0, binding = 0) uniform CameraBuffer {
+    vec4 frustumPlanes[6];
+    mat4 projection;
+    mat4 view;
+    mat4 viewProjection;
+    mat4 inverseProjection;
+    vec4 camPos;
+    vec4 camDir;
+    vec2 screenSize;
+    float nearClip;
+    float farClip;
+    float deltaTime;
+    float time;
+} camera;
+
+layout(std430, set = 0, binding = 1) readonly buffer TransformBuffer {
+    Transform transforms[];
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer SpriteBuffer {
+    WorldSpriteGpu sprites[];
+};
+
+layout(std430, set = 0, binding = 3) writeonly buffer IndirectPassA {
+    DrawIndirectCommand cmdsA[];
+};
+
+layout(std430, set = 0, binding = 4) writeonly buffer IndirectPassB {
+    DrawIndirectCommand cmdsB[];
+};
+
+layout(std430, set = 0, binding = 5) buffer DrawCounts {
+    uint countA;
+    uint countB;
+};
+
+layout(push_constant) uniform PushConstants {
+    uint spriteCapacity;
+    uint passACapacity;
+    uint passBCapacity;
+} pc;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.spriteCapacity) {
+        return;
+    }
+
+    WorldSpriteGpu s = sprites[id];
+    uint valid = (s.flags >> 7u) & 0x1u;
+    if (valid == 0u) {
+        return;
+    }
+
+    // Mandatory TransformGpu live world anchor
+    vec3 anchorPos = transforms[s.transformId].model[3].xyz + s.anchorOffsetAndScale.xyz;
+    float dist = distance(anchorPos, camera.camPos.xyz);
+
+    float maxDist = s.distParams.z;
+    if (maxDist > 0.0 && dist > maxDist) {
+        return;
+    }
+
+    uint space     = s.flags & 0x3u;
+    uint depthMode = (s.flags >> 4u) & 0x3u;
+    bool clampEdge = ((s.flags >> 6u) & 0x1u) != 0u;
+
+    // Frustum test unless pinned to screen edge
+    if (!clampEdge) {
+        // Generous radius for screen-space/billboard overlays so they don't pop early at edges
+        float radius = max(max(s.offsetAndSize.z, s.offsetAndSize.w), 2.5);
+        for (int i = 0; i < 6; ++i) {
+            float d = dot(camera.frustumPlanes[i].xyz, anchorPos) + camera.frustumPlanes[i].w;
+            if (d < -radius) {
+                return;
+            }
+        }
+    }
+
+    // Route: AlwaysOnTop (2) or ScreenSpaceProjected (0) -> Pass B, else Pass A
+    bool isPassB = (depthMode == 2u) || (space == 0u);
+    DrawIndirectCommand cmd;
+    cmd.vertexCount = 6u;
+    cmd.instanceCount = 1u;
+    cmd.firstVertex = 0u;
+    cmd.firstInstance = id;
+
+    if (isPassB) {
+        uint slot = atomicAdd(countB, 1u);
+        if (slot < pc.passBCapacity) {
+            cmdsB[slot] = cmd;
+        }
+    } else {
+        uint slot = atomicAdd(countA, 1u);
+        if (slot < pc.passACapacity) {
+            cmdsA[slot] = cmd;
+        }
+    }
+}
