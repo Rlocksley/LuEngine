@@ -45,6 +45,7 @@ namespace Lu {
                 pkg->shadow.onSwapchainRecreated();
                 pkg->multiMesh.onSwapchainRecreated();
                 pkg->volumetric.onSwapchainRecreated();
+                pkg->worldUI.onSwapchainRecreated();
             }
         }
 
@@ -755,6 +756,21 @@ namespace Lu {
                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                     0, 0, nullptr, 0, nullptr, 2, scBarriers
                 );
+
+                // Ensure depthMaps[frameIndex] is in DEPTH_STENCIL_READ_ONLY_OPTIMAL before WorldUI depth occlusion reads
+                if (p.worldUI.hasActiveDraws() && !hasVolumetric) {
+                    recordImageBarrier(
+                        cmd.vkCommandBuffer,
+                        depthMaps.images[frameIndex].vkImage,
+                        VK_IMAGE_ASPECT_DEPTH_BIT,
+                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                        VK_ACCESS_SHADER_READ_BIT
+                    );
+                }
 
                 VkRenderingAttachmentInfo scColor{};
                 scColor.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;

@@ -1,4 +1,5 @@
 #include "WorldUIPackage.hpp"
+#include "DepthMaps.hpp"
 #include "TextLayout.hpp"
 
 #include <algorithm>
@@ -99,12 +100,28 @@ namespace Lu {
                 }
             );
 
+            // Create nearest-neighbor clamp-to-edge sampler for depthMaps occlusion reads (Section 4)
+            VkSamplerCreateInfo samplerCi{};
+            samplerCi.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+            samplerCi.magFilter = VK_FILTER_NEAREST;
+            samplerCi.minFilter = VK_FILTER_NEAREST;
+            samplerCi.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            samplerCi.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            samplerCi.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            samplerCi.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            samplerCi.maxAnisotropy = 1.0f;
+            samplerCi.maxLod = 1.0f;
+            const VkResult samplerRes = vkCreateSampler(vkDevice, &samplerCi, nullptr, &depthSampler);
+            LU_ASSERT(samplerRes == VK_SUCCESS,
+                      "WorldUIPackage", "WorldUIPackage", "Failed to create depth occlusion sampler.");
+
             // 3. Sprite billboard/SDF graphics pipeline (vertexless quad, premultiplied alpha)
             spriteRenderDescrSet
                 .addUniformBuffer(0, camera.getCameraBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
                 .addStorageBuffer(1, transforms.getTransformBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
                 .addStorageBuffer(2, spriteBuffer, VK_SHADER_STAGE_VERTEX_BIT)
                 .addTextureArray(3, textures.getTextureArray(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addSampledImagePerFrame(4, depthSampler, depthMaps.views, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
                 .build();
 
             InternalGraphicsPipelineConfig spriteCfg{};
@@ -163,12 +180,20 @@ namespace Lu {
                 .addStorageBuffer(1, transforms.getTransformBuffer(), VK_SHADER_STAGE_VERTEX_BIT)
                 .addStorageBuffer(2, glyphBuffer, VK_SHADER_STAGE_VERTEX_BIT)
                 .addTextureArray(3, textures.getTextureArray(), VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addSampledImagePerFrame(4, depthSampler, depthMaps.views, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_SHADER_STAGE_FRAGMENT_BIT)
                 .build();
 
             InternalGraphicsPipelineConfig textCfg = spriteCfg;
             textCfg.vertexShader = "shader/world_ui_text.vert.spv";
             textCfg.fragmentShader = "shader/world_ui_text.frag.spv";
             textPipe.create(textRenderDescrSet.getVkPipelineLayout(), false, textCfg);
+        }
+
+        WorldUIPackage::~WorldUIPackage() {
+            if (depthSampler != VK_NULL_HANDLE) {
+                vkDestroySampler(vkDevice, depthSampler, nullptr);
+                depthSampler = VK_NULL_HANDLE;
+            }
         }
 
         void WorldUIPackage::upsertWorldSprite(const EntityId entity,
@@ -677,6 +702,12 @@ namespace Lu {
         void WorldUIPackage::updateDescriptorSetWrites(uint32_t frameIndex) {
             spriteRenderDescrSet.updateDescriptorSetWrites(frameIndex);
             textRenderDescrSet.updateDescriptorSetWrites(frameIndex);
+            descriptorWritesDirty = false;
+        }
+
+        void WorldUIPackage::onSwapchainRecreated() {
+            spriteRenderDescrSet.updateDescriptorSetWrites();
+            textRenderDescrSet.updateDescriptorSetWrites();
             descriptorWritesDirty = false;
         }
 

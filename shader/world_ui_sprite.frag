@@ -14,6 +14,7 @@ layout(location = 8) in float inXRayAlpha;
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 3) uniform sampler2D textureArray[];
+layout(set = 0, binding = 4) uniform sampler2D sceneDepthTex;
 
 const float kPi = 3.14159265359;
 
@@ -209,6 +210,22 @@ void main() {
     }
 
     float finalAlpha = result.a * distFade;
+
+    // Scene depth occlusion & X-Ray fade (Section 4)
+    uint depthMode = inMeta.z;
+    if (depthMode != 2u) {
+        vec2 depthUv = gl_FragCoord.xy / max(vec2(textureSize(sceneDepthTex, 0)), vec2(1.0));
+        float sceneDepth = texture(sceneDepthTex, clamp(depthUv, vec2(0.0), vec2(1.0))).r;
+        bool occluded = (gl_FragCoord.z > sceneDepth + 0.0005);
+        if (occluded) {
+            if (depthMode == 0u) {
+                discard; // DepthTested: cleanly hidden behind 3D geometry
+            } else {
+                finalAlpha *= clamp(inXRayAlpha, 0.0, 1.0); // DepthTestedXRay
+            }
+        }
+    }
+
     if (finalAlpha < 0.004) {
         discard;
     }

@@ -12,6 +12,7 @@ layout(location = 6) in vec2 inDistFadeAndXRay;   // x=distFade, y=xRayAlpha
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 3) uniform sampler2D textureArray[];
+layout(set = 0, binding = 4) uniform sampler2D sceneDepthTex;
 
 // 4-tap RGSS analytical-width SDF coverage (matches LuEngine's font_basic.frag quality)
 float sampleSdfEdge(uint texId, vec2 uv, float edge) {
@@ -86,6 +87,22 @@ void main() {
     }
 
     accum *= distFade;
+
+    // Scene depth occlusion & X-Ray fade (Section 4)
+    uint depthMode = (inMeta.y >> 4u) & 0x3u;
+    if (depthMode != 2u) {
+        vec2 depthUv = gl_FragCoord.xy / max(vec2(textureSize(sceneDepthTex, 0)), vec2(1.0));
+        float sceneDepth = texture(sceneDepthTex, clamp(depthUv, vec2(0.0), vec2(1.0))).r;
+        bool occluded = (gl_FragCoord.z > sceneDepth + 0.0005);
+        if (occluded) {
+            if (depthMode == 0u) {
+                discard; // DepthTested
+            } else {
+                accum *= clamp(inDistFadeAndXRay.y, 0.0, 1.0); // DepthTestedXRay
+            }
+        }
+    }
+
     if (accum.a < 0.004) {
         discard;
     }

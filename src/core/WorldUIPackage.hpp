@@ -98,6 +98,9 @@ namespace Lu {
             DescriptorSet textRenderDescrSet;
             GraphicsPipeline<Vertex::Glyph> textPipe;
 
+            // Depth sampler for scene occlusion & X-Ray fade (Section 4)
+            VkSampler depthSampler{VK_NULL_HANDLE};
+
             bool descriptorWritesDirty{true};
 
         public:
@@ -105,7 +108,7 @@ namespace Lu {
                            TransformPackage& transformPkg,
                            FontPackage& fontPkg,
                            TexturePackage& texturePkg);
-            ~WorldUIPackage() = default;
+            ~WorldUIPackage();
 
             WorldUIPackage(const WorldUIPackage&) = delete;
             WorldUIPackage& operator=(const WorldUIPackage&) = delete;
@@ -147,6 +150,7 @@ namespace Lu {
             void drawOverlay(uint32_t frameIndex, const Command& cmd);
 
             void updateDescriptorSetWrites(uint32_t frameIndex);
+            void onSwapchainRecreated();
 
             bool hasActiveDraws() const { return activeSpriteCount > 0u || activeGlyphCount > 0u; }
             uint32_t getActiveSpriteCount() const { return activeSpriteCount; }
