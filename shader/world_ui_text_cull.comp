@@ -1,0 +1,142 @@
+#version 460
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+struct Transform {
+    mat4 model;
+    mat4 normal;
+    vec4 scale;
+    vec4 rotation;
+    vec4 position;
+};
+
+struct WorldGlyphGpu {
+    vec4 anchorOffsetAndScale;
+    vec4 glyphRect;
+    vec4 uvRect;
+    vec4 color;
+    vec4 outlineColor;
+    vec4 shadowColor;
+    vec4 params;
+    vec4 anchorMeta;
+    uint transformId;
+    uint textureId;
+    uint flags;
+    uint glyphIndex;
+    uint revealCount;
+    float screenOffsetPxX;
+    float screenOffsetPxY;
+    float maxDist;
+    int  sortBias;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+struct DrawIndirectCommand {
+    uint vertexCount;
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+};
+
+layout(set = 0, binding = 0) uniform CameraBuffer {
+    vec4 frustumPlanes[6];
+    mat4 projection;
+    mat4 view;
+    mat4 viewProjection;
+    mat4 inverseProjection;
+    vec4 camPos;
+    vec4 camDir;
+    vec2 screenSize;
+    float nearClip;
+    float farClip;
+    float deltaTime;
+    float time;
+} camera;
+
+layout(std430, set = 0, binding = 1) readonly buffer TransformBuffer {
+    Transform transforms[];
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer GlyphBuffer {
+    WorldGlyphGpu glyphs[];
+};
+
+layout(std430, set = 0, binding = 3) writeonly buffer IndirectPassA {
+    DrawIndirectCommand cmdsA[];
+};
+
+layout(std430, set = 0, binding = 4) writeonly buffer IndirectPassB {
+    DrawIndirectCommand cmdsB[];
+};
+
+layout(std430, set = 0, binding = 5) buffer DrawCounts {
+    uint countA;
+    uint countB;
+};
+
+layout(push_constant) uniform PushConstants {
+    uint glyphCapacity;
+    uint passACapacity;
+    uint passBCapacity;
+} pc;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.glyphCapacity) {
+        return;
+    }
+
+    WorldGlyphGpu g = glyphs[id];
+    uint valid = (g.flags >> 7u) & 0x1u;
+    if (valid == 0u) {
+        return;
+    }
+
+    // Typewriter reveal cutoff — handled entirely on GPU with zero buffer reallocation!
+    if (g.glyphIndex >= g.revealCount) {
+        return;
+    }
+
+    // Mandatory TransformGpu live world anchor
+    vec3 anchorPos = transforms[g.transformId].model[3].xyz + g.anchorOffsetAndScale.xyz;
+    float dist = distance(anchorPos, camera.camPos.xyz);
+
+    if (g.maxDist > 0.0 && dist > g.maxDist) {
+        return;
+    }
+
+    uint space     = g.flags & 0x3u;
+    uint depthMode = (g.flags >> 4u) & 0x3u;
+    bool clampEdge = ((g.flags >> 6u) & 0x1u) != 0u;
+
+    if (!clampEdge) {
+        float radius = 2.5;
+        for (int i = 0; i < 6; ++i) {
+            float d = dot(camera.frustumPlanes[i].xyz, anchorPos) + camera.frustumPlanes[i].w;
+            if (d < -radius) {
+                return;
+            }
+        }
+    }
+
+    bool isPassB = (depthMode == 2u) || (space == 0u);
+    DrawIndirectCommand cmd;
+    cmd.vertexCount = 6u;
+    cmd.instanceCount = 1u;
+    cmd.firstVertex = 0u;
+    cmd.firstInstance = id;
+
+    if (isPassB) {
+        uint slot = atomicAdd(countB, 1u);
+        if (slot < pc.passBCapacity) {
+            cmdsB[slot] = cmd;
+        }
+    } else {
+        uint slot = atomicAdd(countA, 1u);
+        if (slot < pc.passACapacity) {
+            cmdsA[slot] = cmd;
+        }
+    }
+}

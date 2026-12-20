@@ -1,0 +1,57 @@
+#version 460
+
+// std430, 176 bytes — mirrors Core::WorldGlyphGpu in src/core/instance/WorldUIInstance.hpp
+struct WorldGlyphGpu {
+    vec4 anchorOffsetAndScale; // xyz = WorldAnchor3D::offset + anim delta, w = anim scaleX
+    vec4 glyphRect;            // xy = local offset (already laid out), zw = glyph size
+    vec4 uvRect;               // u0, v0, u1, v1 in FontAtlas
+    vec4 color;                // glyph fill color * animAlpha
+    vec4 outlineColor;         // SDF outline color
+    vec4 shadowColor;          // SDF drop shadow color
+    vec4 params;               // x = outlineWidth, y = shadowOffX, z = shadowOffY, w = sdfFlag
+    vec4 anchorMeta;           // x = totalRotRad, y = xRayAlpha, z = fadeStart, w = fadeEnd
+    uint transformId;          // MANDATORY slot in TransformPackage::TransformBuffer
+    uint textureId;            // FontAtlas TextureId
+    uint flags;                // space(2) | scaleMode(2) | depthMode(2) | clampEdge(1) | valid(1)
+    uint glyphIndex;           // Index within string (for Typewriter reveal)
+    uint revealCount;          // Visible glyph count (0xFFFFFFFF = all visible)
+    float screenOffsetPxX;     // Stacking offset + anim offset X
+    float screenOffsetPxY;     // Stacking offset + anim offset Y
+    float maxDist;
+    int  sortBias;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+// std430, 192 bytes — mirrors Core::WorldGlyphInstance
+struct WorldGlyphInstance {
+    WorldGlyphGpu glyph;
+    uint id;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer InputBuffer {
+    WorldGlyphInstance instances[];
+};
+
+layout(std430, binding = 1) writeonly buffer GlyphBuffer {
+    WorldGlyphGpu glyphs[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint instanceBufferSize;
+} pc;
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= pc.instanceBufferSize) {
+        return;
+    }
+    WorldGlyphInstance inst = instances[index];
+    glyphs[inst.id] = inst.glyph;
+}

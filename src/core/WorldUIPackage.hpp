@@ -88,6 +88,16 @@ namespace Lu {
             DescriptorSet spriteRenderDescrSet;
             GraphicsPipeline<Vertex::Glyph> spritePipe;
 
+            // Text compute & graphics pipelines (Section 3)
+            DescriptorSet textTransferDescrSet;
+            ComputePipeline textTransferPipe;
+
+            DescriptorSet textCullDescrSet;
+            ComputePipeline textCullPipe;
+
+            DescriptorSet textRenderDescrSet;
+            GraphicsPipeline<Vertex::Glyph> textPipe;
+
             bool descriptorWritesDirty{true};
 
         public:
