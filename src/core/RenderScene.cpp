@@ -564,7 +564,7 @@ namespace Lu {
                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
                 );
 
-                const bool keepDepth = hasTransparent3D || hasVolumetric;
+                const bool keepDepth = hasTransparent3D || hasVolumetric || p.worldUI.hasActiveDraws();
                 {
                     VkRenderingAttachmentInfo colorAttachment{};
                     colorAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;

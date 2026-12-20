@@ -218,7 +218,7 @@ struct WorldUIShowcaseModule {
             .fadeEndDistance = 55.0f,
             .maxDistance = 60.0f
         });
-        Lu::WorldUI::attachNameplate(world, hero, "Sir Gareth [Hero]", font, {0.0f, -26.0f}, {0.95f, 0.98f, 1.0f, 1.0f}, 18.0f, true);
+        Lu::WorldUI::attachNameplate(world, hero, "Sir Gareth [Hero]", font, {0.0f, -26.0f}, {0.95f, 0.98f, 1.0f, 1.0f}, 18.0f, false);
         state.heroBar = Lu::WorldUI::attachHealthBar(world, hero, {112.0f, 11.0f}, {0.0f, 0.0f}, {0.22f, 0.84f, 0.36f, 1.0f}, state.heroHp);
         state.heroAlert = Lu::WorldUI::attachAlertIcon(world, hero, Lu::WorldSpriteKind::SdfExclamation, {1.0f, 0.25f, 0.20f, 1.0f}, {44.0f, 44.0f}, {0.0f, -56.0f}, 0.0f);
 
@@ -233,7 +233,7 @@ struct WorldUIShowcaseModule {
             .fadeEndDistance = 55.0f,
             .maxDistance = 60.0f
         });
-        Lu::WorldUI::attachNameplate(world, guard, "Captain Aldric", font, {0.0f, -26.0f}, {1.0f, 0.94f, 0.82f, 1.0f}, 18.0f, true);
+        Lu::WorldUI::attachNameplate(world, guard, "Captain Aldric", font, {0.0f, -26.0f}, {1.0f, 0.94f, 0.82f, 1.0f}, 18.0f, false);
         state.guardBar = Lu::WorldUI::attachHealthBar(world, guard, {112.0f, 11.0f}, {0.0f, 0.0f}, {0.92f, 0.22f, 0.22f, 1.0f}, state.guardHp);
         state.guardAlert = Lu::WorldUI::attachAlertIcon(world, guard, Lu::WorldSpriteKind::SdfQuestionMark, {1.0f, 0.86f, 0.16f, 1.0f}, {46.0f, 46.0f}, {0.0f, -56.0f}, 0.0f);
 
@@ -254,7 +254,7 @@ struct WorldUIShowcaseModule {
 
         // PopBounce textured emoji
         auto pBounce = makePedestal("Ped_Bounce", glm::vec3(2.8f, 0.0f, 3.0f));
-        Lu::WorldUI::attachNameplate(world, pBounce, "PopBounce (Emoji)", font, {0.0f, 36.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, 14.0f, true);
+        Lu::WorldUI::attachNameplate(world, pBounce, "PopBounce (Emoji)", font, {0.0f, 36.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, 14.0f, false);
         state.bounceEmoji = world.entity("EmojiBounce").child_of(pBounce)
             .set<Lu::Component::WorldSprite3D>({
                 .kind = Lu::WorldSpriteKind::Texture,
@@ -271,7 +271,7 @@ struct WorldUIShowcaseModule {
 
         // PulseAlert radial gauge
         auto pPulse = makePedestal("Ped_Pulse", glm::vec3(5.6f, 0.0f, 3.0f));
-        Lu::WorldUI::attachNameplate(world, pPulse, "PulseAlert (Gauge)", font, {0.0f, 36.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, 14.0f, true);
+        Lu::WorldUI::attachNameplate(world, pPulse, "PulseAlert (Gauge)", font, {0.0f, 36.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, 14.0f, false);
         world.entity("RadialPulse").child_of(pPulse)
             .set<Lu::Component::WorldSprite3D>({
                 .kind = Lu::WorldSpriteKind::SdfRadialGauge,
@@ -290,7 +290,7 @@ struct WorldUIShowcaseModule {
 
         // FloatBob star
         auto pBob = makePedestal("Ped_Bob", glm::vec3(8.4f, 0.0f, 3.0f));
-        Lu::WorldUI::attachNameplate(world, pBob, "FloatBob (Star)", font, {0.0f, 36.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, 14.0f, true);
+        Lu::WorldUI::attachNameplate(world, pBob, "FloatBob (Star)", font, {0.0f, 36.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, 14.0f, false);
         world.entity("StarBob").child_of(pBob)
             .set<Lu::Component::WorldSprite3D>({
                 .kind = Lu::WorldSpriteKind::SdfStar,
@@ -308,7 +308,7 @@ struct WorldUIShowcaseModule {
 
         // Shake warning badge
         auto pShake = makePedestal("Ped_Shake", glm::vec3(11.2f, 0.0f, 3.0f));
-        Lu::WorldUI::attachNameplate(world, pShake, "Shake [4]", font, {0.0f, 36.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, 14.0f, true);
+        Lu::WorldUI::attachNameplate(world, pShake, "Shake [4]", font, {0.0f, 36.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, 14.0f, false);
         state.shakeBadge = world.entity("ShakeWarn").child_of(pShake)
             .set<Lu::Component::WorldSprite3D>({
                 .kind = Lu::WorldSpriteKind::SdfExclamation,
@@ -390,7 +390,7 @@ struct WorldUIShowcaseModule {
                 sp.borderWidth = 0.0f;
             }
             world.entity().child_of(p).set<Lu::Component::WorldSprite3D>(sp);
-            Lu::WorldUI::attachNameplate(world, p, kGallery[i].label, font, {0.0f, 34.0f}, {0.9f, 0.93f, 0.98f, 1.0f}, 13.0f, true);
+            Lu::WorldUI::attachNameplate(world, p, kGallery[i].label, font, {0.0f, 34.0f}, {0.9f, 0.93f, 0.98f, 1.0f}, 13.0f, false);
         }
 
         // =====================================================================
@@ -421,7 +421,7 @@ struct WorldUIShowcaseModule {
                 .borderColor = {0.04f, 0.04f, 0.04f, 0.95f},
                 .borderWidth = 0.06f
             });
-            Lu::WorldUI::attachNameplate(world, marker, d.name, font, {0.0f, -34.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, 15.0f, true);
+            Lu::WorldUI::attachNameplate(world, marker, d.name, font, {0.0f, -34.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, 15.0f, false);
         }
 
         // =====================================================================
@@ -455,7 +455,7 @@ struct WorldUIShowcaseModule {
                 .cornerRadius = 0.25f,
                 .borderWidth = 0.06f
             });
-            Lu::WorldUI::attachNameplate(world, p, kModes[i].name, font, {0.0f, 38.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, 14.0f, true);
+            Lu::WorldUI::attachNameplate(world, p, kModes[i].name, font, {0.0f, 38.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, 14.0f, false);
         }
 
         // =====================================================================
@@ -478,7 +478,7 @@ struct WorldUIShowcaseModule {
             .borderColor = {0.08f, 0.06f, 0.02f, 1.0f},
             .borderWidth = 0.08f
         });
-        Lu::WorldUI::attachNameplate(world, waypoint, "OBJECTIVE", font, {0.0f, -28.0f}, {1.0f, 0.92f, 0.45f, 1.0f}, 13.0f, true);
+        Lu::WorldUI::attachNameplate(world, waypoint, "OBJECTIVE", font, {0.0f, -28.0f}, {1.0f, 0.92f, 0.45f, 1.0f}, 13.0f, false);
 
         world.entity("ShowcaseState").set(state);
 

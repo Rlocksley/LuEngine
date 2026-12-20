@@ -18,7 +18,7 @@ namespace Lu {
             const glm::vec2 screenOffsetPx = {0.0f, -26.0f},
             const glm::vec4 color = {1.0f, 0.96f, 0.88f, 1.0f},
             const float fontSize = 18.0f,
-            const bool showPill = true
+            const bool showPill = false
         ) {
             Component::WorldText3D text{};
             text.text = name;
