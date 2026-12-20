@@ -1,5 +1,6 @@
 #version 460
 #include "shadow_common.glsl"
+#include "lod_common.glsl"
 
 layout(location = 0) in vec3 inWorldNormal;
 layout(location = 1) in vec3 inColor;
@@ -10,6 +11,7 @@ layout(location = 5) in float inGust;
 layout(location = 6) in float inMidrib;
 layout(location = 7) in vec3 inBladeTangent;
 layout(location = 8) in vec3 inShadingParams; // x = dewWetness, y = bladeTranslucency, z = sssStrength
+layout(location = 9) flat in uint inMultiMeshId;
 
 layout(location = 0) out vec4 outColor;
 
@@ -75,6 +77,14 @@ layout(set = 0, binding = 13) readonly buffer ShadowMatrixBuffer {
 
 layout(set = 0, binding = 14) uniform sampler2DShadow shadowAtlas;
 #include "shadow_sample.glsl"
+
+layout(set = 0, binding = 16) uniform LodConfigBuffer {
+    LodConfigGpu lodConfig;
+};
+
+layout(set = 0, binding = 17, std430) readonly buffer MultiMeshLodStateBuffer {
+    uint states[];
+} multiMeshLodStates;
 
 #define TILE_WIDTH 16u
 #define TILE_HEIGHT 16u
@@ -181,5 +191,12 @@ void main() {
         }
     }
 
-    outColor = vec4(lit * ao, 1.0);
+    vec3 outRgb = lit * ao;
+    if ((lodConfig.flags & LOD_CONFIG_FLAG_DEBUG_COLORIZE) != 0u) {
+        uint activeLod = multiMeshLodStates.states[inMultiMeshId] & 0xFu;
+        vec3 dbg = lodDebugColor(activeLod);
+        float luma = max(dot(outRgb, vec3(0.2126, 0.7152, 0.0722)), 0.15);
+        outRgb = mix(outRgb, dbg * clamp(luma * 1.4, 0.25, 1.35), 0.75);
+    }
+    outColor = vec4(outRgb, 1.0);
 }

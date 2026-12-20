@@ -18,7 +18,9 @@ namespace Lu{
         VkCullModeFlags cullMode{VK_CULL_MODE_BACK_BIT};
         VkFrontFace frontFace{VK_FRONT_FACE_CLOCKWISE};
         bool depthTestEnable{true};
-        VkCompareOp depthCompareOp{VK_COMPARE_OP_LESS};
+        VkCompareOp depthCompareOp{VK_COMPARE_OP_LESS_OR_EQUAL};
+        // Set false for alpha-tested (discard) pipelines when sharing the depth prepass with the main pass.
+        bool enableDepthPrepass{true};
 
         // Optional custom shadow vertex shader (e.g. for vertex-deforming foliage, cloth, water).
         // Empty = automatically uses the package's standard shadow shader.
@@ -41,7 +43,7 @@ namespace Lu{
         VkCullModeFlags cullMode{VK_CULL_MODE_BACK_BIT};
         VkFrontFace frontFace{VK_FRONT_FACE_CLOCKWISE};
         bool depthTestEnable{true};
-        VkCompareOp depthCompareOp{VK_COMPARE_OP_LESS};
+        VkCompareOp depthCompareOp{VK_COMPARE_OP_LESS_OR_EQUAL};
 
         // Optional custom shadow vertex shader (empty = package standard shadow shader).
         std::string shadowVertexShader{};

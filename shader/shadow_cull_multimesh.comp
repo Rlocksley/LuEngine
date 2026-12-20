@@ -70,6 +70,29 @@ layout(set = 0, binding = 8) uniform LodConfigBuffer {
     LodConfigGpu lodConfig;
 };
 
+struct MultiMeshParams {
+    vec4 params[8];
+};
+
+layout(set = 0, binding = 9, std430) readonly buffer MultiMeshParamsBuffer {
+    MultiMeshParams values[];
+} multiMeshParams;
+
+layout(set = 0, binding = 10) uniform CameraBuffer {
+    vec4 frustumPlanes[6];
+    mat4 projection;
+    mat4 view;
+    mat4 viewProjection;
+    mat4 inverseProjection;
+    vec4 camPos;
+    vec4 camDir;
+    vec2 screenSize;
+    float nearClip;
+    float farClip;
+    float deltaTime;
+    float time;
+} camera;
+
 layout(push_constant) uniform ShadowMMCullPush {
     uint batchIndex;
     uint viewStart;
@@ -106,6 +129,41 @@ void main() {
     float worldRadius = mm.cullSphere.w * maxScale;
     MeshInfo meshInfo = meshInfos.meshInfos[mm.meshInfoId];
 
+    // Distance culling & density thinning from MultiMeshParams::params[7].
+    float distToCenter = length(worldCenter - camera.camPos.xyz);
+    float distToSurface = max(0.0, distToCenter - worldRadius);
+    vec4 cullCfg = multiMeshParams.values[gID].params[7];
+    float maxDrawDist = cullCfg.x;
+    float thinStartOrMode = cullCfg.y;
+    float minFracOrK = cullCfg.z;
+    uint minInstances = uint(max(cullCfg.w, 1.0));
+
+    uint activeDrawCount = mm.size;
+    if (mm.format == 2u) {
+        // Grass / groundcover: keep shadow casting local to near camera where shadows are readable.
+        float shadowMaxDist = (maxDrawDist > 0.0) ? min(maxDrawDist, 28.0) : 28.0;
+        if (distToSurface > shadowMaxDist) {
+            return;
+        }
+        float shadowThinStart = (thinStartOrMode > 0.0) ? min(thinStartOrMode, shadowMaxDist * 0.45) : (shadowMaxDist * 0.35);
+        if (shadowMaxDist > shadowThinStart) {
+            float minFrac = (minFracOrK > 0.0) ? clamp(minFracOrK, 0.05, 0.5) : 0.15;
+            float t = clamp((distToSurface - shadowThinStart) / (shadowMaxDist - shadowThinStart), 0.0, 1.0);
+            float density = mix(1.0, minFrac, t * t * (3.0 - 2.0 * t));
+            activeDrawCount = clamp(uint(float(mm.size) * density), min(minInstances, mm.size), mm.size);
+        }
+    } else if (maxDrawDist > 0.0) {
+        if (distToSurface > maxDrawDist) {
+            return;
+        }
+        if (thinStartOrMode > 0.0 && maxDrawDist > thinStartOrMode) {
+            float minFrac = (minFracOrK > 0.0) ? clamp(minFracOrK, 0.05, 1.0) : 0.20;
+            float t = clamp((distToSurface - thinStartOrMode) / (maxDrawDist - thinStartOrMode), 0.0, 1.0);
+            float density = mix(1.0, minFrac, t * t * (3.0 - 2.0 * t));
+            activeDrawCount = clamp(uint(float(mm.size) * density), min(minInstances, mm.size), mm.size);
+        }
+    }
+
     uint pipeSlot = 0u;
     if (mm.pipelineId < pipeSlotMap.slotMap.length()) {
         pipeSlot = min(pipeSlotMap.slotMap[mm.pipelineId], pc.maxPipeSlots - 1u);
@@ -129,10 +187,18 @@ void main() {
             continue;
         }
 
+        float texelWorld = shadowViewTexelWorldSize(sv, worldCenter, worldRadius);
+        if (mm.format == 2u && texelWorld > 0.08) {
+            // Skip tiny grass/groundcover chunks in coarse distant directional cascades.
+            continue;
+        }
+
         uint lod = 0u;
         if ((sv.flags & SHADOW_VIEW_FLAG_DISABLE_LOD) == 0u) {
-            float texelWorld = shadowViewTexelWorldSize(sv, worldCenter, worldRadius);
             lod = selectShadowLod(meshInfo, maxScale, texelWorld, lodConfig);
+            if (mm.format == 2u && meshInfo.lodCount > 1u) {
+                lod = min(lod + 1u, meshInfo.lodCount - 1u);
+            }
         }
 
         GeometryLodSlice slice = meshInfo.lods[lod];
@@ -150,7 +216,7 @@ void main() {
 
         DrawIndexedIndirectCommand cmd;
         cmd.indexCount    = slice.indexCount;
-        cmd.instanceCount = mm.size;
+        cmd.instanceCount = activeDrawCount;
         cmd.firstIndex    = slice.firstIndex;
         cmd.vertexOffset  = slice.vertexOffset;
         cmd.firstInstance = 0u;

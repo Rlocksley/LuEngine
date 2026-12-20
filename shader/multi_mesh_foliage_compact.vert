@@ -18,6 +18,7 @@ layout(location = 5) out float outGust;
 layout(location = 6) out float outMidrib;
 layout(location = 7) out vec3 outBladeTangent;
 layout(location = 8) out vec3 outShadingParams; // x = dewWetness, y = bladeTranslucency, z = sssStrength
+layout(location = 9) flat out uint outMultiMeshId;
 
 struct Transform {
     mat4 model;
@@ -145,4 +146,5 @@ void main() {
     float dew = (mp.params[6].y > 0.0) ? mp.params[6].y : 0.18;
     float sssStr = (mp.params[6].z > 0.0) ? mp.params[6].z : 0.62;
     outShadingParams = vec3(dew, clamp(inColor.a, 0.15, 1.0), sssStr);
+    outMultiMeshId = gl_DrawID;
 }

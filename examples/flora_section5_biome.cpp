@@ -28,7 +28,6 @@
 #include "FlyingCamera.hpp"
 #include "GrassModule.hpp"
 #include "WindModule.hpp"
-#include "VirtualShadowPackage.hpp"
 #include "component/InputState.hpp"
 #include "component/Light.hpp"
 #include "component/Material.hpp"
@@ -49,6 +48,7 @@
 namespace Section5Showcase {
 
     static uint32_t gTextureSize = 512u;
+    static bool gStartLodDebug = false;
 
     // Riparian pond centered at (-18, 6), radius ~7m
     inline float pondDepth(float x, float z) {
@@ -138,6 +138,7 @@ namespace Section5Showcase {
         Lu::Flora::GlobalWindState wind{};
         Lu::Flora::PersistentBendMap bendMap{256u, 64.0f, 4.0f};
         Lu::Flora::FloraImpulseEvent shockwave{};
+        Lu::Core::LodConfig lodConfig{Lu::Core::LodConfig::FromPreset(Lu::Core::LodQualityPreset::Medium)};
     };
 
     struct Section5BiomeModule {
@@ -154,11 +155,14 @@ namespace Section5Showcase {
             printf("  G            : Cycle Weather (DeadCalm -> SummerBreeze -> BriskAutumn -> ThunderstormGale)\n");
             printf("  Space        : Trigger Radial Shockwave Blast!\n");
             printf("  1-5          : Camera Presets (Panorama / Valley / Cliffs+Arch / Pond / Alpine+Guilds)\n");
-            printf("  T / Y / C    : Scrub Time-of-Day / Toggle Auto Day-Night Cycle\n\n");
+            printf("  T / Y / C    : Scrub Time-of-Day / Toggle Auto Day-Night Cycle\n");
+            printf("  L            : Toggle LOD Debug Colors (Green=LOD0, Yellow=LOD1, Orange=LOD2, Red=LOD3)\n\n");
 
             BiomeSimState simInit{};
             simInit.wind.direction = glm::normalize(glm::vec2(0.90f, 0.42f));
             simInit.wind.setPreset(Lu::Flora::WeatherWindPreset::SummerBreeze, true);
+            simInit.lodConfig.debugColorizeLods = gStartLodDebug;
+            Lu::Assets::updateLodConfig(world, simInit.lodConfig);
             world.set<BiomeSimState>(std::move(simInit));
 
             // ---- 1. Pipelines ----
@@ -180,14 +184,15 @@ namespace Section5Showcase {
                 .vertexShader = "shader/mesh_basic.vert.spv",
                 .fragmentShader = "shader/mesh_pbr_atmo.frag.spv",
                 .cullMode = VK_CULL_MODE_NONE,
-                .vsmCullMode = VK_CULL_MODE_NONE
+                .enableDepthPrepass = false,
+                .shadowCullMode = VK_CULL_MODE_NONE
             });
             const flecs::entity windWoodPipe = Lu::Assets::registerMultiMeshPipe(world, Lu::GraphicsPipelineConfig{
                 .name = "MultiMeshPipe::Sec5WindWood",
                 .capacity = 4096,
                 .vertexShader = "shader/multi_mesh_tree_wind.vert.spv",
                 .fragmentShader = "shader/multi_mesh_pbr_foliage.frag.spv",
-                .vsmVertexShader = "shader/vsm_multimesh_tree_wind.vert.spv"
+                .shadowVertexShader = "shader/shadow_multimesh_tree_wind.vert.spv"
             });
             const flecs::entity windFoliagePipe = Lu::Assets::registerMultiMeshPipe(world, Lu::GraphicsPipelineConfig{
                 .name = "MultiMeshPipe::Sec5WindFoliage",
@@ -195,8 +200,9 @@ namespace Section5Showcase {
                 .vertexShader = "shader/multi_mesh_tree_wind.vert.spv",
                 .fragmentShader = "shader/multi_mesh_pbr_foliage.frag.spv",
                 .cullMode = VK_CULL_MODE_NONE,
-                .vsmVertexShader = "shader/vsm_multimesh_tree_wind.vert.spv",
-                .vsmCullMode = VK_CULL_MODE_NONE
+                .enableDepthPrepass = false,
+                .shadowVertexShader = "shader/shadow_multimesh_tree_wind.vert.spv",
+                .shadowCullMode = VK_CULL_MODE_NONE
             });
             const flecs::entity skelWoodPipe = Lu::Assets::registerSkeletonPipe(world, Lu::GraphicsPipelineConfig{
                 .name = "SkelPipe::Sec5Wood",
@@ -210,7 +216,8 @@ namespace Section5Showcase {
                 .vertexShader = "shader/skeleton_basic.vert.spv",
                 .fragmentShader = "shader/skeleton_pbr_atmo.frag.spv",
                 .cullMode = VK_CULL_MODE_NONE,
-                .vsmCullMode = VK_CULL_MODE_NONE
+                .enableDepthPrepass = false,
+                .shadowCullMode = VK_CULL_MODE_NONE
             });
 
             // ---- 2. One-Call Unified Lu::Flora <-> Lu::ProcTex Default Catalog (Sub-Phase 8.1) ----
@@ -345,41 +352,82 @@ namespace Section5Showcase {
                                                const Lu::Flora::RegisteredFloraLod& reg,
                                                const Lu::Component::Material& woodMat,
                                                const Lu::Component::Material& leafMat,
-                                               float heightNorm, float branchAmp, float flutterAmp, float trampleStr) {
+                                               float heightNorm, float branchAmp, float flutterAmp, float trampleStr,
+                                               float cellSize = 14.0f) {
                     const auto it = buckets.find(kind);
                     if (it == buckets.end() || it->second.empty()) return;
 
-                    const auto root = world.entity(("BiomeBatch_" + name).c_str())
-                        .set(Lu::Component::Transform{glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f)})
-                        .add<Lu::Component::TransformGpu>();
-
-                    if (reg.woodMesh.is_valid()) {
-                        std::vector<Lu::Component::MultiMeshInstance> wInsts;
-                        for (const auto& tr : it->second) wInsts.push_back({tr, woodMat});
-                        world.entity(("BiomeBatch_" + name + "::W").c_str()).child_of(root)
-                            .set(Lu::Component::MultiMesh{reg.woodMesh, flecs::entity::null(), windWoodPipe, wInsts, glm::vec4(0, 4, 0, 75)})
-                            .set(Lu::Component::MultiMeshParams{})
-                            .set(Lu::Component::WindMultiMeshTag{branchAmp, 0.0f, heightNorm, trampleStr, 1.0f});
+                    // Spatial chunking gives each cluster a tight cullSphere so MultiMesh LOD
+                    // distance (max(0, distToCenter - worldRadius)) and frustum culling work accurately
+                    // instead of lumping the entire biome into a single 75m-radius sphere.
+                    std::map<std::pair<int, int>, std::vector<Lu::Component::Transform>> cells;
+                    if (cellSize <= 0.0f) {
+                        for (size_t i = 0; i < it->second.size(); ++i) {
+                            cells[{static_cast<int>(i), 0}].push_back(it->second[i]);
+                        }
+                    } else {
+                        for (const auto& tr : it->second) {
+                            const int cx = static_cast<int>(std::floor(tr.position.x / cellSize));
+                            const int cz = static_cast<int>(std::floor(tr.position.z / cellSize));
+                            cells[{cx, cz}].push_back(tr);
+                        }
                     }
-                    if (reg.foliageMesh.is_valid()) {
-                        std::vector<Lu::Component::MultiMeshInstance> fInsts;
-                        for (const auto& tr : it->second) fInsts.push_back({tr, leafMat});
-                        world.entity(("BiomeBatch_" + name + "::F").c_str()).child_of(root)
-                            .set(Lu::Component::MultiMesh{reg.foliageMesh, flecs::entity::null(), windFoliagePipe, fInsts, glm::vec4(0, 4, 0, 75)})
-                            .set(Lu::Component::MultiMeshParams{})
-                            .set(Lu::Component::WindMultiMeshTag{branchAmp, flutterAmp, heightNorm, trampleStr, 1.0f});
+
+                    size_t chunkIdx = 0;
+                    for (const auto& [cellKey, cellTransforms] : cells) {
+                        (void)cellKey;
+                        // Compute tight world-space bounding sphere enclosing every instance in this chunk.
+                        glm::vec3 center(0.0f);
+                        for (const auto& tr : cellTransforms) {
+                            center += tr.position + glm::vec3(0.0f, heightNorm * 0.45f * tr.scale.y, 0.0f);
+                        }
+                        center /= static_cast<float>(cellTransforms.size());
+
+                        float radius = 0.5f;
+                        for (const auto& tr : cellTransforms) {
+                            const float maxScale = std::max({std::abs(tr.scale.x), std::abs(tr.scale.y), std::abs(tr.scale.z)});
+                            const glm::vec3 instCenter = tr.position + glm::vec3(0.0f, heightNorm * 0.45f * tr.scale.y, 0.0f);
+                            const float instRadius = heightNorm * 0.55f * maxScale;
+                            radius = std::max(radius, glm::length(instCenter - center) + instRadius);
+                        }
+                        const glm::vec4 cullSphere(center, radius);
+
+                        const std::string chunkName = "BiomeBatch_" + name + "_" + std::to_string(chunkIdx++);
+                        const auto root = world.entity(chunkName.c_str())
+                            .set(Lu::Component::Transform{glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f)})
+                            .add<Lu::Component::TransformGpu>();
+
+                        if (reg.woodMesh.is_valid()) {
+                            std::vector<Lu::Component::MultiMeshInstance> wInsts;
+                            wInsts.reserve(cellTransforms.size());
+                            for (const auto& tr : cellTransforms) wInsts.push_back({tr, woodMat});
+                            world.entity((chunkName + "::W").c_str()).child_of(root)
+                                .set(Lu::Component::MultiMesh{reg.woodMesh, flecs::entity::null(), windWoodPipe, wInsts, cullSphere})
+                                .set(Lu::Component::MultiMeshParams{})
+                                .set(Lu::Component::WindMultiMeshTag{branchAmp, 0.0f, heightNorm, trampleStr, 1.0f});
+                        }
+                        if (reg.foliageMesh.is_valid()) {
+                            std::vector<Lu::Component::MultiMeshInstance> fInsts;
+                            fInsts.reserve(cellTransforms.size());
+                            for (const auto& tr : cellTransforms) fInsts.push_back({tr, leafMat});
+                            world.entity((chunkName + "::F").c_str()).child_of(root)
+                                .set(Lu::Component::MultiMesh{reg.foliageMesh, flecs::entity::null(), windFoliagePipe, fInsts, cullSphere})
+                                .set(Lu::Component::MultiMeshParams{})
+                                .set(Lu::Component::WindMultiMeshTag{branchAmp, flutterAmp, heightNorm, trampleStr, 1.0f});
+                        }
                     }
                 };
 
                 using K = Lu::Flora::BiomeAssetKind;
-                spawnWindFloraBatch("AlpineSpruce", K::AlpineSpruce, cat.alpineSpruce, cat.matPineBark,  cat.matPineLeaf, 10.5f, 0.09f, 0.045f, 0.0f);
-                spawnWindFloraBatch("CoastalPine",  K::CoastalPine,  cat.coastalPine,  cat.matPineBark,  cat.matPineLeaf,  8.0f, 0.11f, 0.055f, 0.0f);
-                spawnWindFloraBatch("Pine",         K::Pine,         cat.pine,         cat.matPineBark,  cat.matPineLeaf,  9.0f, 0.09f, 0.050f, 0.0f);
-                spawnWindFloraBatch("Oak",          K::Oak,          cat.oak,          cat.matOakBark,   cat.matOakLeaf,   8.0f, 0.08f, 0.055f, 0.0f);
-                spawnWindFloraBatch("Birch",        K::Birch,        cat.birch,        cat.matBirchBark, cat.matBirchLeaf, 8.5f, 0.12f, 0.065f, 0.0f);
-                spawnWindFloraBatch("ElderWillow",  K::ElderWillow,  cat.willow,       cat.matOakBark,   cat.matBirchLeaf, 7.0f, 0.13f, 0.075f, 0.0f);
-                spawnWindFloraBatch("AutumnMaple",  K::AutumnMaple,  cat.autumnMaple,  cat.matOakBark,   cat.matOakLeaf,   7.5f, 0.09f, 0.060f, 0.0f);
-                spawnWindFloraBatch("DeadSnag",     K::DeadSnag,     cat.deadSnag,     cat.matOakBark,   cat.matOakLeaf,   6.5f, 0.03f, 0.000f, 0.0f);
+                // Trees use per-instance chunks (cellSize = 0) for accurate per-tree LOD & frustum culling
+                spawnWindFloraBatch("AlpineSpruce", K::AlpineSpruce, cat.alpineSpruce, cat.matPineBark,  cat.matPineLeaf, 10.5f, 0.09f, 0.045f, 0.0f, 0.0f);
+                spawnWindFloraBatch("CoastalPine",  K::CoastalPine,  cat.coastalPine,  cat.matPineBark,  cat.matPineLeaf,  8.0f, 0.11f, 0.055f, 0.0f, 0.0f);
+                spawnWindFloraBatch("Pine",         K::Pine,         cat.pine,         cat.matPineBark,  cat.matPineLeaf,  9.0f, 0.09f, 0.050f, 0.0f, 0.0f);
+                spawnWindFloraBatch("Oak",          K::Oak,          cat.oak,          cat.matOakBark,   cat.matOakLeaf,   8.0f, 0.08f, 0.055f, 0.0f, 0.0f);
+                spawnWindFloraBatch("Birch",        K::Birch,        cat.birch,        cat.matBirchBark, cat.matBirchLeaf, 8.5f, 0.12f, 0.065f, 0.0f, 0.0f);
+                spawnWindFloraBatch("ElderWillow",  K::ElderWillow,  cat.willow,       cat.matOakBark,   cat.matBirchLeaf, 7.0f, 0.13f, 0.075f, 0.0f, 0.0f);
+                spawnWindFloraBatch("AutumnMaple",  K::AutumnMaple,  cat.autumnMaple,  cat.matOakBark,   cat.matOakLeaf,   7.5f, 0.09f, 0.060f, 0.0f, 0.0f);
+                spawnWindFloraBatch("DeadSnag",     K::DeadSnag,     cat.deadSnag,     cat.matOakBark,   cat.matOakLeaf,   6.5f, 0.03f, 0.000f, 0.0f, 0.0f);
 
                 spawnWindFloraBatch("BerryBush",    K::BerryBush,    cat.berryBush,    cat.matOakBark,   cat.matBushLeaf,  1.4f, 0.06f, 0.045f, 1.1f);
                 spawnWindFloraBatch("SwordFern",    K::SwordFern,    cat.swordFern,    cat.matBotanicalVertex, cat.matFernLeaf, 1.2f, 0.05f, 0.045f, 1.2f);
@@ -567,6 +615,12 @@ namespace Section5Showcase {
                         sim.wind.cyclePreset(false);
                         printf("[Wind] Weather -> %s\n", sim.wind.presetName());
                     }
+                    if (input.wasKeyPressedThisFrame(KeyCode::keyL)) {
+                        sim.lodConfig.debugColorizeLods = !sim.lodConfig.debugColorizeLods;
+                        Lu::Assets::updateLodConfig(w, sim.lodConfig);
+                        printf("[LOD Debug] %s (Green=LOD0, Yellow=LOD1, Orange=LOD2, Red=LOD3)\n",
+                               sim.lodConfig.debugColorizeLods ? "ON" : "OFF");
+                    }
                     if (input.wasKeyPressedThisFrame(KeyCode::keySpace)) {
                         const glm::vec3 org = camEnt.is_alive()
                             ? glm::vec3(camEnt.get<Lu::Component::Transform>().position.x, 0.5f,
@@ -626,6 +680,40 @@ namespace Section5Showcase {
                   << " canopies=" << runA.canopyCenters.size()
                   << " illegalOverlaps=" << runA.illegalOverlapCount
                   << " (100% deterministic)\n";
+
+        auto reportLod = [](const char* label, const Lu::Flora::MeshData& m, float errorScale = 1.0f) {
+            if (m.empty()) return;
+            Lu::Core::LodBuildOptions opts{};
+            opts.errorScale = errorScale;
+            const auto chain = Lu::Core::LodBuilder::buildMeshLods(m.vertices, m.indices, opts);
+            std::cout << "  [LOD] " << label << ": lod0Tris=" << (m.indices.size() / 3)
+                      << " verts=" << m.vertices.size()
+                      << " lodCount=" << chain.slices.size() << " |";
+            for (size_t i = 0; i < chain.slices.size(); ++i) {
+                std::cout << " L" << i << "=" << (chain.slices[i].indexCount / 3)
+                          << "(err=" << chain.slices[i].error << ")";
+            }
+            std::cout << "\n";
+        };
+
+        auto reportFlora = [&](const char* name, const Lu::Flora::FloraBuildResult& b) {
+            reportLod((std::string(name) + "::Wood").c_str(), b.woodMesh, 1.0f);
+            reportLod((std::string(name) + "::Foliage").c_str(), b.foliageMesh, 0.20f);
+        };
+        reportFlora("Pine",         Lu::Flora::Species::buildPineTree(1001u));
+        reportFlora("Oak",          Lu::Flora::Species::buildOakTree(2003u));
+        reportFlora("Birch",        Lu::Flora::Species::buildBirchTree(3007u));
+        reportFlora("Willow",       Lu::Flora::Species::buildElderWillow(4009u));
+        reportFlora("AlpineSpruce", Lu::Flora::Species::buildAlpineSpruce(1101u));
+        reportFlora("CoastalPine",  Lu::Flora::Species::buildCoastalPine(1201u));
+        reportFlora("AutumnMaple",  Lu::Flora::Species::buildAutumnMaple(1501u));
+        reportFlora("BerryBush",    Lu::Flora::Plants::buildShrub(Lu::Flora::PlantPresets::woodyBerryBush(), 4001u));
+        reportLod("Grass::MeadowFescue",   Lu::Flora::Grass::buildSpeciesClump(Lu::Flora::GrassSpeciesType::MeadowFescue, 501u));
+        reportLod("Grass::WildWheatgrass", Lu::Flora::Grass::buildSpeciesClump(Lu::Flora::GrassSpeciesType::WildWheatgrass, 502u));
+        reportLod("Grass::Clover",         Lu::Flora::Grass::buildSpeciesClump(Lu::Flora::GrassSpeciesType::CloverGroundcover, 503u));
+        reportLod("Grass::MarshReeds",     Lu::Flora::Grass::buildSpeciesClump(Lu::Flora::GrassSpeciesType::MarshReeds, 504u));
+        reportLod("Grass::AlpineTussock",  Lu::Flora::Grass::buildSpeciesClump(Lu::Flora::GrassSpeciesType::AlpineTussock, 505u));
+
         std::cout << "[PASS] Section V Visual Showcase headless QA succeeded!\n";
         return 0;
     }
@@ -639,6 +727,9 @@ int main(int argc, char** argv) {
         }
         if (std::strcmp(argv[i], "--hd") == 0) {
             Section5Showcase::gTextureSize = 1024u;
+        }
+        if (std::strcmp(argv[i], "--lod-debug") == 0) {
+            Section5Showcase::gStartLodDebug = true;
         }
     }
 

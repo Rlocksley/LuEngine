@@ -295,7 +295,10 @@ namespace Lu{
 
             void createSkeletonPipeline(const PipeEntity entity, const GraphicsPipelineConfig& config) {
                 const PipeId pipeId = allocateSkeletonPipelineSlot(
-                    entity, config.capacity, config.topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false);
+                    entity,
+                    config.capacity,
+                    (config.topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) || !config.enableDepthPrepass,
+                    false);
                 pipes[pipeId].createOpaque(drawDescrSet.getVkPipelineLayout(), config);
             }
 

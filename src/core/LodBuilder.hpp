@@ -32,6 +32,7 @@ namespace Lu {
             bool  optimizeLod0{true};
             bool  allowSloppyFallback{true};
             bool  lockBorders{false};
+            float errorScale{1.0f};               // Multiplier on reported object-space error (e.g. <1 for disconnected leaf-card canopies)
         };
 
         struct MeshLodChainCpu {
@@ -188,8 +189,9 @@ namespace Lu {
                         }
                     }
 
-                    // Optional sloppy fallback on the coarsest level if strict topological simplification stalled.
-                    if (newIndexCount > maxAcceptable && options.allowSloppyFallback && lod == clampedMaxLods - 1u) {
+                    // Optional sloppy fallback if strict topological simplification stalled
+                    // (e.g. disconnected foliage leaf cards with open UV-island boundaries).
+                    if (newIndexCount > maxAcceptable && options.allowSloppyFallback) {
                         float sloppyError = 0.0f;
                         const size_t sloppyCount = meshopt_simplifySloppy(
                             scratchIndices.data(),
@@ -224,7 +226,7 @@ namespace Lu {
                         options.overdrawThreshold
                     );
 
-                    const float objectError = std::max(resultError * meshScale, prevObjectError + 1e-4f);
+                    const float objectError = std::max(resultError * meshScale * std::max(options.errorScale, 0.01f), prevObjectError + 1e-4f);
                     const uint32_t sliceOffset = static_cast<uint32_t>(out.indices.size());
                     out.indices.insert(
                         out.indices.end(),
@@ -391,7 +393,7 @@ namespace Lu {
                         }
                     }
 
-                    if (newIndexCount > maxAcceptable && options.allowSloppyFallback && lod == clampedMaxLods - 1u) {
+                    if (newIndexCount > maxAcceptable && options.allowSloppyFallback) {
                         float sloppyError = 0.0f;
                         const size_t sloppyCount = meshopt_simplifySloppy(
                             scratchIndices.data(),
@@ -425,7 +427,7 @@ namespace Lu {
                         options.overdrawThreshold
                     );
 
-                    const float objectError = std::max(resultError * meshScale, prevObjectError + 1e-4f);
+                    const float objectError = std::max(resultError * meshScale * std::max(options.errorScale, 0.01f), prevObjectError + 1e-4f);
                     const uint32_t sliceOffset = static_cast<uint32_t>(out.indices.size());
                     out.indices.insert(
                         out.indices.end(),

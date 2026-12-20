@@ -133,9 +133,11 @@ bool isVisible(vec4 sphere) {
     return true;
 }
 
+const uint NO_DEPTH_PREPASS_BIT = 0x80000000u;
+
 bool tryReserveCommandSlot(uint shaderIndex, out uint cmdIndex) {
     cmdIndex = atomicAdd(drawCounts.count[shaderIndex], 1);
-    uint maxCommands = indirectCapacities.capacity[shaderIndex];
+    uint maxCommands = indirectCapacities.capacity[shaderIndex] & ~NO_DEPTH_PREPASS_BIT;
     return cmdIndex < maxCommands;  
 }
 
@@ -213,12 +215,15 @@ void main() {
         cmd.vertexOffset  = slice.vertexOffset;
         cmd.firstInstance = gID;           // Pass global ID to Vertex Shader (gl_InstanceIndex)
 
-        uint depthCmdIndex = atomicAdd(depthDrawCount.count, 1);
-        if (depthCmdIndex < indirectBufferDepth.commands.length()) {
-            indirectBufferDepth.commands[depthCmdIndex] = cmd;
+        uint shaderIndex = mesh.pipelineId;
+        bool skipDepth = (indirectCapacities.capacity[shaderIndex] & NO_DEPTH_PREPASS_BIT) != 0u;
+        if (!skipDepth) {
+            uint depthCmdIndex = atomicAdd(depthDrawCount.count, 1);
+            if (depthCmdIndex < indirectBufferDepth.commands.length()) {
+                indirectBufferDepth.commands[depthCmdIndex] = cmd;
+            }
         }
 
-        uint shaderIndex = mesh.pipelineId;
         uint cmdIndex = 0;
         if (!tryReserveCommandSlot(shaderIndex, cmdIndex)) {
             return;

@@ -4,6 +4,7 @@
 #include "FloraInteraction.hpp"
 #include "AnimationLibrary.hpp"
 #include "Constant.hpp"
+#include "LodBuilder.hpp"
 #include "ResourceHelpers.hpp"
 #include "WorldRenderBridge.hpp"
 #include "component/AnimationStateMachine.hpp"
@@ -491,8 +492,10 @@ namespace Flora {
 
             if (!skelData.woodVertices.empty() && !skelData.woodIndices.empty() && woodSkelPipe.is_valid()) {
                 const flecs::entity woodGeo = world.entity((prefabName + "::WoodGeo").c_str());
+                const auto woodChain = Lu::Core::LodBuilder::buildSkeletonLods(
+                    skelData.woodVertices, skelData.woodIndices);
                 Lu::GetChannel(world).send(Lu::EcsRequest::RegisterSkeletonGeometry{
-                    woodGeo.id(), skelData.woodVertices, skelData.woodIndices
+                    woodGeo.id(), woodChain.vertices, woodChain.indices, woodChain.slices
                 });
                 world.entity((prefabName + "::WoodMesh").c_str())
                     .child_of(prefab)
@@ -502,8 +505,12 @@ namespace Flora {
 
             if (!skelData.foliageVertices.empty() && !skelData.foliageIndices.empty() && foliageSkelPipe.is_valid()) {
                 const flecs::entity leafGeo = world.entity((prefabName + "::FoliageGeo").c_str());
+                Lu::Core::LodBuildOptions foliageLodOpts{};
+                foliageLodOpts.errorScale = 0.20f;
+                const auto leafChain = Lu::Core::LodBuilder::buildSkeletonLods(
+                    skelData.foliageVertices, skelData.foliageIndices, foliageLodOpts);
                 Lu::GetChannel(world).send(Lu::EcsRequest::RegisterSkeletonGeometry{
-                    leafGeo.id(), skelData.foliageVertices, skelData.foliageIndices
+                    leafGeo.id(), leafChain.vertices, leafChain.indices, leafChain.slices
                 });
                 world.entity((prefabName + "::FoliageMesh").c_str())
                     .child_of(prefab)

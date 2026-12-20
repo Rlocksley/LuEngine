@@ -113,7 +113,7 @@ namespace Lu{
         App(const std::string& windowTitle, 
             bool fullscreen = false,
             const uint32_t windowWidth = 1000, const uint32_t windowHeight = 700,
-            const VkSampleCountFlagBits vkSampleCountFlagBits = VK_SAMPLE_COUNT_4_BIT,
+            const VkSampleCountFlagBits vkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT,
             const Core::RenderSceneConfig& gameSceneConfig = Core::RenderSceneConfig::GameDefault(),
             const Core::RenderSceneConfig& loadingSceneConfig = Core::RenderSceneConfig::LoadingPreset()
         ) {

@@ -50,7 +50,8 @@ namespace Lu {
                 uint32_t frameIndex,
                 const Command& cmd,
                 VkImage depthImage,
-                VkImageView depthImageView)
+                VkImageView depthImageView,
+                bool preserveDepth = false)
             {
                 const bool multisampled = targetSamples != VK_SAMPLE_COUNT_1_BIT;
                 const bool prevRead = frameTargetsInitialized[frameIndex];
@@ -158,7 +159,9 @@ namespace Lu {
                 depthAttachment.imageView = depthImageView;
                 depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
                 depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-                depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                depthAttachment.storeOp = preserveDepth
+                    ? VK_ATTACHMENT_STORE_OP_STORE
+                    : VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
                 VkRenderingInfo renderingInfo{};
                 renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;

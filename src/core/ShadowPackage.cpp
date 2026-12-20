@@ -531,6 +531,8 @@ namespace Lu {
                 .addStorageBuffer(6, mmIndirectDraws, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addStorageBuffer(7, mmDrawCounts, VK_SHADER_STAGE_COMPUTE_BIT)
                 .addUniformBuffer(8, lod.getConfigBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
+                .addStorageBuffer(9, mmParamsBuffer, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addUniformBuffer(10, camera.getCameraBuffer(), VK_SHADER_STAGE_COMPUTE_BIT)
                 .addPushConstantRange(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ShadowMMCullPush))
                 .build();
 

@@ -174,7 +174,7 @@ void main() {
 
         // Tier 1 GPU-driven SSE LOD selection with per-mesh hysteresis.
         uint lod = 0u;
-        if ((mesh.flags & MESH_FLAG_NO_LOD) == 0u && !skipDepth) {
+        if ((mesh.flags & MESH_FLAG_NO_LOD) == 0u) {
             float distToSurface = max(0.0, length(worldCenter - camera.camPos.xyz) - worldRadius);
             uint prevLod = meshLodStates.states[gID] & 0xFu;
             lod = selectCameraLod(

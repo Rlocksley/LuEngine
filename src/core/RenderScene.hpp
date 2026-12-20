@@ -27,6 +27,7 @@
 #include "Noise3DPackage.hpp"
 #include "VolumetricPackage.hpp"
 #include "OitPackage.hpp"
+#include "PostProcessPackage.hpp"
 
 #include <atomic>
 #include <deque>
@@ -134,6 +135,7 @@ namespace Lu {
                 Transparent2DPackage transparent2D;
                 VolumetricPackage volumetric;
                 OitPackage oit;
+                PostProcessPackage postProcess;
 
                 explicit Packages(const RenderSceneConfig& cfg)
                     : camera(),
@@ -171,7 +173,8 @@ namespace Lu {
                           cfg.maxMesh2DInfos),
                       mesh2D(camera2D, transform2D, clip2D, texture, mesh2DGeometry),
                       transparent2D(),
-                      oit() {
+                      oit(),
+                      postProcess() {
                     shadow.bindMeshBuffer(mesh.getMeshBuffer(), texture);
                     shadow.bindSkeletonBuffers(skeleton.getMeshBuffer(), skeleton.getSkeletonBuffer(), skeletonGeometry);
                     shadow.bindMultiMeshBuffers(multiMesh.getMultiMeshBuffer(), multiMesh.getMultiMeshParamsBuffer());
@@ -196,7 +199,7 @@ namespace Lu {
             // Internal upload helper shared by recordUploadsOnly and recordFullFrame.
             Camera2D recordCopyAndTransfer(uint32_t frameIndex, const Command& cmd, bool prepareTransparent2D);
 
-            static void beginRendering(const Command& cmd, bool preserveColor = false, bool preserveDepth = false, bool resolveIfMsaa = true);
+            static void beginRendering(uint32_t frameIndex, const Command& cmd, bool preserveColor = false, bool preserveDepth = false, bool resolveIfMsaa = true);
             static void beginCompositeRendering(const Command& cmd);
             static void endRendering(const Command& cmd);
             static void beginDepthPrepass(uint32_t frameIndex, const Command& cmd);

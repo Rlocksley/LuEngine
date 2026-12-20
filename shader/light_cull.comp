@@ -184,7 +184,10 @@ void main() {
 
             if (pc.enable25D != 0u) {
                 if (s_TileDepthMask == 0u) {
-                    visible = false;
+                    // Empty/sky tile has no opaque depth, but transparent (WBOIT) geometry
+                    // may still cover it — keep lights inside the tile's full view-depth span.
+                    visible = !(center.z - radius > s_MaxDepthView ||
+                                center.z + radius < s_MinDepthView);
                 } else if (center.z + radius < s_OpaqueMinZ || center.z - radius > s_OpaqueMaxZ) {
                     visible = false;
                 } else {

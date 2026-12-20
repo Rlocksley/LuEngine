@@ -367,7 +367,7 @@ namespace Lu{
             void createGraphicsPipeline(MultiMeshPipeEntity entity, const GraphicsPipelineConfig& config){
                 const MultiMeshPipeId pipeId = allocateMultiMeshPipelineSlot(entity, PipePass::Opaque);
                 meshPipes[pipeId].createOpaque(meshDescrSet.getVkPipelineLayout(), config);
-                if (config.depthTestEnable) {
+                if (config.depthTestEnable && config.enableDepthPrepass) {
                     InternalGraphicsPipelineConfig depthCfg{};
                     depthCfg.vertexShader = config.vertexShader;
                     depthCfg.fragmentShader = "";

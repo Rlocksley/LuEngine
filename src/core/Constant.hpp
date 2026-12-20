@@ -12,7 +12,7 @@ namespace Lu{
         // ---- Level of Detail (LOD) ----------------------------------------
         // Must match MAX_LOD_LEVELS in shader/lod_common.glsl
         const uint32_t MAX_LOD_LEVELS = 4;
-        const uint32_t MIN_TRIS_FOR_LOD = 256;
+        const uint32_t MIN_TRIS_FOR_LOD = 24;
         const uint32_t MAX_ECS_REQUESTS_PROCESSED_PER_FRAME = 1024 * 256; 
         const uint32_t MAX_ECS_REQUEST_CREATE_MULTI_MESH_PER_FRAME = 64;
         const uint32_t MAX_TRANSFORMS = 1024 * 256;

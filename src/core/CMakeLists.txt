@@ -72,6 +72,7 @@ ShadowRectPacker.hpp
 ShadowPackage.hpp
 ShadowPackage.cpp
 OitPackage.hpp
+PostProcessPackage.hpp
 SkeletonPackage.hpp
 AnimationLibrary.hpp
 TripleBuffer.hpp

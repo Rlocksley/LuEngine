@@ -27,8 +27,8 @@ target_link_libraries(lu_example1 PRIVATE
     flecs::flecs
 )
 
-add_executable(lu_example4 main20.cpp)
-target_include_directories(lu_example4 PUBLIC ../src/core ../src/shape ../src/app ../src/physics ../src ../src/component)
+add_executable(lu_example4 flora_section5_biome.cpp)
+target_include_directories(lu_example4 PUBLIC ../src/core ../src/shape ../src/app ../src/physics ../src ../src/component ../src/module ../src/proctex ../src/flora)
 target_link_libraries(lu_example4 PRIVATE
     Vulkan::Vulkan
     glm::glm
@@ -38,6 +38,9 @@ target_link_libraries(lu_example4 PRIVATE
     lu_app
     lu_physics
     lu_component
+    lu_module
+    lu_proctex
+    lu_flora
     flecs::flecs
 )
 
@@ -66,5 +69,95 @@ target_link_libraries(lu_example21 PRIVATE
     lu_app
     lu_physics
     lu_component
+    flecs::flecs
+)
+
+add_executable(lu_shadow2_sec6_256_benchmark main_shadow2_sec6_256_benchmark.cpp)
+target_include_directories(lu_shadow2_sec6_256_benchmark PUBLIC ../src/core ../src/shape ../src/app ../src/physics ../src ../src/component ../src/module)
+target_link_libraries(lu_shadow2_sec6_256_benchmark PRIVATE
+    Vulkan::Vulkan
+    glm::glm
+    glfw
+    lu_core
+    lu_shape
+    lu_app
+    lu_physics
+    lu_component
+    lu_module
+    flecs::flecs
+)
+
+add_executable(lu_ml_sec1_tensor_vis ml_sec1_tensor_vis.cpp)
+target_include_directories(lu_ml_sec1_tensor_vis PUBLIC ../src/core ../src/shape ../src/app ../src/physics ../src ../src/component ../src/module ../src/ml)
+target_link_libraries(lu_ml_sec1_tensor_vis PRIVATE
+    Vulkan::Vulkan
+    glm::glm
+    glfw
+    lu_core
+    lu_shape
+    lu_app
+    lu_ml
+    lu_component
+    lu_module
+    flecs::flecs
+)
+
+add_executable(lu_ml_sec2_graph_runtime ml_sec2_graph_runtime.cpp)
+target_include_directories(lu_ml_sec2_graph_runtime PUBLIC ../src/core ../src/shape ../src/app ../src/physics ../src ../src/component ../src/module ../src/ml)
+target_link_libraries(lu_ml_sec2_graph_runtime PRIVATE
+    Vulkan::Vulkan
+    glm::glm
+    glfw
+    lu_core
+    lu_shape
+    lu_app
+    lu_ml
+    lu_component
+    lu_module
+    flecs::flecs
+)
+
+add_executable(lu_ml_sec3_mlp_playground ml_sec3_mlp_playground.cpp)
+target_include_directories(lu_ml_sec3_mlp_playground PUBLIC ../src/core ../src/shape ../src/app ../src/physics ../src ../src/component ../src/module ../src/ml)
+target_link_libraries(lu_ml_sec3_mlp_playground PRIVATE
+    Vulkan::Vulkan
+    glm::glm
+    glfw
+    lu_core
+    lu_shape
+    lu_app
+    lu_ml
+    lu_component
+    lu_module
+    flecs::flecs
+)
+
+add_executable(lu_ml_sec4_cnn_filters ml_sec4_cnn_filters.cpp)
+target_include_directories(lu_ml_sec4_cnn_filters PUBLIC ../src/core ../src/shape ../src/app ../src/physics ../src ../src/component ../src/module ../src/ml)
+target_link_libraries(lu_ml_sec4_cnn_filters PRIVATE
+    Vulkan::Vulkan
+    glm::glm
+    glfw
+    lu_core
+    lu_shape
+    lu_app
+    lu_ml
+    lu_component
+    lu_module
+    flecs::flecs
+)
+
+add_executable(lu_ml_sec5_lenet_studio ml_sec5_lenet_studio.cpp)
+target_include_directories(lu_ml_sec5_lenet_studio PUBLIC ../src/core ../src/shape ../src/app ../src/physics ../src ../src/component ../src/module ../src/ml)
+target_link_libraries(lu_ml_sec5_lenet_studio PRIVATE
+    Vulkan::Vulkan
+    glm::glm
+    glfw
+    lu_core
+    lu_shape
+    lu_app
+    lu_ml
+    lu_component
+    lu_module
     flecs::flecs
 )

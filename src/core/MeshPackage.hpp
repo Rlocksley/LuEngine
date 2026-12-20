@@ -217,7 +217,10 @@ namespace Lu{
 
         void createMeshPipeline(const MeshPipeEntity entity, const GraphicsPipelineConfig& config) {
             const MeshPipeId pipeId = allocateMeshPipelineSlot(
-                entity, config.capacity, config.topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false);
+                entity,
+                config.capacity,
+                (config.topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) || !config.enableDepthPrepass,
+                false);
             meshPipes[pipeId].createOpaque(meshDescrSet.getVkPipelineLayout(), config);
         }
 

@@ -46,8 +46,12 @@ namespace Flora {
                 world, namePrefix + "::Wood", build.woodMesh.vertices, build.woodMesh.indices);
         }
         if (!build.foliageMesh.empty()) {
+            // Disconnected leaf-card canopies report ~5x larger meshopt simplification errors
+            // than continuous wood tubes; scale error so foliage steps down in lockstep with wood.
+            Lu::Core::LodBuildOptions foliageLodOpts{};
+            foliageLodOpts.errorScale = 0.20f;
             reg.foliageMesh = Lu::Assets::registerMeshGeometry(
-                world, namePrefix + "::Foliage", build.foliageMesh.vertices, build.foliageMesh.indices);
+                world, namePrefix + "::Foliage", build.foliageMesh.vertices, build.foliageMesh.indices, false, foliageLodOpts);
         }
         return reg;
     }
