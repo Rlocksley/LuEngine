@@ -39,6 +39,8 @@ find_package(recastnavigation CONFIG REQUIRED)
 
 find_package(Freetype REQUIRED)
 
+find_package(meshoptimizer CONFIG REQUIRED)
+
 # --- Build Internal Libraries ---
 # Process the subdirectories to create our 'component_lib' and 'core_lib' targets.
 add_subdirectory(./src/core)
@@ -46,9 +48,12 @@ add_subdirectory(./src/app)
 add_subdirectory(./src/physics)
 add_subdirectory(./src/navigation)
 add_subdirectory(./src/ai)
+add_subdirectory(./src/ml)
 add_subdirectory(./src/component)
 add_subdirectory(./src/module)
 add_subdirectory(./src/shape)
+add_subdirectory(./src/proctex)
+add_subdirectory(./src/flora)
 
 #add_subdirectory(./converter)
 #add_subdirectory(./analyzer)
