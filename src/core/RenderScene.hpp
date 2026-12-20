@@ -24,6 +24,7 @@
 #include "TextPackage.hpp"
 #include "Mesh2DPackage.hpp"
 #include "Transparent2DPackage.hpp"
+#include "WorldUIPackage.hpp"
 #include "Noise3DPackage.hpp"
 #include "VolumetricPackage.hpp"
 #include "OitPackage.hpp"
@@ -133,6 +134,7 @@ namespace Lu {
                 GeometryPackage<Vertex::Vertex2D> mesh2DGeometry;
                 Mesh2DPackage mesh2D;
                 Transparent2DPackage transparent2D;
+                WorldUIPackage worldUI;
                 VolumetricPackage volumetric;
                 OitPackage oit;
                 PostProcessPackage postProcess;
@@ -173,6 +175,7 @@ namespace Lu {
                           cfg.maxMesh2DInfos),
                       mesh2D(camera2D, transform2D, clip2D, texture, mesh2DGeometry),
                       transparent2D(),
+                      worldUI(camera, transform, font, texture),
                       oit(),
                       postProcess() {
                     shadow.bindMeshBuffer(mesh.getMeshBuffer(), texture);

@@ -198,6 +198,41 @@ namespace Lu {
                     [&](const EcsRequest::DestroyMesh2D& req) {
                         p.mesh2D.destroyMesh2D(req.entity);
                     },
+                    [&](const EcsRequest::UpsertWorldSprite& req) {
+                        p.worldUI.upsertWorldSprite(
+                            req.entity,
+                            p.transform.getTransformId(req.ownerTransformEntity),
+                            req.anchor,
+                            req.sprite,
+                            req.texture != 0 ? p.texture.getTextureId(req.texture) : UINT32_MAX,
+                            req.animOffsetDelta,
+                            req.animScreenOffsetDelta,
+                            req.animScaleMul,
+                            req.animRotationOffset,
+                            req.animAlphaMul
+                        );
+                    },
+                    [&](const EcsRequest::DestroyWorldSprite& req) {
+                        p.worldUI.destroyWorldSprite(req.entity);
+                    },
+                    [&](const EcsRequest::UpsertWorldText& req) {
+                        p.worldUI.upsertWorldText(
+                            req.entity,
+                            p.transform.getTransformId(req.ownerTransformEntity),
+                            req.anchor,
+                            req.text,
+                            p.font.getFontId(req.font),
+                            req.animOffsetDelta,
+                            req.animScreenOffsetDelta,
+                            req.animScaleMul,
+                            req.animRotationOffset,
+                            req.animAlphaMul,
+                            req.revealCount
+                        );
+                    },
+                    [&](const EcsRequest::DestroyWorldText& req) {
+                        p.worldUI.destroyWorldText(req.entity);
+                    },
                     // ---- Resource Registration & Unregistration ----------------
                     [&](const EcsRequest::RegisterMeshGeometry& req) {
                         p.meshGeometry.addGeometry(req.entity, req.vertices, req.indices, req.lodSlices);
@@ -322,6 +357,7 @@ namespace Lu {
                 p.shadow.updateDescriptorSetWrites(frameIndex);
                 p.font.updateDescriptorSetWrites(frameIndex);
                 p.mesh2D.updateDescriptorSetWrites(frameIndex);
+                p.worldUI.updateDescriptorSetWrites(frameIndex);
                 descriptorWritesDirty[frameIndex] = false;
             }
 
@@ -377,6 +413,7 @@ namespace Lu {
             p.clip2D.collectDirty(frameIndex);
             p.text.collectDirty(frameIndex);
             p.mesh2D.collectDirty(frameIndex);
+            p.worldUI.collectDirty(frameIndex);
 
             if (didWork || texturesChanged) {
                 pendingUploadFrames = MAX_FRAMES_IN_FLIGHT;
@@ -409,6 +446,7 @@ namespace Lu {
             p.clip2D.copy(frameIndex, cmd);
             p.text.copy(frameIndex, cmd);
             p.mesh2D.copy(frameIndex, cmd);
+            p.worldUI.copy(frameIndex, cmd);
             if (prepareTransparent2D) {
                 p.transparent2D.prepare(frameIndex, cam2D, p.transform2D, p.mesh2DGeometry, p.mesh2D, p.text);
                 p.transparent2D.copy(frameIndex, cmd);
@@ -425,6 +463,7 @@ namespace Lu {
             p.clip2D.transfer(frameIndex, cmd);
             p.text.transfer(frameIndex, cmd);
             p.mesh2D.transfer(frameIndex, cmd);
+            p.worldUI.transfer(frameIndex, cmd);
 
             transferBarrier(cmd);
             return cam2D;
@@ -462,6 +501,7 @@ namespace Lu {
             p.multiMesh.cull(frameIndex, cmd);
             p.skeleton.cull(frameIndex, cmd);
             p.mesh2D.cull(frameIndex, cmd);
+            p.worldUI.cull(frameIndex, cmd);
 
             cullBarrier(cmd);
 

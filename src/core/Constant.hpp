@@ -75,6 +75,12 @@ namespace Lu{
         // positionZ (layer of a Transform2D) is clamped to this range; layer 65535 is the front-most.
         const uint32_t TRANSFORM_2D_LAYER_COUNT = 65536;
 
+        // ---- World-Space 2D UI (WorldSpaceUIStrategy) -----------------------
+        const uint32_t MAX_WORLD_SPRITES = 4096;
+        const uint32_t MAX_WORLD_TEXT_ENTRIES = 2048;
+        const uint32_t MAX_WORLD_TEXT_GLYPHS = 32768;
+        const uint32_t MAX_WORLD_GLYPHS_PER_TEXT = 256;
+
         // ---- Unified 2D Shadow Atlas (ShadowStrategy2) --------------------
         // Must match the shadow shaders (shadow_common.glsl, shadow_sample.glsl, shadow_*.comp/vert)
         const uint32_t SHADOW_MAX_LIGHTS = 256;

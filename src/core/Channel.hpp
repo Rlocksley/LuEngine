@@ -11,6 +11,7 @@
 #include "Camera2DData.hpp"
 #include "component/Transform2D.hpp"
 #include "component/Text2D.hpp"
+#include "component/WorldUI.hpp"
 #include "component/Mesh2D.hpp"
 #include "component/Clip2D.hpp"
 #include "Vertex.hpp"
@@ -297,6 +298,43 @@ namespace Lu{
         struct RegisterFontPipe { flecs::entity_t entity; TransparentGraphics2DPipelineConfig config; };
         struct UnregisterFontPipe { flecs::entity_t entity; };
 
+        // ---- World-Space 2D UI (WorldSpaceUIStrategy) ------------------------
+        // UpsertWorldSprite / UpsertWorldText require ownerTransformEntity to have Component::TransformGpu.
+        struct UpsertWorldSprite {
+            flecs::entity_t entity{0};
+            flecs::entity_t ownerTransformEntity{0}; // entity registered in TransformPackage (mandatory)
+            Component::WorldAnchor3D anchor{};
+            Component::WorldSprite3D sprite{};
+            flecs::entity_t texture{0};              // 0 = none / SDF mode
+            glm::vec3 animOffsetDelta{0.0f};
+            glm::vec2 animScreenOffsetDelta{0.0f};
+            glm::vec2 animScaleMul{1.0f, 1.0f};
+            float animRotationOffset{0.0f};
+            float animAlphaMul{1.0f};
+        };
+
+        struct DestroyWorldSprite {
+            flecs::entity_t entity{0};
+        };
+
+        struct UpsertWorldText {
+            flecs::entity_t entity{0};
+            flecs::entity_t ownerTransformEntity{0}; // entity registered in TransformPackage (mandatory)
+            Component::WorldAnchor3D anchor{};
+            Component::WorldText3D text{};
+            flecs::entity_t font{0};                 // registered via App::registerFont
+            glm::vec3 animOffsetDelta{0.0f};
+            glm::vec2 animScreenOffsetDelta{0.0f};
+            glm::vec2 animScaleMul{1.0f, 1.0f};
+            float animRotationOffset{0.0f};
+            float animAlphaMul{1.0f};
+            uint32_t revealCount{UINT32_MAX};
+        };
+
+        struct DestroyWorldText {
+            flecs::entity_t entity{0};
+        };
+
         // FIFO synchronization barrier processed after all prior requests & GPU uploads complete.
         struct LoadingBarrier { uint64_t token{0}; };
 
@@ -320,6 +358,8 @@ namespace Lu{
             RegisterMultiMeshComputePipe, UnregisterMultiMeshComputePipe,
             RegisterMesh2DPipe, RegisterTransparentMesh2DPipe, UnregisterMesh2DPipe,
             RegisterFontPipe, UnregisterFontPipe,
+            UpsertWorldSprite, DestroyWorldSprite,
+            UpsertWorldText, DestroyWorldText,
             UpdateLodConfig,
             LoadingBarrier>;
 

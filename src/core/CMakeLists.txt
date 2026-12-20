@@ -96,6 +96,8 @@ FontMetricsRegistry.hpp
 TextPackage.hpp
 Mesh2DPackage.hpp
 Transparent2DPackage.hpp
+WorldUIPackage.hpp
+WorldUIPackage.cpp
 TextLayout.hpp
 )
 
